@@ -1,8 +1,8 @@
 #import <AppKit/AppKit.h>
 #import <Metal/Metal.h>
-#include <ballistic_explosions/metal/cluster_impact_preload.hpp>
-#include <ballistic_explosions/metal/cluster_impact_render.hpp>
-#include <ballistic_explosions/metal/phonk_ordnance_render.hpp>
+#include <shockwave/metal/cluster_impact_preload.hpp>
+#include <shockwave/metal/cluster_impact_render.hpp>
+#include <shockwave/metal/phonk_ordnance_render.hpp>
 #include <cassert>
 #include <cmath>
 #include <cstdio>

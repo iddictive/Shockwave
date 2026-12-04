@@ -1,4 +1,4 @@
-#include <ballistic_explosions/explosions.hpp>
+#include <shockwave/explosions.hpp>
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -66,7 +66,7 @@ void testNuclearWaveAccumulatorSaturation()
         w.Advance(1.5f);
         waves.push_back(w);
     }
-    const auto combined = ballistic_explosions::EvaluateSeaNuclearWaveField(waves, 10.0f, 0.0f);
+    const auto combined = shockwave::EvaluateSeaNuclearWaveField(waves, 10.0f, 0.0f);
     assert(std::isfinite(combined.height));
     assert(std::fabs(combined.height) <= 22.0f + 1e-4f);
     const float slopeMag = std::hypot(combined.slopeX, combined.slopeZ);
@@ -125,7 +125,7 @@ void testWarheadPhasesAndExplosionSpecs()
     const auto mLate = tandemMain(0.25f);
     assert(!pLate.visible && mLate.visible && std::fabs(mLate.radiusScale - 1.0f) < 1e-4f);
 
-    using namespace ballistic_explosions;
+    using namespace shockwave;
     for (ExplosionKind k : {ExplosionKind::HighExplosive, ExplosionKind::Cluster, ExplosionKind::Incendiary,
                             ExplosionKind::Thermobaric, ExplosionKind::FocusedJet,
                             ExplosionKind::FocusedContact, ExplosionKind::Nuclear}) {
@@ -158,6 +158,6 @@ int main()
     testNuclearWaveAccumulatorSaturation();
     testImpactWaveRingAndSlopes();
     testWarheadPhasesAndExplosionSpecs();
-    std::printf("All ballistic_explosions tests passed.\n");
+    std::printf("All shockwave tests passed.\n");
     return 0;
 }

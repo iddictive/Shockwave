@@ -1,4 +1,4 @@
-// Exact JavaScript port of ballistic-explosions C++20 physics & shader parameters
+// Exact JavaScript port of Shockwave C++20 physics & shader parameters
 // Mirrors sea_nuclear_wave.hpp, sea_impact_wave.hpp, phonk_warhead.hpp, explosion_profiles.hpp
 
 export const SurfaceKind = Object.freeze({

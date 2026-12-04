@@ -1,9 +1,9 @@
-#include <ballistic_explosions/explosions.hpp>
+#include <shockwave/explosions.hpp>
 #include <cstdio>
 
 int main()
 {
-    using namespace ballistic_explosions;
+    using namespace shockwave;
 
     // 1. Nuclear detonation state & radial blast wave train on ocean water
     const auto nuc = evaluateNuclearState(3, 1.25f, SurfaceKind::Sea);

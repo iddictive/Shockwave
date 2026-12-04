@@ -1,26 +1,26 @@
 cmake_minimum_required(VERSION 3.16)
-project(ballistic_explosions VERSION 1.0.0 LANGUAGES CXX)
+project(shockwave VERSION 1.0.0 LANGUAGES CXX)
 
-option(BALLISTIC_EXPLOSIONS_BUILD_TESTS "Build ballistic_explosions unit tests" OFF)
-option(BALLISTIC_EXPLOSIONS_BUILD_EXAMPLES "Build ballistic_explosions examples" OFF)
+option(SHOCKWAVE_BUILD_TESTS "Build shockwave unit tests" OFF)
+option(SHOCKWAVE_BUILD_EXAMPLES "Build shockwave examples" OFF)
 
-add_library(ballistic_explosions INTERFACE)
-add_library(ballistic_explosions::explosions ALIAS ballistic_explosions)
+add_library(shockwave INTERFACE)
+add_library(shockwave::shockwave ALIAS shockwave)
 
-target_compile_features(ballistic_explosions INTERFACE cxx_std_20)
-target_include_directories(ballistic_explosions INTERFACE
+target_compile_features(shockwave INTERFACE cxx_std_20)
+target_include_directories(shockwave INTERFACE
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:include>
 )
 
-if(BALLISTIC_EXPLOSIONS_BUILD_EXAMPLES)
-    add_executable(ballistic_explosions_quickstart examples/quickstart.cpp)
-    target_link_libraries(ballistic_explosions_quickstart PRIVATE ballistic_explosions::explosions)
+if(SHOCKWAVE_BUILD_EXAMPLES)
+    add_executable(shockwave_quickstart examples/quickstart.cpp)
+    target_link_libraries(shockwave_quickstart PRIVATE shockwave::shockwave)
 endif()
 
-if(BALLISTIC_EXPLOSIONS_BUILD_TESTS)
+if(SHOCKWAVE_BUILD_TESTS)
     enable_testing()
-    add_executable(ballistic_explosions_tests tests/test_explosions.cpp)
-    target_link_libraries(ballistic_explosions_tests PRIVATE ballistic_explosions::explosions)
-    add_test(NAME ballistic_explosions_tests COMMAND ballistic_explosions_tests)
+    add_executable(shockwave_tests tests/test_explosions.cpp)
+    target_link_libraries(shockwave_tests PRIVATE shockwave::shockwave)
+    add_test(NAME shockwave_tests COMMAND shockwave_tests)
 endif()

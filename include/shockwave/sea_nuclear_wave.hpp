@@ -221,7 +221,7 @@ inline SeaNuclearWaveSample EvaluateSeaNuclearWave(const SeaNuclearWave &wave, f
             radialSlope * nz + angularSlope * nx, foam, load};
 }
 
-namespace ballistic_explosions
+namespace shockwave
 {
 inline void AccumulateAndClampNuclearWaves(SeaNuclearWaveSample &result)
 {
@@ -255,4 +255,4 @@ inline SeaNuclearWaveSample EvaluateSeaNuclearWaveField(const Range &waves, floa
     AccumulateAndClampNuclearWaves(result);
     return result;
 }
-} // namespace ballistic_explosions
+} // namespace shockwave
