@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 430" width="1160" height="430">
+<rect width="1160" height="430" rx="16" fill="#080d17"/>
+<rect x="1" y="1" width="1158" height="428" rx="15" fill="none" stroke="#1e293b" stroke-width="1.5"/>
+<text x="32" y="36" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,Inter,sans-serif" font-size="17" font-weight="700">Detonation Profiles, Shock Windows &amp; Thermal Timelines</text>
+<text x="32" y="56" fill="#94a3b8" font-family="ui-monospace,Menlo,monospace" font-size="11.5">Shared contract across CPU C++20 physics, Metal raymarched volumetric shaders, and WebGL sandbox</text>
+<rect x="32.0" y="78.0" width="540.0" height="98.0" rx="10" fill="#0f172a" stroke="#1e293b"/>
+<circle cx="50.0" cy="100.0" r="5" fill="#fb923c"/>
+<text x="62.0" y="104.0" fill="#f8fafc" font-family="-apple-system,Inter,sans-serif" font-size="13.5" font-weight="700">Nuclear Detonation</text>
+<text x="558.0" y="103.0" fill="#cbd5e1" font-family="ui-monospace,Menlo,monospace" font-size="11" text-anchor="end">R 220m · Tier 1-10 · 9.0s</text>
+<text x="48.0" y="124.0" fill="#94a3b8" font-family="-apple-system,Inter,sans-serif" font-size="11">Toroidal mushroom cap, refractive Wilson dome &amp; 14 m ocean wave train</text>
+<rect x="48.0" y="140.0" width="508.0" height="10" rx="5" fill="#1e293b"/>
+<rect x="48.0" y="140.0" width="268.9" height="10" rx="5" fill="#475569"/>
+<rect x="48.0" y="140.0" width="125.5" height="10" rx="5" fill="#fb923c"/>
+<rect x="48.0" y="153.0" width="239.1" height="4" rx="2" fill="#38bdf8"/>
+<text x="556.0" y="165.0" fill="#64748b" font-family="ui-monospace,Menlo,monospace" font-size="9.5" text-anchor="end">flame 4.20s · shock 8.00s · dissipate 9.0s</text>
+<rect x="588.0" y="78.0" width="540.0" height="98.0" rx="10" fill="#0f172a" stroke="#1e293b"/>
+<circle cx="606.0" cy="100.0" r="5" fill="#f97316"/>
+<text x="618.0" y="104.0" fill="#f8fafc" font-family="-apple-system,Inter,sans-serif" font-size="13.5" font-weight="700">Thermobaric Fuel-Air</text>
+<text x="1114.0" y="103.0" fill="#cbd5e1" font-family="ui-monospace,Menlo,monospace" font-size="11" text-anchor="end">R 27.3m (3.2x) · 750 kg TNT · 14.0s</text>
+<text x="604.0" y="124.0" fill="#94a3b8" font-family="-apple-system,Inter,sans-serif" font-size="11">Wide fuel-air dispersion + amplified double overpressure dome (3.2×)</text>
+<rect x="604.0" y="140.0" width="508.0" height="10" rx="5" fill="#1e293b"/>
+<rect x="604.0" y="140.0" width="418.4" height="10" rx="5" fill="#475569"/>
+<rect x="604.0" y="140.0" width="40.3" height="10" rx="5" fill="#f97316"/>
+<rect x="604.0" y="153.0" width="16.7" height="4" rx="2" fill="#38bdf8"/>
+<text x="1112.0" y="165.0" fill="#64748b" font-family="ui-monospace,Menlo,monospace" font-size="9.5" text-anchor="end">flame 1.35s · shock 0.56s · dissipate 13.4s</text>
+<rect x="32.0" y="190.0" width="540.0" height="98.0" rx="10" fill="#0f172a" stroke="#1e293b"/>
+<circle cx="50.0" cy="212.0" r="5" fill="#f59e0b"/>
+<text x="62.0" y="216.0" fill="#f8fafc" font-family="-apple-system,Inter,sans-serif" font-size="13.5" font-weight="700">High Explosive</text>
+<text x="558.0" y="215.0" fill="#cbd5e1" font-family="ui-monospace,Menlo,monospace" font-size="11" text-anchor="end">R 18.0m (2.5x) · 450 kg TNT · 12.0s</text>
+<text x="48.0" y="236.0" fill="#94a3b8" font-family="-apple-system,Inter,sans-serif" font-size="11">Unitary blast · 5 motion-warped fire lobes → tall rising ash plume</text>
+<rect x="48.0" y="252.0" width="508.0" height="10" rx="5" fill="#1e293b"/>
+<rect x="48.0" y="252.0" width="358.6" height="10" rx="5" fill="#475569"/>
+<rect x="48.0" y="252.0" width="25.1" height="10" rx="5" fill="#f59e0b"/>
+<rect x="48.0" y="265.0" width="12.6" height="4" rx="2" fill="#38bdf8"/>
+<text x="556.0" y="277.0" fill="#64748b" font-family="ui-monospace,Menlo,monospace" font-size="9.5" text-anchor="end">flame 0.84s · shock 0.42s · dissipate 11.4s</text>
+<rect x="588.0" y="190.0" width="540.0" height="98.0" rx="10" fill="#0f172a" stroke="#1e293b"/>
+<circle cx="606.0" cy="212.0" r="5" fill="#ef4444"/>
+<text x="618.0" y="216.0" fill="#f8fafc" font-family="-apple-system,Inter,sans-serif" font-size="13.5" font-weight="700">Incendiary / Thermal</text>
+<text x="1114.0" y="215.0" fill="#cbd5e1" font-family="ui-monospace,Menlo,monospace" font-size="11" text-anchor="end">R 15.4m (2.5x) · 280 kg TNT · 16.5s</text>
+<text x="604.0" y="236.0" fill="#94a3b8" font-family="-apple-system,Inter,sans-serif" font-size="11">Sustained magnesium pool, oily dark soot &amp; long-lived arcing embers</text>
+<rect x="604.0" y="252.0" width="508.0" height="10" rx="5" fill="#1e293b"/>
+<rect x="604.0" y="252.0" width="493.1" height="10" rx="5" fill="#475569"/>
+<rect x="604.0" y="252.0" width="73.2" height="10" rx="5" fill="#ef4444"/>
+<rect x="604.0" y="265.0" width="11.4" height="4" rx="2" fill="#38bdf8"/>
+<text x="1112.0" y="277.0" fill="#64748b" font-family="ui-monospace,Menlo,monospace" font-size="9.5" text-anchor="end">flame 2.45s · shock 0.38s · dissipate 15.8s</text>
+<rect x="32.0" y="302.0" width="540.0" height="98.0" rx="10" fill="#0f172a" stroke="#1e293b"/>
+<circle cx="50.0" cy="324.0" r="5" fill="#38bdf8"/>
+<text x="62.0" y="328.0" fill="#f8fafc" font-family="-apple-system,Inter,sans-serif" font-size="13.5" font-weight="700">Cluster Submunition</text>
+<text x="558.0" y="327.0" fill="#cbd5e1" font-family="ui-monospace,Menlo,monospace" font-size="11" text-anchor="end">R 15.0m (2.0x) · 18 kg TNT · 8.5s</text>
+<text x="48.0" y="348.0" fill="#94a3b8" font-family="-apple-system,Inter,sans-serif" font-size="11">Cascading submunition salvo · coalescing impact sea ripples</text>
+<rect x="48.0" y="364.0" width="508.0" height="10" rx="5" fill="#1e293b"/>
+<rect x="48.0" y="364.0" width="254.0" height="10" rx="5" fill="#475569"/>
+<rect x="48.0" y="364.0" width="16.7" height="10" rx="5" fill="#38bdf8"/>
+<rect x="48.0" y="377.0" width="10.2" height="4" rx="2" fill="#38bdf8"/>
+<text x="556.0" y="389.0" fill="#64748b" font-family="ui-monospace,Menlo,monospace" font-size="9.5" text-anchor="end">flame 0.56s · shock 0.34s · dissipate 8.1s</text>
+<rect x="588.0" y="302.0" width="540.0" height="98.0" rx="10" fill="#0f172a" stroke="#1e293b"/>
+<circle cx="606.0" cy="324.0" r="5" fill="#60a5fa"/>
+<text x="618.0" y="328.0" fill="#f8fafc" font-family="-apple-system,Inter,sans-serif" font-size="13.5" font-weight="700">Tandem Shaped-Charge Jet</text>
+<text x="1114.0" y="327.0" fill="#cbd5e1" font-family="ui-monospace,Menlo,monospace" font-size="11" text-anchor="end">R 14.0m (2.6x) · 160 kg TNT · 12.0s</text>
+<text x="604.0" y="348.0" fill="#94a3b8" font-family="-apple-system,Inter,sans-serif" font-size="11">Tandem 0.16 s precursor + 0.22 s delayed Mach plasma lance &amp; spall</text>
+<rect x="604.0" y="364.0" width="508.0" height="10" rx="5" fill="#1e293b"/>
+<rect x="604.0" y="364.0" width="358.6" height="10" rx="5" fill="#475569"/>
+<rect x="604.0" y="364.0" width="18.5" height="10" rx="5" fill="#60a5fa"/>
+<rect x="604.0" y="377.0" width="4.8" height="4" rx="2" fill="#fde047"/>
+<rect x="610.6" y="377.0" width="8.4" height="4" rx="2" fill="#38bdf8"/>
+<text x="1112.0" y="389.0" fill="#64748b" font-family="ui-monospace,Menlo,monospace" font-size="9.5" text-anchor="end">flame 0.62s · shock 0.28s · dissipate 8.2s</text>
+</svg>

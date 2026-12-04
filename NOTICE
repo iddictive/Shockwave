@@ -1,0 +1,38 @@
+Shockwave
+Copyright 2026–2027 Mikhail Drozdov (iddictive)
+Required Notice: Copyright 2026–2027 Mikhail Drozdov (iddictive) (https://github.com/iddictive/Shockwave)
+
+Dual Licensing:
+  - Non-commercial use: PolyForm Noncommercial License 1.0.0 (see LICENSE).
+  - Commercial / monetized / business use: Paid Commercial License required
+    (see COMMERCIAL_LICENSE.md; contact md@iddictive.us or https://t.me/iddictive).
+
+This product includes volumetric explosion shaders, warhead detonation-phase
+controllers, and blast-driven ocean wave physics originally developed for
+Corsairs Remaster (https://github.com/iddictive/Corsairs-Remaster).
+
+The optional offline smoke-flow lookup table in
+`include/shockwave/metal/cluster_impact_smoke_flow_data.hpp` was
+generated from JangaFX's CC0 Ground Explosion VDB dataset
+(https://creativecommons.org/publicdomain/zero/1.0/).
+
+The interactive WebGL2 sandbox in `demo/` includes the following third-party
+assets (governed by their own licenses and excluded from any Shockwave
+commercial license grant):
+
+- "1:1 Low poly US NAVY DDG-51 USS Arleigh Burke." by Yi Tsung Lee (WTigerTw)
+  https://sketchfab.com/3d-models/11-low-poly-us-navy-ddg-51-uss-arleigh-burke-17be09c31c6047e4a5969b68c29eba03
+  Licensed under Creative Commons Attribution 4.0 International (CC BY 4.0)
+  https://creativecommons.org/licenses/by/4.0/
+  Changes made: normalized coordinate frame (bow +Z, waterline Y=0), repaired
+  cutout railing alpha mask for opaque depth-writing, and repacked textures/indices.
+
+- Three.js r188 (MIT License, Copyright 2010-2026 Three.js Authors) vendored in
+  `demo/vendor/` for offline zero-CDN execution.
+
+If you use this library or its explosion shaders and wave models in a game,
+simulator, or interactive application, please include an attribution in your
+in-game credits or About / Third-Party Notices screen:
+
+  "Explosion VFX & blast wave module by iddictive (Corsairs Remaster)
+   https://github.com/iddictive/Shockwave"
