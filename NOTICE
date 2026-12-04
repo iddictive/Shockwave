@@ -1,4 +1,4 @@
-Ballistic Explosions
+Shockwave
 Copyright 2026 Mikhail Drozdov (iddictive)
 
 This product includes volumetric explosion shaders, warhead detonation-phase
@@ -6,7 +6,7 @@ controllers, and blast-driven ocean wave physics originally developed for
 Corsairs Remaster (https://github.com/iddictive/Corsairs-Remaster).
 
 The optional offline smoke-flow lookup table in
-`include/ballistic_explosions/metal/cluster_impact_smoke_flow_data.hpp` was
+`include/shockwave/metal/cluster_impact_smoke_flow_data.hpp` was
 generated from JangaFX's CC0 Ground Explosion VDB dataset
 (https://creativecommons.org/publicdomain/zero/1.0/).
 
@@ -15,4 +15,4 @@ simulator, or interactive application, please include an attribution in your
 in-game credits or About / Third-Party Notices screen:
 
   "Explosion VFX & blast wave module by iddictive (Corsairs Remaster)
-   https://github.com/iddictive/ballistic-explosions"
+   https://github.com/iddictive/Shockwave"

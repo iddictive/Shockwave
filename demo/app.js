@@ -1499,9 +1499,9 @@ function buildCppSnippet() {
   const surfNames = ['SurfaceKind::Sea', 'SurfaceKind::Land', 'SurfaceKind::Air'];
   const sName = surfNames[state.surface] || 'SurfaceKind::Sea';
   if (state.typeId === 'nuclear') {
-    return `#include <ballistic_explosions/explosions.hpp>
+    return `#include <shockwave/explosions.hpp>
 
-const auto state = ballistic_explosions::evaluateNuclearState(${state.tier}, /*age=*/1.0f, ballistic_explosions::${sName});
+const auto state = shockwave::evaluateNuclearState(${state.tier}, /*age=*/1.0f, shockwave::${sName});
 SeaNuclearWave wave{};
 wave.x = 0.0f; wave.z = 0.0f; wave.active = true; wave.lengthScale = ${state.waveScale.toFixed(1)}f;
 wave.Advance(dt);
@@ -1514,9 +1514,9 @@ const auto sample = EvaluateSeaNuclearWave(wave, queryX, queryZ);`;
     thermobaric: 'ExplosionKind::Thermobaric',
     focused: 'ExplosionKind::FocusedJet',
   };
-  return `#include <ballistic_explosions/explosions.hpp>
+  return `#include <shockwave/explosions.hpp>
 
-constexpr auto spec = ballistic_explosions::explosionSpec(ballistic_explosions::${enumMap[state.typeId]});
+constexpr auto spec = shockwave::explosionSpec(shockwave::${enumMap[state.typeId]});
 SeaImpactWaves impacts;
 impacts.Start(hitX, hitZ, /*blastRadius=*/${state.radius.toFixed(1)}f);
 impacts.Advance(dt);

@@ -6,7 +6,7 @@
 #include "focused_contact_art.hpp"
 #include "phonk_warhead.hpp"
 
-namespace ballistic_explosions
+namespace shockwave
 {
 enum class SurfaceKind : uint32_t {
     Sea = 0,
@@ -139,4 +139,4 @@ inline NuclearExplosionState evaluateNuclearState(uint32_t tier, float ageSecond
     out.capRadiusRatio = 0.38f + 0.95f * std::sqrt(std::min(1.0f, u * 2.2f));
     return out;
 }
-} // namespace ballistic_explosions
+} // namespace shockwave

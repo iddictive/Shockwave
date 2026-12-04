@@ -1,8 +1,8 @@
-<h1 align="center">Ballistic Explosions</h1>
+<h1 align="center">Shockwave</h1>
 <p align="center">Header-only C++20 blast physics, ocean wave-train solver, warhead detonation phasing, and raymarched Apple Metal explosion shaders.</p>
 
 <p align="center">
-  <a href="https://iddictive.github.io/ballistic-explosions/">Live 3D Demo</a> ·
+  <a href="https://iddictive.github.io/Shockwave/">Live 3D Demo</a> ·
   <a href="#quick-start">Quick start</a> ·
   <a href="#warhead-and-detonation-models">Detonation models</a> ·
   <a href="#blast-driven-ocean-waves">Ocean waves</a> ·
@@ -14,7 +14,7 @@
   <img src="https://img.shields.io/badge/C%2B%2B-20-38bdf8?style=flat-square" alt="C++20">
   <img src="https://img.shields.io/badge/Metal-Raymarched_VFX-fb923c?style=flat-square" alt="Metal Volumetric Shaders">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache_2.0-34d399?style=flat-square" alt="Apache-2.0"></a>
-  <a href="https://iddictive.github.io/ballistic-explosions/"><img src="https://img.shields.io/badge/Demo-Interactive_3D-f97316?style=flat-square" alt="Interactive 3D Demo"></a>
+  <a href="https://iddictive.github.io/Shockwave/"><img src="https://img.shields.io/badge/Demo-Interactive_3D-f97316?style=flat-square" alt="Interactive 3D Demo"></a>
 </p>
 
 <p align="center">
@@ -23,7 +23,7 @@
 
 ## Live 3D Demo
 
-Open the **[Interactive 3D Sandbox](https://iddictive.github.io/ballistic-explosions/)** to trigger **Nuclear**, **High Explosive**, **Cluster**, **Incendiary**, **Thermobaric**, and **Tandem Shaped-Charge** detonations across **Sea**, **Land Cliff**, and **Midair** environments:
+Open the **[Interactive 3D Sandbox](https://iddictive.github.io/Shockwave/)** to trigger **Nuclear**, **High Explosive**, **Cluster**, **Incendiary**, **Thermobaric**, and **Tandem Shaped-Charge** detonations across **Sea**, **Land Cliff**, and **Midair** environments:
 
 - Watch live vertex-displaced 3D ocean cavitation craters and dispersive radial wave trains (`SeaNuclearWave` & `SeaImpactWaves`).
 - Toggle **Click-to-Detonate** (or `Shift+Click` any water or island surface) to stack simultaneous blasts with real-time anti-folding wave clamping.
@@ -40,14 +40,14 @@ python3 -m http.server 8080 --directory demo
 Add the repository as a submodule or copy `include/` into your engine. The core physics, wave solvers, warhead phase controllers, and scaling models require only the C++20 standard library:
 
 ```cmake
-add_subdirectory(third_party/ballistic-explosions)
-target_link_libraries(your_game PRIVATE ballistic_explosions::explosions)
+add_subdirectory(third_party/shockwave)
+target_link_libraries(your_game PRIVATE shockwave::shockwave)
 ```
 
 ```cpp
-#include <ballistic_explosions/explosions.hpp>
+#include <shockwave/shockwave.hpp>
 
-using namespace ballistic_explosions;
+using namespace shockwave;
 
 // 1. Evaluate nuclear detonation geometry & shock front at tier 3, t = 1.25 s
 const auto nuc = evaluateNuclearState(/*tier=*/3, /*ageSeconds=*/1.25f, SurfaceKind::Sea);
@@ -79,7 +79,7 @@ clang++ -std=c++20 -fobjc-arc -O2 -Iinclude -framework Metal -framework AppKit t
   <img src="docs/assets/warhead-effects.svg" alt="Detonation timelines and blast parameters across all warhead models" width="100%">
 </p>
 
-All constants in `include/ballistic_explosions/explosion_profiles.hpp` match both the CPU physics layer and GPU raymarching fragment shaders:
+All constants in `include/shockwave/explosion_profiles.hpp` match both the CPU physics layer and GPU raymarching fragment shaders:
 
 | Model | Default Radius | Visual Scale | TNT Equiv | Flame Window | Lifetime | Surface Couplings |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
@@ -92,16 +92,16 @@ All constants in `include/ballistic_explosions/explosion_profiles.hpp` match bot
 
 ## Blast-Driven Ocean Waves
 
-- **`SeaNuclearWave` (`include/ballistic_explosions/sea_nuclear_wave.hpp`)**:
+- **`SeaNuclearWave` (`include/shockwave/sea_nuclear_wave.hpp`)**:
   Models an initial ground-zero cavitation depression (`craterAmplitude`, max 14 m scaled by `sqrt(lengthScale)`), rebounding rim foam (`foam` in `[0, 1]`), and a compact dispersive chirp wave packet advancing radially at `28 * sqrt(lengthScale)` m/s over a 680 m radius with exact analytical surface slopes (`slopeX`, `slopeZ`) for buoyancy and normal perturbation.
 - **`EvaluateSeaNuclearWaveField` / `AccumulateAndClampNuclearWaves`**:
   Smoothly accumulates arbitrary simultaneous blasts and bounds total height (`±22 m`) and gradient slope (`0.55`) via `tanh` saturation to prevent mesh self-intersection under salvo impacts.
-- **`SeaImpactWaves` (`include/ballistic_explosions/sea_impact_wave.hpp`)**:
+- **`SeaImpactWaves` (`include/shockwave/sea_impact_wave.hpp`)**:
   Fixed-capacity ring (`capacity = 8`, zero dynamic allocations) generating cube-root / sqrt yield-scaled water ripples (`speed = 13 m/s`, `lifetime = 9.0 s`) that automatically coalesce adjacent near-simultaneous cluster hits within 10 m and 0.5 s.
 
 ## Metal Volumetric Shaders
 
-Under `include/ballistic_explosions/metal/` (Objective-C++ + Apple Metal):
+Under `include/shockwave/metal/` (Objective-C++ + Apple Metal):
 
 - **`PhonkNuclearRenderer` (`phonk_ordnance_render.hpp`, `phonk_ordnance_shaders.hpp`)**:
   Half-resolution procedural 3D noise-lattice raymarcher with depth occlusion, buoyant toroidal mushroom cap & tapered stem, ground/water contact skirt, Wilson condensation shell, and scene-snapshot atmospheric pressure refraction (`smokeSurface`: Sea / Land / Air with `stemFloor` terrain clearance).
@@ -116,5 +116,5 @@ If you use this library or its explosion shaders and wave models in a game or si
 
 ```text
 Explosion VFX & blast wave module by iddictive
-https://github.com/iddictive/ballistic-explosions
+https://github.com/iddictive/Shockwave
 ```
