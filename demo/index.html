@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Ballistic Explosions — Interactive 3D Blast &amp; Wave Sandbox</title>
+  <link rel="stylesheet" href="./style.css?v=1" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div class="app">
+    <div id="viewport" class="viewport"></div>
+
+    <!-- Top-Left: Brand + Explosion Selector -->
+    <header class="floating-top-left glass">
+      <div class="header-row">
+        <div class="title-group">
+          <span class="pill-badge">C++20 · Metal</span>
+          <h1>Ballistic Explosions</h1>
+        </div>
+        <a class="gh-link" href="https://github.com/iddictive/ballistic-explosions" target="_blank" rel="noopener" title="GitHub Repository">
+          GitHub ↗
+        </a>
+      </div>
+      <div id="type-grid" class="type-groups" role="tablist" aria-label="Explosion model"></div>
+      <div id="type-role" class="type-subtitle"></div>
+    </header>
+
+    <!-- Top-Right: Camera & Actions -->
+    <div class="floating-top-right">
+      <div class="glass seg-group" role="group" aria-label="Camera mode">
+        <button class="seg-btn active" data-cam="overview">Overview</button>
+        <button class="seg-btn" data-cam="follow">Plume</button>
+        <button class="seg-btn" data-cam="wave">Wave Slice</button>
+      </div>
+      <div class="glass action-group">
+        <button id="btn-replay" class="icon-btn primary" title="Detonate Blast">↻ Detonate</button>
+        <button id="btn-pause" class="icon-btn" title="Pause / Resume">⏸</button>
+        <label class="speed-pill" title="Simulation Speed">
+          <span id="val-speed">1.0×</span>
+          <input id="ctrl-speed" type="range" min="0.1" max="3.0" step="0.1" value="1.0" />
+        </label>
+        <button id="btn-cpp" class="icon-btn" title="Copy C++ configuration snippet">{} C++</button>
+      </div>
+      <div id="copy-toast" class="toast glass" hidden>Copied C++ snippet</div>
+    </div>
+
+    <!-- Bottom-Center: Interactive Sea / Cliff Trigger Bar -->
+    <div class="floating-fire-bar glass" id="fire-bar">
+      <button id="btn-manual" class="fire-toggle" title="Toggle Click-to-Detonate on water or cliff">
+        <span class="fire-dot"></span>
+        <span id="fire-label">Click-to-Detonate: Off</span>
+      </button>
+      <span id="aim-readout" class="aim-readout">Hold Shift + Click water/cliff anytime to stack blasts</span>
+    </div>
+
+    <!-- Right: Parameter Inspector -->
+    <aside class="floating-inspector glass" id="inspector">
+      <div class="inspector-head">
+        <span class="section-label">Blast Parameters</span>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button id="btn-reset" class="text-btn">Reset</button>
+          <button id="btn-collapse" class="text-btn" title="Collapse / Expand">−</button>
+        </div>
+      </div>
+
+      <div id="controls-stack" class="controls-stack">
+        <div class="control-group">
+          <div class="group-label">Medium &amp; Geometry</div>
+          <div class="seg-group surface-pills" role="group" aria-label="Surface medium">
+            <button class="surf-btn active" data-surf="0">Sea</button>
+            <button class="surf-btn" data-surf="1">Land Cliff</button>
+            <button class="surf-btn" data-surf="2">Midair</button>
+          </div>
+          <div class="slider-grid">
+            <label class="slider-row" id="row-tier">
+              <div class="slider-meta"><span>Yield Tier</span><output id="val-tier">1×</output></div>
+              <input id="ctrl-tier" type="range" min="1" max="10" step="1" value="1" />
+            </label>
+            <label class="slider-row" id="row-wscale">
+              <div class="slider-meta"><span>Wave Scale</span><output id="val-wscale">1.0×</output></div>
+              <input id="ctrl-wscale" type="range" min="1.0" max="2.5" step="0.1" value="1.0" />
+            </label>
+            <label class="slider-row" id="row-radius" hidden>
+              <div class="slider-meta"><span>Blast Radius</span><output id="val-radius">18 m</output></div>
+              <input id="ctrl-radius" type="range" min="10" max="50" step="1" value="18" />
+            </label>
+            <label class="slider-row" id="row-count" hidden>
+              <div class="slider-meta"><span>Submunitions</span><output id="val-count">8</output></div>
+              <input id="ctrl-count" type="range" min="3" max="12" step="1" value="8" />
+            </label>
+            <label class="slider-row" id="row-angle" hidden>
+              <div class="slider-meta"><span>Impact Pitch</span><output id="val-angle">52°</output></div>
+              <input id="ctrl-angle" type="range" min="18" max="88" step="2" value="52" />
+            </label>
+            <label class="slider-row">
+              <div class="slider-meta"><span>Wind Drift</span><output id="val-wind">12 m/s</output></div>
+              <input id="ctrl-wind" type="range" min="0" max="30" step="2" value="12" />
+            </label>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <div class="group-label">Hydrodynamics &amp; Layers</div>
+          <div class="toggles-group">
+            <label class="toggle-row">
+              <span>Displaced 3D Sea Waves</span>
+              <input id="ctrl-waves" type="checkbox" checked />
+            </label>
+            <label class="toggle-row">
+              <span>Sea Mesh Wireframe</span>
+              <input id="ctrl-wire" type="checkbox" />
+            </label>
+            <label class="toggle-row">
+              <span>Condensation Shock Dome</span>
+              <input id="ctrl-shock" type="checkbox" checked />
+            </label>
+            <label class="toggle-row">
+              <span>Rocky Coastal Cliff</span>
+              <input id="ctrl-cliff" type="checkbox" checked />
+            </label>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <div class="group-label">Model Contract</div>
+          <div class="spec-grid">
+            <div class="spec-item"><span>Lifetime</span><strong id="spec-life">9.0 s</strong></div>
+            <div class="spec-item"><span>TNT Equiv</span><strong id="spec-tnt">15 kt</strong></div>
+            <div class="spec-item"><span>Flame Window</span><strong id="spec-flame">4.20 s</strong></div>
+            <div class="spec-item"><span>Wave Speed</span><strong id="spec-wspeed">28 m/s</strong></div>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Bottom-Left: Telemetry & Real-Time Cross-Section Charts -->
+    <section class="floating-telemetry glass" id="telemetry-card">
+      <div class="telem-row">
+        <div class="telem-item">
+          <span class="telem-label">Phase</span>
+          <span id="hud-phase" class="phase-pill">CAVITATION</span>
+        </div>
+        <div class="telem-item">
+          <span class="telem-label">Age</span>
+          <span id="hud-time" class="telem-val">0.00 / 9.00 s</span>
+        </div>
+        <div class="telem-item">
+          <span class="telem-label">Wave Front</span>
+          <span id="hud-wfront" class="telem-val">0.0 m</span>
+        </div>
+        <div class="telem-item">
+          <span class="telem-label">Peak / Cavity</span>
+          <span id="hud-height" class="telem-val">0.00 m</span>
+        </div>
+        <div class="telem-item">
+          <span class="telem-label">Shock Dome</span>
+          <span id="hud-shock" class="telem-val">0 m</span>
+        </div>
+      </div>
+      <div class="charts-row">
+        <div class="chart-box">
+          <div class="chart-head"><span>Radial Sea Wave h(r)</span><span id="chart-wave-max" class="chart-max">±14 m</span></div>
+          <canvas id="chart-wave" width="248" height="70"></canvas>
+        </div>
+        <div class="chart-box">
+          <div class="chart-head"><span>Thermal &amp; Shock Envelope</span><span id="chart-env-max" class="chart-max">2500 m</span></div>
+          <canvas id="chart-env" width="212" height="70"></canvas>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script type="module" src="./app.js?v=1"></script>
+</body>
+</html>
