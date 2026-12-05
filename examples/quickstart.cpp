@@ -29,11 +29,11 @@ int main()
     std::printf("Thermobaric impact wave at t=1.50s: height=%.2fm slopeX=%.4f\n",
                 ripple.height, ripple.slopeX);
 
-    // 3. Tandem cumulative jet phasing
-    const auto precursor = storm::ship::phonk::tandemPrecursor(0.10f);
-    const auto mainJet = storm::ship::phonk::tandemMain(0.24f);
+    // 3. Tandem shaped-charge phasing
+    const auto precursor = tandemPrecursor(0.10f);
+    const auto mainJet = tandemMain(0.24f);
     std::printf("Tandem precursor(0.10s)=%d main(0.24s)=%d snapshotNeeded=%d\n",
                 int(precursor.visible), int(mainJet.visible),
-                int(storm::ship::phonk::impactNeedsPressureSnapshot(storm::ship::phonk::tandemWarhead, 0.24f)));
+                int(impactNeedsPressureSnapshot(tandemWarhead, 0.24f)));
     return 0;
 }

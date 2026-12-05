@@ -143,63 +143,57 @@ float2 phonkNuclearField(float3 q,float age,float4 variant,float smokeSurface,fl
 // Volumetric 3D pressure front: full 3D organic sphere in air or over 3D terrain
 // (diffracting/attenuating around obstacles and hugging 3D slopes via scene depth),
 // or atmospheric dome + water-surface Mach-stem collar on flat sea level.
-float4 phonkPressureField(float3 p,float front,float width,float age,float4 variation,float smokeSurface,float stemFloor,
+float4 phonkPressureField(float3 p,float3 ray,float front,float width,float age,float4 variation,float smokeSurface,float stemFloor,
                           float terrainClearance,float edgeWrap,texture3d<float> noise) {
     bool onWaterPlane=smokeSurface>.5f&&smokeSurface<1.5f;
     bool onLand=smokeSurface>1.5f;
     float localY=onWaterPlane?(p.y-stemFloor):p.y;
-    if(onWaterPlane&&localY<-.14f*width)return 0;
+    if(onWaterPlane&&localY<-.10f*width)return 0;
     float3 domeVec=float3(p.x,max(localY,onWaterPlane?0.f:localY),p.z);
     float domeDist=length(domeVec);
     float3 domeDir=domeDist>1.e-4f?domeVec/domeDist:float3(0,1,0);
-    // Warp the shock sphere radius organically with multi-directional atmospheric
-    // turbulence so condensation shells never look like sterile CAD spheres.
-    float dirTurb=(phonkNuclearNoise(domeDir*(3.1f+variation.x*1.3f)+variation.xyz*19.f+float3(0,-age*.16f,0),noise)-.5f)*.68f
-                 +(phonkNuclearNoise(domeDir*7.4f+variation.zyx*11.f,noise)-.5f)*.26f;
-    float asym=dot(domeDir.xz,variation.zw-.5f)*.28f+domeDir.y*(variation.y-.5f)*.16f;
-    float diffractLag=-.36f*width*edgeWrap;
-    float perturbedFront=max(.02f*width,front+diffractLag+width*(dirTurb+asym));
+
+    // Subtle micro-ripple on a physically smooth supersonic shock surface + obstacle diffraction lag.
+    float microWarp=(phonkNuclearNoise(domeDir*7.5f+variation.xyz*11.f,noise)-.5f)*.055f;
+    float diffractLag=-.22f*width*edgeWrap;
+    float perturbedFront=max(.02f*width,front+diffractLag+width*microWarp);
     float rDome=(domeDist-perturbedFront)/width;
-    float domeMask=onWaterPlane?smoothstep(-.06f,.35f,localY/width):1.f;
-    float domeShell=1.f-smoothstep(0.f,1.f,abs((rDome+.22f)/.85f));
+    float domeMask=onWaterPlane?smoothstep(-.01f,.18f,localY/width):1.f;
+
+    // Grazing view-angle Fresnel rim so the dome reads as a crisp transparent optical shock boundary
+    // rather than muddy grey camouflage noise obscuring the fireball center.
+    float absCos=abs(dot(domeDir,ray));
+    float fresnel=pow(1.f-absCos,2.2f);
+    float leadRim=exp(-pow(rDome*3.6f,2.f))*(.14f+.86f*fresnel);
+
+    // Silky horizontal Prandtl-Glauert dew-point condensation strata trailing the front.
+    float wakeBand=smoothstep(-1.05f,-.20f,rDome)*(1.f-smoothstep(-.06f,.14f,rDome));
+    float strataCoord=(localY/max(front,.25f))*7.5f+variation.y*6.f-age*.12f;
+    float altBands=.55f+.45f*sin(strataCoord);
+    float3 flow=float3(p.x*1.15f,localY*4.4f,p.z*1.15f)/max(width*2.5f,.2f)+variation.xyz*7.f;
+    float silky=phonkNuclearNoise(flow,noise)*.65f+phonkNuclearNoise(flow*2.2f,noise)*.35f;
+    float vaporVeil=wakeBand*altBands*smoothstep(.28f,.72f,silky)*(.18f+.82f*fresnel)*.64f;
+
+    float terrainHug=(terrainClearance<width*1.15f)?exp(-max(0.f,terrainClearance)/max(.30f*width,1.e-4f))*(onLand?.55f:.22f):0.f;
+    float obstacleDamp=1.f-.45f*edgeWrap;
+    float domeDensity=max(leadRim*.90f,vaporVeil)*domeMask*(onWaterPlane?.78f:1.f)*(1.f+terrainHug)*obstacleDamp;
+
+    // Water-only surface Mach-stem spray/mist collar hugging sea level.
     float radial=length(p.xz);
-    float2 xzDir=p.xz/max(radial,1.e-4f);
-    float ringTurb=(phonkNuclearNoise(float3(xzDir*3.6f,age*.22f)+variation.xyz*17.f,noise)-.5f)*.55f;
-    float rRing=(radial-(front+width*ringTurb))/width,hRing=localY/width;
-    float2 ringSec=float2((rRing+.62f)/1.24f,(hRing-.72f)/1.02f);
-    float ringEnv=onWaterPlane?(1.f-smoothstep(.70f,1.34f,length(ringSec))):0.f;
-    if(domeShell*domeMask<=.001f&&ringEnv<=.001f)return 0;
-
-    float turn=age*1.1f,cs=cos(turn),sn=sin(turn);
-    float2 rolled=float2(cs*ringSec.x-sn*ringSec.y,sn*ringSec.x+cs*ringSec.y);
-    float3 dir3D=domeDist>1.e-4f?float3(p.x,localY,p.z)/domeDist:float3(0,1,0);
-    float3 flow=p/(width*2.6f)+variation.xyz*23.f-dir3D*(age*.22f);
-    float coarse=phonkNuclearNoise(flow,noise);
-    float detail=phonkNuclearNoise(flow*2.9f+float3(rolled*.35f,0),noise);
-    float cloudNoise=coarse*.56f+detail*.44f;
-    float fragments=smoothstep(.32f,.72f,cloudNoise);
-
-    // 3D condensation sphere/dome + terrain-hugging contour reflection against real rock/hull depth.
-    float domeRadial=1.f-smoothstep(.35f,1.02f,abs((rDome+.20f)/.76f)+(coarse-.5f)*.48f+(detail-.5f)*.22f);
-    float terrainHug=(terrainClearance<width*1.15f)?exp(-max(0.f,terrainClearance)/max(.30f*width,1.e-4f))*(onLand?.65f:.28f):0.f;
-    float obstacleDamp=1.f-.55f*edgeWrap;
-    float domeDensity=domeRadial*domeMask*(onWaterPlane?.52f:.90f)*(1.f+terrainHug)*obstacleDamp*(.14f+.86f*fragments)*(.58f+.52f*detail);
-
-    // Water-only surface Mach-stem collar hugging flat sea level (not drawn horizontally over angled islands).
     float ringDensity=0.f;
-    float3 ringNormal=dir3D;
-    if(onWaterPlane&&ringEnv>.001f) {
-        float body=1.f-smoothstep(.68f,1.22f,length(ringSec)+(coarse-.5f)*.46f+(detail-.5f)*.22f);
-        ringDensity=body*(.64f+.54f*coarse)*(.16f+.84f*fragments)*1.34f;
+    float3 ringNormal=domeDir;
+    if(onWaterPlane&&localY<width*.55f) {
+        float collarBand=exp(-pow((radial-perturbedFront)/(width*.36f),2.f));
+        float collarTex=smoothstep(.24f,.76f,phonkNuclearNoise(float3(p.x*3.2f,localY*5.f,p.z*3.2f)/max(width,.1f)+variation.xyz*9.f,noise));
+        ringDensity=collarBand*(1.f-smoothstep(.01f,.45f*width,localY))*smoothstep(-.008f,.05f,localY)*collarTex*.68f;
         float2 axis=p.xz/max(radial,.001f);
-        ringNormal=float3(axis.x*ringSec.x/1.24f,ringSec.y/1.02f,axis.y*ringSec.x/1.24f);
-        ringNormal=length(ringNormal)>1.e-5f?normalize(ringNormal):float3(0,1,0);
+        ringNormal=normalize(float3(axis.x*.85f,.52f,axis.y*.85f));
     }
 
     float density=max(domeDensity,ringDensity);
     if(density<=.001f)return 0;
     float ringWeight=ringDensity/(ringDensity+domeDensity+1.e-5f);
-    float3 normal=normalize(mix(dir3D,ringNormal,ringWeight));
+    float3 normal=normalize(mix(domeDir,ringNormal,ringWeight));
     return float4(normal,density);
 }
 float2 phonkPressureSphere(float3 origin,float3 ray,float radius) {
@@ -216,11 +210,11 @@ PhonkPressureSample phonkPressureVolume(float3 origin,float3 ray,float stop,floa
     bool onWaterPlane=smokeSurface>.5f&&smokeSurface<1.5f;
     float3 domeCenter=float3(0,onWaterPlane?stemFloor:0.f,0);
     float3 domeOrigin=origin-domeCenter;
-    float outerR=front+width*2.0f;
+    float outerR=front+width*.70f;
     float2 outer=phonkPressureSphere(domeOrigin,ray,outerR);
     float near=max(0.f,outer.x),far=min(stop,outer.y);
     if(onWaterPlane) {
-        float floorY=stemFloor-.14f*width;
+        float floorY=stemFloor-.10f*width;
         if(abs(ray.y)<1.e-7f) {
             if(origin.y<floorY)return {};
         } else {
@@ -230,14 +224,14 @@ PhonkPressureSample phonkPressureVolume(float3 origin,float3 ray,float stop,floa
         }
     }
     if(far<=near)return {};
-    // Skip hollow core inside the perturbed condensation shell.
-    float innerR=front-width*2.0f;
+    // Skip hollow interior inside the thin shock/condensation shell.
+    float innerR=front-width*1.15f;
     float2 inner=innerR>0.f?phonkPressureSphere(domeOrigin,ray,innerR):float2(far,far);
     float2 ranges[2]={float2(near,min(far,inner.x)),float2(max(near,inner.y),far)};
     if(inner.x>inner.y){ranges[0]=float2(near,far);ranges[1]=float2(far,far);}
     float transmission=1.f;float3 color=0;float4 bend=0;
     const float3 light=normalize(float3(-.48f,.81f,-.32f));
-    const uint shellSteps=fast?3u:4u;
+    const uint shellSteps=fast?3u:5u;
     for(uint section=0;section<2;section++) {
         float step=max(0.f,ranges[section].y-ranges[section].x)/float(shellSteps);
         if(step<=0.f)continue;
@@ -247,16 +241,16 @@ PhonkPressureSample phonkPressureVolume(float3 origin,float3 ray,float stop,floa
             float terrainClearance=stop<1.e5f?max(0.f,stop-distance):1.e5f;
             float edgeWrap=((blockerStops.x<distance-.05f*width?1.f:0.f)+(blockerStops.y<distance-.05f*width?1.f:0.f)
                           +(blockerStops.z<distance-.05f*width?1.f:0.f)+(blockerStops.w<distance-.05f*width?1.f:0.f))*.25f;
-            float4 field=phonkPressureField(point,front,width,age,variation,smokeSurface,stemFloor,terrainClearance,edgeWrap,noise);
-            float alpha=1.f-exp(-field.w*step/width*.16f);
+            float4 field=phonkPressureField(point,ray,front,width,age,variation,smokeSurface,stemFloor,terrainClearance,edgeWrap,noise);
+            float alpha=1.f-exp(-field.w*step/width*.45f);
             if(alpha>.0005f) {
                 float3 normal=field.xyz;
-                float shape=.42f+.58f*saturate(dot(normal,light)*.5f+.5f);
-                float shadow=fast?0.f:phonkPressureField(point+light*width*.85f,front,width,age,variation,smokeSurface,stemFloor,terrainClearance,edgeWrap,noise).w;
-                float lighting=.32f+.72f*shape*exp(-shadow*.80f);
+                float shape=.52f+.48f*saturate(dot(normal,light)*.5f+.5f);
+                float shadow=fast?0.f:phonkPressureField(point+light*width*.65f,ray,front,width,age,variation,smokeSurface,stemFloor,terrainClearance,edgeWrap,noise).w;
+                float lighting=.42f+.64f*shape*exp(-shadow*.55f);
                 float waveAtten=1.f-.45f*edgeWrap;
                 bend+=transmission*alpha*waveAtten*float4(normal,distance);
-                color+=transmission*float3(.76f,.81f,.84f)*lighting*alpha;
+                color+=transmission*float3(.86f,.91f,.97f)*lighting*alpha;
                 transmission*=1.f-alpha;
             }
         }
