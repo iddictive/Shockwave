@@ -113,7 +113,7 @@ export const EXPLOSION_SPECS = Object.freeze({
     id: 'thermobaric',
     group: 'Conventional',
     name: 'Thermobaric',
-    subtitle: '750 kg fuel-air overpressure wave · amplified double Wilson shock dome & elevated cap',
+    subtitle: '750 kg fuel-air overpressure wave · sustained fireball & expanded condensation dome',
     wireId: WarheadWire.Thermobaric,
     color: '#f97316',
     lifetimeSec: 14.0,

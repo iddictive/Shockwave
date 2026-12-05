@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Shockwave — Interactive 3D Blast &amp; Wave Sandbox</title>
-  <link rel="stylesheet" href="./style.css?v=1" />
+  <link rel="stylesheet" href="./style.css?v=6" />
   <script type="importmap">
     {
       "imports": {
@@ -18,22 +18,25 @@
   <div class="app">
     <div id="viewport" class="viewport"></div>
 
-    <!-- Top-Left: Brand + Explosion Selector -->
+    <!-- Top-Left: Brand + Compact Selector Trigger -->
     <header class="floating-top-left glass">
-      <div class="header-row">
-        <div class="title-group">
-          <span class="pill-badge">C++20 · Metal</span>
-          <h1>Shockwave</h1>
-        </div>
-        <a class="gh-link" href="https://github.com/iddictive/Shockwave" target="_blank" rel="noopener" title="GitHub Repository">
-          GitHub ↗
-        </a>
+      <div class="title-group">
+        <span class="pill-badge">C++20 · GLSL + Metal</span>
+        <h1>Shockwave</h1>
       </div>
-      <div id="type-grid" class="type-groups" role="tablist" aria-label="Explosion model"></div>
-      <div id="type-role" class="type-subtitle"></div>
+      <span class="header-sep" aria-hidden="true"></span>
+      <button id="type-picker-btn" class="picker-trigger" type="button" aria-expanded="false" aria-haspopup="listbox">
+        <span id="type-picker-dot" class="dot"></span>
+        <span id="type-picker-name">Thermobaric</span>
+        <span class="picker-chev" aria-hidden="true">▾</span>
+      </button>
+      <span class="header-sep" aria-hidden="true"></span>
+      <a class="gh-link" href="https://github.com/iddictive/Shockwave" target="_blank" rel="noopener" title="GitHub Repository">
+        GitHub ↗
+      </a>
     </header>
 
-    <!-- Top-Right: Camera & Actions -->
+    <!-- Top-Right: Smart Camera & Actions -->
     <div class="floating-top-right">
       <div class="glass seg-group" role="group" aria-label="Camera mode">
         <button class="seg-btn active" data-cam="overview">Overview</button>
@@ -41,30 +44,20 @@
         <button class="seg-btn" data-cam="wave">Wave Slice</button>
       </div>
       <div class="glass action-group">
-        <button id="btn-replay" class="icon-btn primary" title="Detonate Blast">↻ Detonate</button>
+        <button id="btn-replay" class="icon-btn primary" title="Launch Warhead &amp; Detonate">↻ Detonate</button>
         <button id="btn-pause" class="icon-btn" title="Pause / Resume">⏸</button>
-        <label class="speed-pill" title="Simulation Speed">
+        <label class="speed-pill" title="Simulation Time Scale">
           <span id="val-speed">1.0×</span>
           <input id="ctrl-speed" type="range" min="0.1" max="3.0" step="0.1" value="1.0" />
         </label>
-        <button id="btn-cpp" class="icon-btn" title="Copy C++ configuration snippet">{} C++</button>
+        <button id="btn-cpp" class="icon-btn" title="Open C++20 configuration snippet">{} C++</button>
       </div>
-      <div id="copy-toast" class="toast glass" hidden>Copied C++ snippet</div>
-    </div>
-
-    <!-- Bottom-Center: Interactive Sea / Cliff Trigger Bar -->
-    <div class="floating-fire-bar glass" id="fire-bar">
-      <button id="btn-manual" class="fire-toggle" title="Toggle Click-to-Detonate on water or cliff">
-        <span class="fire-dot"></span>
-        <span id="fire-label">Click-to-Detonate: Off</span>
-      </button>
-      <span id="aim-readout" class="aim-readout">Hold Shift + Click water/cliff anytime to stack blasts</span>
     </div>
 
     <!-- Right: Parameter Inspector -->
     <aside class="floating-inspector glass" id="inspector">
       <div class="inspector-head">
-        <span class="section-label">Blast Parameters</span>
+        <span class="section-label">Parameters</span>
         <div style="display:flex;gap:6px;align-items:center;">
           <button id="btn-reset" class="text-btn">Reset</button>
           <button id="btn-collapse" class="text-btn" title="Collapse / Expand">−</button>
@@ -73,111 +66,148 @@
 
       <div id="controls-stack" class="controls-stack">
         <div class="control-group">
-          <div class="group-label">Medium &amp; Geometry</div>
+          <div class="group-label">Medium</div>
           <div class="seg-group surface-pills" role="group" aria-label="Surface medium">
             <button class="surf-btn active" data-surf="0">Sea</button>
-            <button class="surf-btn" data-surf="1">Land Cliff</button>
+            <button class="surf-btn" data-surf="1">Cliff</button>
             <button class="surf-btn" data-surf="2">Midair</button>
           </div>
           <div class="slider-grid">
-            <label class="slider-row" id="row-tier">
+            <label class="slider-row" id="row-tier" hidden>
               <div class="slider-meta"><span>Yield Tier</span><output id="val-tier">1×</output></div>
               <input id="ctrl-tier" type="range" min="1" max="10" step="1" value="1" />
             </label>
-            <label class="slider-row" id="row-wscale">
+            <label class="slider-row" id="row-wscale" hidden>
               <div class="slider-meta"><span>Wave Scale</span><output id="val-wscale">1.0×</output></div>
               <input id="ctrl-wscale" type="range" min="1.0" max="2.5" step="0.1" value="1.0" />
             </label>
-            <label class="slider-row" id="row-radius" hidden>
-              <div class="slider-meta"><span>Blast Radius</span><output id="val-radius">18 m</output></div>
-              <input id="ctrl-radius" type="range" min="10" max="50" step="1" value="18" />
+            <label class="slider-row" id="row-radius">
+              <div class="slider-meta"><span>Radius</span><output id="val-radius">27 m</output></div>
+              <input id="ctrl-radius" type="range" min="10" max="50" step="1" value="27" />
             </label>
             <label class="slider-row" id="row-count" hidden>
               <div class="slider-meta"><span>Submunitions</span><output id="val-count">8</output></div>
               <input id="ctrl-count" type="range" min="3" max="12" step="1" value="8" />
             </label>
             <label class="slider-row" id="row-angle" hidden>
-              <div class="slider-meta"><span>Impact Pitch</span><output id="val-angle">52°</output></div>
+              <div class="slider-meta"><span>Pitch</span><output id="val-angle">52°</output></div>
               <input id="ctrl-angle" type="range" min="18" max="88" step="2" value="52" />
             </label>
             <label class="slider-row">
-              <div class="slider-meta"><span>Wind Drift</span><output id="val-wind">12 m/s</output></div>
+              <div class="slider-meta"><span>Wind</span><output id="val-wind">12 m/s</output></div>
               <input id="ctrl-wind" type="range" min="0" max="30" step="2" value="12" />
             </label>
           </div>
         </div>
 
         <div class="control-group">
-          <div class="group-label">Hydrodynamics &amp; Layers</div>
-          <div class="toggles-group">
-            <label class="toggle-row">
-              <span>Displaced 3D Sea Waves</span>
+          <div class="group-label">Layers</div>
+          <div class="toggles-grid">
+            <label class="toggle-tile">
               <input id="ctrl-waves" type="checkbox" checked />
+              <span class="toggle-ui"><span>Sea Waves</span><span class="toggle-switch" aria-hidden="true"></span></span>
             </label>
-            <label class="toggle-row">
-              <span>Sea Mesh Wireframe</span>
-              <input id="ctrl-wire" type="checkbox" />
+            <label class="toggle-tile">
+              <input id="ctrl-approach" type="checkbox" checked />
+              <span class="toggle-ui"><span>Warhead</span><span class="toggle-switch" aria-hidden="true"></span></span>
             </label>
-            <label class="toggle-row">
-              <span>Condensation Shock Dome</span>
+            <label class="toggle-tile">
               <input id="ctrl-shock" type="checkbox" checked />
+              <span class="toggle-ui"><span>Shock Dome</span><span class="toggle-switch" aria-hidden="true"></span></span>
             </label>
-            <label class="toggle-row">
-              <span>Rocky Coastal Cliff</span>
+            <label class="toggle-tile">
               <input id="ctrl-cliff" type="checkbox" checked />
+              <span class="toggle-ui"><span>Coast Cliff</span><span class="toggle-switch" aria-hidden="true"></span></span>
+            </label>
+            <label class="toggle-tile">
+              <input id="ctrl-wire" type="checkbox" />
+              <span class="toggle-ui"><span>Wireframe</span><span class="toggle-switch" aria-hidden="true"></span></span>
             </label>
           </div>
         </div>
 
         <div class="control-group">
-          <div class="group-label">Model Contract</div>
+          <div class="group-label">Output</div>
           <div class="spec-grid">
-            <div class="spec-item"><span>Lifetime</span><strong id="spec-life">9.0 s</strong></div>
-            <div class="spec-item"><span>TNT Equiv</span><strong id="spec-tnt">15 kt</strong></div>
-            <div class="spec-item"><span>Flame Window</span><strong id="spec-flame">4.20 s</strong></div>
-            <div class="spec-item"><span>Wave Speed</span><strong id="spec-wspeed">28 m/s</strong></div>
+            <div class="spec-item"><span>Lifetime</span><strong id="spec-life">14.0 s</strong></div>
+            <div class="spec-item"><span>Yield</span><strong id="spec-tnt">750 kg</strong></div>
+            <div class="spec-item"><span>Burn</span><strong id="spec-flame">1.35 s</strong></div>
+            <div class="spec-item"><span>Wave Speed</span><strong id="spec-wspeed">14.4 m/s</strong></div>
           </div>
         </div>
       </div>
     </aside>
 
-    <!-- Bottom-Left: Telemetry & Real-Time Cross-Section Charts -->
-    <section class="floating-telemetry glass" id="telemetry-card">
-      <div class="telem-row">
-        <div class="telem-item">
-          <span class="telem-label">Phase</span>
-          <span id="hud-phase" class="phase-pill">CAVITATION</span>
+    <!-- Bottom Dock: Telemetry + Aim Bar (flex-aligned so panels never collide) -->
+    <div class="bottom-dock">
+      <section class="floating-telemetry glass" id="telemetry-card">
+        <div class="telem-row">
+          <div class="telem-item">
+            <span class="telem-label">Phase</span>
+            <span id="hud-phase" class="phase-pill">INBOUND</span>
+          </div>
+          <div class="telem-item">
+            <span class="telem-label">Age</span>
+            <span id="hud-time" class="telem-val">0.00 / 14.00 s</span>
+          </div>
+          <div class="telem-item">
+            <span class="telem-label">Wave Front</span>
+            <span id="hud-wfront" class="telem-val">0.0 m</span>
+          </div>
+          <div class="telem-item">
+            <span class="telem-label">Peak / Cavity</span>
+            <span id="hud-height" class="telem-val">0.00 m</span>
+          </div>
+          <div class="telem-item">
+            <span class="telem-label">Shock Dome</span>
+            <span id="hud-shock" class="hud-shock telem-val">0 m</span>
+          </div>
         </div>
-        <div class="telem-item">
-          <span class="telem-label">Age</span>
-          <span id="hud-time" class="telem-val">0.00 / 9.00 s</span>
+        <div class="charts-row">
+          <div class="chart-box">
+            <div class="chart-head"><span>Radial Sea Wave h(r)</span><span id="chart-wave-max" class="chart-max">±3.0 m</span></div>
+            <canvas id="chart-wave" width="196" height="62"></canvas>
+          </div>
+          <div class="chart-box">
+            <div class="chart-head"><span>Thermal &amp; Shock</span><span id="chart-env-max" class="chart-max">1.35 s burn</span></div>
+            <canvas id="chart-env" width="176" height="62"></canvas>
+          </div>
         </div>
-        <div class="telem-item">
-          <span class="telem-label">Wave Front</span>
-          <span id="hud-wfront" class="telem-val">0.0 m</span>
-        </div>
-        <div class="telem-item">
-          <span class="telem-label">Peak / Cavity</span>
-          <span id="hud-height" class="telem-val">0.00 m</span>
-        </div>
-        <div class="telem-item">
-          <span class="telem-label">Shock Dome</span>
-          <span id="hud-shock" class="telem-val">0 m</span>
+      </section>
+
+      <div class="bottom-aim-slot">
+        <div class="floating-fire-bar glass" id="fire-bar">
+          <button id="btn-manual" class="fire-toggle" title="Toggle Click-to-Detonate targeting reticle">
+            <span class="fire-dot"></span>
+            <span id="fire-label">Click-to-Detonate: Off</span>
+          </button>
+          <span id="aim-readout" class="aim-readout">Shift + Click sea/cliff to strike</span>
         </div>
       </div>
-      <div class="charts-row">
-        <div class="chart-box">
-          <div class="chart-head"><span>Radial Sea Wave h(r)</span><span id="chart-wave-max" class="chart-max">±14 m</span></div>
-          <canvas id="chart-wave" width="248" height="70"></canvas>
-        </div>
-        <div class="chart-box">
-          <div class="chart-head"><span>Thermal &amp; Shock Envelope</span><span id="chart-env-max" class="chart-max">2500 m</span></div>
-          <canvas id="chart-env" width="212" height="70"></canvas>
-        </div>
-      </div>
-    </section>
+    </div>
   </div>
 
-  <script type="module" src="./app.js?v=1"></script>
+  <!-- Top-Layer Body Portal Root (above all glass panels & backdrop-filter stacking contexts) -->
+  <div id="portal-root">
+    <div id="type-portal-menu" class="portal-popover glass" role="listbox" aria-label="Explosion model" hidden></div>
+    <div id="cpp-modal-backdrop" class="portal-backdrop" hidden>
+      <div class="portal-modal glass" role="dialog" aria-modal="true" aria-labelledby="cpp-modal-title">
+        <div class="portal-head">
+          <div>
+            <span class="pill-badge">C++20 Header-Only</span>
+            <h2 id="cpp-modal-title">Shockwave Snippet</h2>
+          </div>
+          <div class="portal-actions">
+            <button id="btn-cpp-copy" class="icon-btn primary">Copy C++20</button>
+            <button id="btn-cpp-close" class="icon-btn" aria-label="Close">✕</button>
+          </div>
+        </div>
+        <pre class="portal-code"><code id="cpp-modal-code"></code></pre>
+      </div>
+    </div>
+    <div id="copy-toast" class="portal-toast glass" hidden>Copied C++20 snippet</div>
+  </div>
+
+  <script type="module" src="./app.js?v=6"></script>
 </body>
 </html>

@@ -19,3 +19,20 @@ inline constexpr TandemPhase tandemMain(float age) {
     return {age - tandemDelay, 1.f, age >= tandemDelay};
 }
 }
+
+namespace shockwave {
+inline constexpr unsigned thermobaricWarhead = storm::ship::phonk::thermobaricWarhead;
+inline constexpr unsigned tandemWarhead = storm::ship::phonk::tandemWarhead;
+inline constexpr float tandemDelay = storm::ship::phonk::tandemDelay;
+inline constexpr float tandemPrecursorLife = storm::ship::phonk::tandemPrecursorLife;
+using TandemPhase = storm::ship::phonk::TandemPhase;
+inline constexpr bool impactNeedsPressureSnapshot(unsigned warhead, float age) {
+    return storm::ship::phonk::impactNeedsPressureSnapshot(warhead, age);
+}
+inline constexpr TandemPhase tandemPrecursor(float age) {
+    return storm::ship::phonk::tandemPrecursor(age);
+}
+inline constexpr TandemPhase tandemMain(float age) {
+    return storm::ship::phonk::tandemMain(age);
+}
+}

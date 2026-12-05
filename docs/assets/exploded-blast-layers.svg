@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 560" width="1120" height="560">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#070b14"/>
+      <stop offset="100%" stop-color="#0d1526"/>
+    </linearGradient>
+    <linearGradient id="domeGrad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#e0f2fe" stop-opacity="0.34"/>
+      <stop offset="65%" stop-color="#7dd3fc" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.18"/>
+    </linearGradient>
+    <radialGradient id="fireGrad" cx="50%" cy="46%" r="52%">
+      <stop offset="0%" stop-color="#fef08a" stop-opacity="0.96"/>
+      <stop offset="48%" stop-color="#fb923c" stop-opacity="0.88"/>
+      <stop offset="85%" stop-color="#ea580c" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#334155" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="waterGrad" x1="0" y1="0" x2="1" y2="0.4">
+      <stop offset="0%" stop-color="#0c243f"/>
+      <stop offset="50%" stop-color="#134e73"/>
+      <stop offset="100%" stop-color="#0c243f"/>
+    </linearGradient>
+  </defs>
+
+  <rect width="1120" height="560" rx="16" fill="url(#bgGrad)" stroke="#1e293b" stroke-width="1.5"/>
+
+  <text x="36" y="42" fill="#f8fafc" font-family="-apple-system,BlinkMacSystemFont,Inter,sans-serif" font-size="18" font-weight="700">Exploded Layer Architecture · How Shockwave Syncs Physics &amp; Shaders</text>
+  <text x="36" y="62" fill="#94a3b8" font-family="-apple-system,Inter,sans-serif" font-size="12.5">One timing &amp; yield contract drives the atmospheric shock shell, raymarched plume, and 3D ocean displacement together</text>
+
+  <!-- Central vertical exploded axis -->
+  <line x1="340" y1="92" x2="340" y2="516" stroke="#334155" stroke-width="1.4" stroke-dasharray="5 5"/>
+
+  <!-- LAYER 4 (Top): Atmospheric Wilson Condensation Dome -->
+  <g transform="translate(0, 12)">
+    <path d="M 150 176 A 190 92 0 0 1 530 176" fill="url(#domeGrad)" stroke="#bae6fd" stroke-width="2.2"/>
+    <ellipse cx="340" cy="176" rx="190" ry="30" fill="none" stroke="#38bdf8" stroke-width="1.4" stroke-dasharray="6 4" opacity="0.85"/>
+    <!-- Prandtl-Glauert horizontal dew strata -->
+    <path d="M 188 152 Q 340 168 492 152" fill="none" stroke="#e0f2fe" stroke-width="2" stroke-opacity="0.55"/>
+    <path d="M 228 124 Q 340 138 452 124" fill="none" stroke="#e0f2fe" stroke-width="1.8" stroke-opacity="0.45"/>
+    <line x1="485" y1="126" x2="590" y2="126" stroke="#38bdf8" stroke-width="1.3"/>
+    <circle cx="485" cy="126" r="3.5" fill="#38bdf8"/>
+
+    <rect x="596" y="96" width="488" height="74" rx="10" fill="#101a2e" stroke="#1e3a5f"/>
+    <text x="614" y="120" fill="#38bdf8" font-family="ui-monospace,Menlo,monospace" font-size="11" font-weight="700">01 · WILSON CONDENSATION DOME</text>
+    <text x="614" y="140" fill="#f1f5f9" font-family="-apple-system,Inter,sans-serif" font-size="13" font-weight="600">Fresnel optical rim &amp; Prandtl-Glauert vapor strata</text>
+    <text x="614" y="158" fill="#94a3b8" font-family="-apple-system,Inter,sans-serif" font-size="11.5">Crystal-clear center reveals the fireball; refracts scene depth on GPU</text>
+  </g>
+
+  <!-- LAYER 3: Volumetric Fireball & Toroidal Soot -->
+  <g transform="translate(0, 14)">
+    <ellipse cx="340" cy="256" rx="145" ry="26" fill="none" stroke="#475569" stroke-width="1" stroke-dasharray="4 4"/>
+    <!-- Smoke skirt / vortex cap -->
+    <ellipse cx="340" cy="240" rx="112" ry="38" fill="#475569" opacity="0.55"/>
+    <ellipse cx="292" cy="240" rx="58" ry="28" fill="#64748b" opacity="0.55"/>
+    <ellipse cx="388" cy="240" rx="58" ry="28" fill="#334155" opacity="0.72"/>
+    <ellipse cx="340" cy="242" rx="88" ry="36" fill="url(#fireGrad)"/>
+    <path d="M 322 252 Q 340 295 322 308 L 358 308 Q 340 295 358 252 Z" fill="#fb923c" opacity="0.62"/>
+    <line x1="452" y1="242" x2="590" y2="242" stroke="#fb923c" stroke-width="1.3"/>
+    <circle cx="452" cy="242" r="3.5" fill="#fb923c"/>
+
+    <rect x="596" y="205" width="488" height="74" rx="10" fill="#101a2e" stroke="#4a2c18"/>
+    <text x="614" y="229" fill="#fb923c" font-family="ui-monospace,Menlo,monospace" font-size="11" font-weight="700">02 · RAYMARCHED FIREBALL &amp; PLUME</text>
+    <text x="614" y="249" fill="#f1f5f9" font-family="-apple-system,Inter,sans-serif" font-size="13" font-weight="600">64³ noise lattice raymarcher (Apple Metal &amp; WebGL2)</text>
+    <text x="614" y="267" fill="#94a3b8" font-family="-apple-system,Inter,sans-serif" font-size="11.5">Depth-occluded buoyant mushroom cap, Mach plasma lance, and sparks</text>
+  </g>
+
+  <!-- LAYER 2: Displaced 3D Ocean & Vessel Heave -->
+  <g transform="translate(0, 12)">
+    <!-- Isometric displaced ocean slice with central cavitation bowl & chirp crest -->
+    <polygon points="120,378 340,334 560,378 340,422" fill="url(#waterGrad)" stroke="#38bdf8" stroke-width="1.2" opacity="0.9"/>
+    <path d="M 185 378 Q 255 344 298 378 Q 340 404 382 378 Q 425 344 495 378" fill="none" stroke="#7dd3fc" stroke-width="2.4"/>
+    <ellipse cx="340" cy="378" rx="46" ry="12" fill="#07111e" stroke="#bae6fd" stroke-width="1.3"/>
+    <!-- Destroyer pitching on crest -->
+    <g transform="translate(432, 355) rotate(-11)">
+      <polygon points="-24,6 22,6 28,0 -20,0" fill="#cbd5e1"/>
+      <rect x="-8" y="-8" width="16" height="8" fill="#94a3b8"/>
+    </g>
+    <line x1="485" y1="364" x2="590" y2="364" stroke="#34d399" stroke-width="1.3"/>
+    <circle cx="485" cy="364" r="3.5" fill="#34d399"/>
+
+    <rect x="596" y="324" width="488" height="74" rx="10" fill="#101a2e" stroke="#164e3f"/>
+    <text x="614" y="348" fill="#34d399" font-family="ui-monospace,Menlo,monospace" font-size="11" font-weight="700">03 · 3D OCEAN CAVITATION &amp; SLOPES</text>
+    <text x="614" y="368" fill="#f1f5f9" font-family="-apple-system,Inter,sans-serif" font-size="13" font-weight="600">Dispersive blast waves with exact pitch &amp; roll slopes</text>
+    <text x="614" y="386" fill="#94a3b8" font-family="-apple-system,Inter,sans-serif" font-size="11.5">Query h(x,z) + slopeX/Z for ship buoyancy; clamps multi-hit waves safely</text>
+  </g>
+
+  <!-- LAYER 1: Shared C++20 Contract Base Plate -->
+  <g transform="translate(0, 8)">
+    <polygon points="150,486 340,450 530,486 340,522" fill="#172033" stroke="#64748b" stroke-width="1.4"/>
+    <text x="340" y="490" text-anchor="middle" fill="#f8fafc" font-family="ui-monospace,Menlo,monospace" font-size="12" font-weight="700">&lt;shockwave/shockwave.hpp&gt;</text>
+    <line x1="468" y1="478" x2="590" y2="478" stroke="#94a3b8" stroke-width="1.3"/>
+    <circle cx="468" cy="478" r="3.5" fill="#94a3b8"/>
+
+    <rect x="596" y="440" width="488" height="74" rx="10" fill="#101a2e" stroke="#334155"/>
+    <text x="614" y="464" fill="#cbd5e1" font-family="ui-monospace,Menlo,monospace" font-size="11" font-weight="700">04 · HEADER-ONLY C++20 CONTRACT</text>
+    <text x="614" y="484" fill="#f1f5f9" font-family="-apple-system,Inter,sans-serif" font-size="13" font-weight="600">Six calibrated warhead presets · zero dependencies</text>
+    <text x="614" y="502" fill="#94a3b8" font-family="-apple-system,Inter,sans-serif" font-size="11.5">Nuclear, Thermobaric, HE, Cluster, Incendiary &amp; Tandem Shaped-Charge</text>
+  </g>
+</svg>

@@ -7,7 +7,6 @@ import {
   SeaImpactWaves,
   SeaNuclearWave,
   SurfaceKind,
-  TANDEM_DELAY,
   WarheadWire,
   accumulateAndClampNuclearWaves,
   clamp,
@@ -18,22 +17,30 @@ import {
   tandemMain,
   tandemPrecursor,
 } from './explosion_math.js';
+import {
+  FULLSCREEN_BLIT_FS,
+  FULLSCREEN_BLIT_VS,
+  IMPACT_VOLUME_FS,
+  NUCLEAR_VOLUME_FS,
+  VOLUME_PROXY_VS,
+} from './shaders.js';
 
 // ============================================================================
 // State & Presets
 // ============================================================================
-const ORDER = ['nuclear', 'he', 'cluster', 'incendiary', 'thermobaric', 'focused'];
+const ORDER = ['thermobaric', 'he', 'cluster', 'incendiary', 'focused', 'nuclear'];
 const DEFAULT_PARAMS = {
-  typeId: 'nuclear',
+  typeId: 'thermobaric',
   surface: SurfaceKind.Sea,
   tier: 1,
   waveScale: 1.0,
-  radius: 18,
+  radius: 27,
   subCount: 8,
   pitchDeg: 52,
   windSpeed: 12,
   speed: 1.0,
   showWaves: true,
+  showApproach: true,
   showWire: false,
   showShock: true,
   showCliff: true,
@@ -43,11 +50,14 @@ const DEFAULT_PARAMS = {
 };
 
 const state = { ...DEFAULT_PARAMS };
+let shiftHeld = false;
 
 const dom = {
   viewport: document.getElementById('viewport'),
-  typeGrid: document.getElementById('type-grid'),
-  typeRole: document.getElementById('type-role'),
+  pickerBtn: document.getElementById('type-picker-btn'),
+  pickerDot: document.getElementById('type-picker-dot'),
+  pickerName: document.getElementById('type-picker-name'),
+  typePortalMenu: document.getElementById('type-portal-menu'),
   surfBtns: [...document.querySelectorAll('.surf-btn')],
   camBtns: [...document.querySelectorAll('[data-cam]')],
   btnReplay: document.getElementById('btn-replay'),
@@ -80,6 +90,7 @@ const dom = {
   ctrlWind: document.getElementById('ctrl-wind'),
   valWind: document.getElementById('val-wind'),
   ctrlWaves: document.getElementById('ctrl-waves'),
+  ctrlApproach: document.getElementById('ctrl-approach'),
   ctrlWire: document.getElementById('ctrl-wire'),
   ctrlShock: document.getElementById('ctrl-shock'),
   ctrlCliff: document.getElementById('ctrl-cliff'),
@@ -96,53 +107,163 @@ const dom = {
   chartEnv: document.getElementById('chart-env'),
   chartWaveMax: document.getElementById('chart-wave-max'),
   chartEnvMax: document.getElementById('chart-env-max'),
+  cppBackdrop: document.getElementById('cpp-modal-backdrop'),
+  cppTitle: document.getElementById('cpp-modal-title'),
+  cppCode: document.getElementById('cpp-modal-code'),
+  btnCppCopy: document.getElementById('btn-cpp-copy'),
+  btnCppClose: document.getElementById('btn-cpp-close'),
 };
 
 // ============================================================================
-// Three.js Scene & Lighting
+// WebGL2 Renderer + Depth-Aware Render Target + 3D Noise Lattice
 // ============================================================================
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+const dpr = Math.min(window.devicePixelRatio || 1, 2);
+renderer.setPixelRatio(dpr);
 renderer.setSize(dom.viewport.clientWidth, dom.viewport.clientHeight);
-renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.08;
+renderer.autoClear = false;
 dom.viewport.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color('#090e18');
-scene.fog = new THREE.FogExp2('#090e18', 0.00085);
-
-const camera = new THREE.PerspectiveCamera(48, dom.viewport.clientWidth / dom.viewport.clientHeight, 0.5, 4500);
-camera.position.set(220, 125, 290);
+const camera = new THREE.PerspectiveCamera(48, dom.viewport.clientWidth / dom.viewport.clientHeight, 0.5, 4800);
+camera.position.set(110, 56, 145);
 
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.07;
 controls.maxPolarAngle = Math.PI * 0.492;
 controls.minDistance = 12;
-controls.maxDistance = 1400;
-controls.target.set(0, 24, 0);
+controls.maxDistance = 1600;
+controls.target.set(0, 14, 0);
 
-const hemiLight = new THREE.HemisphereLight('#94b8e6', '#101827', 0.72);
+let userInteracting = false;
+let camGoalPos = null;
+let camGoalTarget = null;
+controls.addEventListener('start', () => {
+  userInteracting = true;
+  camGoalPos = null;
+  camGoalTarget = null;
+});
+
+function createSceneTarget() {
+  const sz = new THREE.Vector2();
+  renderer.getDrawingBufferSize(sz);
+  const pw = Math.max(2, Math.floor(sz.x));
+  const ph = Math.max(2, Math.floor(sz.y));
+  const canHalfFloat = renderer.capabilities.isWebGL2 &&
+    (renderer.extensions.has('EXT_color_buffer_half_float') || renderer.extensions.has('EXT_color_buffer_float'));
+  const rt = new THREE.WebGLRenderTarget(pw, ph, {
+    minFilter: THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+    type: canHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
+    format: THREE.RGBAFormat,
+    samples: 0,
+  });
+  const depthTex = new THREE.DepthTexture(pw, ph, THREE.UnsignedIntType);
+  depthTex.format = THREE.DepthFormat;
+  depthTex.minFilter = THREE.NearestFilter;
+  depthTex.magFilter = THREE.NearestFilter;
+  rt.depthTexture = depthTex;
+  return rt;
+}
+
+let sceneRT = createSceneTarget();
+
+// Immutable 64^3 xorshift scalar lattice matching PhonkNuclearRenderer & ClusterImpactRenderer
+function build3DNoiseTexture() {
+  const side = 64;
+  const data = new Uint8Array(side * side * side);
+  let s = 0x6d2b79f5 >>> 0;
+  for (let i = 0; i < data.length; i++) {
+    s = (s ^ (s << 13)) >>> 0;
+    s = (s ^ (s >>> 17)) >>> 0;
+    s = (s ^ (s << 5)) >>> 0;
+    data[i] = (s >>> 24) & 0xff;
+  }
+  const tex = new THREE.Data3DTexture(data, side, side, side);
+  tex.format = THREE.RedFormat;
+  tex.type = THREE.UnsignedByteType;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.wrapR = THREE.RepeatWrapping;
+  tex.generateMipmaps = false;
+  tex.unpackAlignment = 1;
+  tex.needsUpdate = true;
+  return tex;
+}
+const noise3DTex = build3DNoiseTexture();
+
+// Post-blit + Volumetric fullscreen scene
+const volumeScene = new THREE.Scene();
+const orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+const quadGeo = new THREE.PlaneGeometry(2, 2);
+
+const blitMat = new THREE.ShaderMaterial({
+  glslVersion: THREE.GLSL3,
+  vertexShader: FULLSCREEN_BLIT_VS,
+  fragmentShader: FULLSCREEN_BLIT_FS,
+  uniforms: {
+    uSceneTex: { value: sceneRT.texture },
+    uExposure: { value: 1.05 },
+  },
+  depthTest: false,
+  depthWrite: false,
+});
+const blitMesh = new THREE.Mesh(quadGeo, blitMat);
+blitMesh.frustumCulled = false;
+
+// ============================================================================
+// Lighting & Twilight Horizon Sky Dome
+// ============================================================================
+const hemiLight = new THREE.HemisphereLight('#8db4e2', '#0b1322', 0.85);
 scene.add(hemiLight);
 
-const sunLight = new THREE.DirectionalLight('#fff3e0', 1.45);
-sunLight.position.set(-180, 320, -120);
+const sunLight = new THREE.DirectionalLight('#ffdcb8', 1.75);
+sunLight.position.set(-220, 260, -180);
 scene.add(sunLight);
 
-const rimLight = new THREE.DirectionalLight('#38bdf8', 0.45);
-rimLight.position.set(220, 90, 240);
-scene.add(rimLight);
+const fillLight = new THREE.DirectionalLight('#38bdf8', 0.45);
+fillLight.position.set(180, 90, 220);
+scene.add(fillLight);
 
-const blastPointLight = new THREE.PointLight('#ff9e44', 0, 900, 1.4);
-blastPointLight.position.set(0, 25, 0);
+const blastPointLight = new THREE.PointLight('#ff9438', 0, 1100, 1.35);
+blastPointLight.position.set(0, 20, 0);
 scene.add(blastPointLight);
 
+const skyGeo = new THREE.SphereGeometry(2800, 32, 20);
+const skyMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide,
+  depthWrite: false,
+  uniforms: {},
+  vertexShader: `
+    varying vec3 vDir;
+    void main() {
+      vDir = normalize(position);
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    varying vec3 vDir;
+    void main() {
+      float h = clamp(vDir.y, 0.0, 1.0);
+      vec3 horizon = vec3(0.11, 0.16, 0.25);
+      vec3 duskGlow = vec3(0.24, 0.17, 0.14) * pow(max(0.0, -vDir.x * 0.6 - vDir.z * 0.5), 3.0) * (1.0 - smoothstep(0.0, 0.35, h));
+      vec3 zenith = vec3(0.025, 0.042, 0.078);
+      vec3 col = mix(horizon, zenith, pow(h, 0.55)) + duskGlow;
+      gl_FragColor = vec4(col, 1.0);
+    }
+  `,
+});
+const skyDome = new THREE.Mesh(skyGeo, skyMat);
+scene.add(skyDome);
+
 // ============================================================================
-// Dynamic Displaced 3D Ocean Surface + Reference Rings + Coastal Cliff
+// Displaced 3D Ocean Mesh + Reference Rings + Coastal Cliff + Frigate + Aim UI
 // ============================================================================
-const SEA_SIZE = 720;
-const SEA_SEG = 136;
+const SEA_SIZE = 780;
+const SEA_SEG = 240;
 const seaGeo = new THREE.PlaneGeometry(SEA_SIZE, SEA_SIZE, SEA_SEG, SEA_SEG);
 seaGeo.rotateX(-Math.PI / 2);
 
@@ -161,139 +282,203 @@ seaGeo.setAttribute('color', new THREE.BufferAttribute(seaColors, 3));
 
 const seaMat = new THREE.MeshStandardMaterial({
   vertexColors: true,
-  roughness: 0.26,
-  metalness: 0.34,
+  roughness: 0.22,
+  metalness: 0.42,
 });
 const seaMesh = new THREE.Mesh(seaGeo, seaMat);
-seaMesh.receiveShadow = true;
 scene.add(seaMesh);
 
 const seaWireMat = new THREE.MeshBasicMaterial({
   color: '#38bdf8',
   wireframe: true,
   transparent: true,
-  opacity: 0.22,
+  opacity: 0.20,
   depthWrite: false,
 });
 const seaWireMesh = new THREE.Mesh(seaGeo, seaWireMat);
-seaWireMesh.position.y = 0.14;
+seaWireMesh.position.y = 0.16;
 seaWireMesh.visible = false;
 seaWireMesh.renderOrder = 1;
 scene.add(seaWireMesh);
 
-// Subtle range reference rings on ocean surface
-const ringGroup = new THREE.Group();
-for (const r of [60, 140, 240, 340]) {
-  const ringGeo = new THREE.RingGeometry(r - 0.55, r + 0.55, 112);
-  ringGeo.rotateX(-Math.PI / 2);
-  const ringMat = new THREE.MeshBasicMaterial({
-    color: '#38bdf8',
-    transparent: true,
-    opacity: r === 140 ? 0.16 : 0.08,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  });
-  const m = new THREE.Mesh(ringGeo, ringMat);
-  m.position.y = 0.22;
-  m.renderOrder = 2;
-  ringGroup.add(m);
-}
-scene.add(ringGroup);
-
-// Stylized coastal island cliff for Land Cliff impacts & raycasting
+// Coastal Volcanic Headland (sculpted terrain mesh replacing blocky cylinders)
 function buildCliffIsland() {
   const group = new THREE.Group();
-  const baseGeo = new THREE.CylinderGeometry(34, 62, 28, 12, 4);
-  const pos = baseGeo.attributes.position;
+  const size = 165;
+  const segs = 72;
+  const geo = new THREE.PlaneGeometry(size, size, segs, segs);
+  geo.rotateX(-Math.PI / 2);
+
+  const pos = geo.attributes.position;
+  const cols = new Float32Array(pos.count * 3);
+  const c = new THREE.Color();
+
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
-    const y = pos.getY(i);
     const z = pos.getZ(i);
+    const r = Math.hypot(x * 0.92, z * 1.12);
     const ang = Math.atan2(z, x);
-    const n = 0.86 + 0.18 * Math.sin(ang * 3 + 0.7) + 0.11 * Math.cos(ang * 5 - 1.1);
-    const plateauFlatten = y > 11 ? 1.0 : n;
-    pos.setXYZ(i, x * plateauFlatten, y, z * plateauFlatten);
+
+    const wx = x + Math.sin(z * 0.09) * 8.0;
+    const wz = z + Math.cos(x * 0.08) * 8.0;
+    const ridge1 = 1.0 - Math.abs(Math.sin(wx * 0.055 + wz * 0.032));
+    const ridge2 = 1.0 - Math.abs(Math.cos(wx * 0.11 - wz * 0.085));
+    const slopeNoise = Math.sin(ang * 4.0 + 0.7) * 5.2 + Math.cos(ang * 7.0 - 0.9) * 2.8;
+
+    const radialMask = clamp(1.0 - smoothstep(14, 72, r + slopeNoise * 0.85), 0, 1);
+    const crag = Math.pow(ridge1, 1.5) * 9.5 + Math.pow(ridge2, 1.8) * 5.2;
+
+    const plateauMask = 1.0 - smoothstep(9, 25, r);
+    const rawH = -4.2 + (24.0 + crag) * Math.pow(radialMask, 1.25);
+    const y = rawH * (1.0 - plateauMask * 0.68) + 21.5 * (plateauMask * 0.68);
+    pos.setY(i, y);
+
+    if (y < 1.2) {
+      c.setRGB(0.08, 0.11, 0.15); // wet dark basalt shoreline
+    } else if (y < 11.5) {
+      c.setRGB(0.17 + 0.04 * (y / 11.5), 0.19 + 0.03 * (y / 11.5), 0.22);
+    } else {
+      const t = clamp((y - 11.5) / 16.0, 0, 1);
+      c.setRGB(0.24 + 0.10 * t, 0.26 + 0.08 * t, 0.25 + 0.04 * t); // weathered coastal scrub / basalt
+    }
+    cols[i * 3] = c.r;
+    cols[i * 3 + 1] = c.g;
+    cols[i * 3 + 2] = c.b;
   }
-  baseGeo.computeVertexNormals();
-  const rockMat = new THREE.MeshStandardMaterial({
-    color: '#2b3445',
-    roughness: 0.88,
-    metalness: 0.08,
-    flatShading: true,
-  });
-  const cliffMesh = new THREE.Mesh(baseGeo, rockMat);
-  cliffMesh.position.y = 10;
+
+  geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+  geo.computeVertexNormals();
+
+  const cliffMesh = new THREE.Mesh(
+    geo,
+    new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.91,
+      metalness: 0.06,
+      flatShading: false,
+    })
+  );
   group.add(cliffMesh);
 
-  // Flat impact deck marker on top
-  const deckGeo = new THREE.CylinderGeometry(28, 30, 1.6, 12);
-  const deckMat = new THREE.MeshStandardMaterial({
-    color: '#374151',
-    roughness: 0.92,
-    metalness: 0.04,
-    flatShading: true,
-  });
-  const deckMesh = new THREE.Mesh(deckGeo, deckMat);
-  deckMesh.position.y = 24.0;
+  const deckMesh = new THREE.Mesh(
+    new THREE.RingGeometry(5.2, 6.8, 36).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: '#fb923c', transparent: true, opacity: 0.55, depthWrite: false, side: THREE.DoubleSide })
+  );
+  deckMesh.position.y = 22.0;
   group.add(deckMesh);
 
-  // Target beacon pad
-  const padGeo = new THREE.RingGeometry(4.5, 6.2, 32);
-  padGeo.rotateX(-Math.PI / 2);
-  const padMat = new THREE.MeshBasicMaterial({
-    color: '#fb923c',
-    transparent: true,
-    opacity: 0.5,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  });
-  const padMesh = new THREE.Mesh(padGeo, padMat);
-  padMesh.position.y = 24.9;
-  padMesh.renderOrder = 3;
-  group.add(padMesh);
-
-  group.position.set(-78, 0, -28);
+  group.position.set(-116, 0, -58);
   return { group, cliffMesh, deckMesh };
 }
 const cliff = buildCliffIsland();
 scene.add(cliff.group);
 
-// Reference frigate target silhouette for scale context (120m length)
+// Reference Guided-Missile Destroyer Silhouette (115 m scale anchor that rides ocean wave elevation & slope)
 function buildReferenceVessel() {
   const g = new THREE.Group();
-  const hullGeo = new THREE.BoxGeometry(10, 4.5, 52);
-  const hullMat = new THREE.MeshStandardMaterial({ color: '#1e293b', roughness: 0.65, metalness: 0.28 });
+  const hullMat = new THREE.MeshStandardMaterial({ color: '#243144', roughness: 0.52, metalness: 0.36 });
+  const trimMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.48, metalness: 0.42 });
+
+  // Tapered raked hull via ExtrudeGeometry in XZ + extruded vertically
+  const shape = new THREE.Shape();
+  shape.moveTo(0, 31);        // sharp bow
+  shape.lineTo(5.6, 15);
+  shape.lineTo(6.2, -24);
+  shape.lineTo(4.4, -30);     // transom stern
+  shape.lineTo(-4.4, -30);
+  shape.lineTo(-6.2, -24);
+  shape.lineTo(-5.6, 15);
+  shape.closePath();
+
+  const hullGeo = new THREE.ExtrudeGeometry(shape, { depth: 4.4, bevelEnabled: true, bevelThickness: 0.5, bevelSize: 0.4, bevelSegments: 2 });
+  hullGeo.rotateX(-Math.PI / 2);
   const hull = new THREE.Mesh(hullGeo, hullMat);
-  hull.position.y = 1.6;
-  const bridgeGeo = new THREE.BoxGeometry(6.5, 6.5, 13);
-  const bridge = new THREE.Mesh(bridgeGeo, hullMat);
-  bridge.position.set(0, 6.0, -4);
-  const mastGeo = new THREE.CylinderGeometry(0.35, 0.7, 9, 6);
-  const mast = new THREE.Mesh(mastGeo, hullMat);
-  mast.position.set(0, 12.5, -5);
-  g.add(hull, bridge, mast);
-  g.position.set(78, 0, -34);
-  g.rotation.y = 0.55;
+  hull.position.y = -0.8;
+  g.add(hull);
+
+  // Foredeck stealth turret & VLS block
+  const vls = new THREE.Mesh(new THREE.BoxGeometry(5.2, 1.0, 7.5), trimMat);
+  vls.position.set(0, 4.1, 14.5);
+  g.add(vls);
+
+  // Main angled bridge superstructure
+  const deckHouse = new THREE.Mesh(new THREE.BoxGeometry(7.8, 4.4, 18.0), hullMat);
+  deckHouse.position.set(0, 5.8, 0.5);
+  g.add(deckHouse);
+
+  const bridge = new THREE.Mesh(new THREE.BoxGeometry(6.4, 3.2, 8.5), trimMat);
+  bridge.position.set(0, 9.2, 3.5);
+  g.add(bridge);
+
+  // Stealth phased-array mast
+  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 1.4, 9.5, 4), trimMat);
+  mast.rotation.y = Math.PI * 0.25;
+  mast.position.set(0, 14.8, 1.5);
+  g.add(mast);
+
+  // Aft hangar + funnel
+  const funnel = new THREE.Mesh(new THREE.BoxGeometry(3.8, 3.6, 5.4), trimMat);
+  funnel.position.set(0, 9.2, -5.8);
+  g.add(funnel);
+
+  // Helipad circle on stern
+  const heliPad = new THREE.Mesh(
+    new THREE.RingGeometry(2.8, 3.3, 24).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: '#94a3b8', transparent: true, opacity: 0.6, side: THREE.DoubleSide })
+  );
+  heliPad.position.set(0, 3.65, -21.5);
+  g.add(heliPad);
+
+  g.position.set(82, 0, -28);
+  g.rotation.y = 0.62;
   return g;
 }
 const shipTarget = buildReferenceVessel();
 scene.add(shipTarget);
 
-// Shared Pooled Unit Geometries for Zero-Leak Instancing
-const UNIT_PUFF_GEO = new THREE.IcosahedronGeometry(1, 2);
-const UNIT_SPHERE_GEO = new THREE.SphereGeometry(1, 32, 20);
-const UNIT_TORUS_GEO = new THREE.TorusGeometry(1, 0.36, 14, 36);
-const UNIT_RING_GEO = new THREE.RingGeometry(0.84, 1.0, 64);
-UNIT_RING_GEO.rotateX(-Math.PI / 2);
-const UNIT_CONE_GEO = new THREE.ConeGeometry(1, 1, 20, 1, true);
-UNIT_CONE_GEO.translate(0, 0.5, 0);
+// Tactical Target Aim Reticle + Approach Preview Line (matches Apogee ergonomics)
+function buildAimReticle() {
+  const g = new THREE.Group();
+  const outer = new THREE.Mesh(
+    new THREE.RingGeometry(0.88, 1.0, 48).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: '#38bdf8', transparent: true, opacity: 0.85, depthWrite: false, side: THREE.DoubleSide })
+  );
+  const inner = new THREE.Mesh(
+    new THREE.RingGeometry(0.18, 0.25, 32).rotateX(-Math.PI / 2),
+    new THREE.MeshBasicMaterial({ color: '#fb923c', transparent: true, opacity: 0.92, depthWrite: false, side: THREE.DoubleSide })
+  );
+  const crossPts = [
+    new THREE.Vector3(-1.25, 0, 0), new THREE.Vector3(-0.35, 0, 0),
+    new THREE.Vector3(0.35, 0, 0), new THREE.Vector3(1.25, 0, 0),
+    new THREE.Vector3(0, 0, -1.25), new THREE.Vector3(0, 0, -0.35),
+    new THREE.Vector3(0, 0, 0.35), new THREE.Vector3(0, 0, 1.25),
+  ];
+  const cross = new THREE.LineSegments(
+    new THREE.BufferGeometry().setFromPoints(crossPts),
+    new THREE.LineBasicMaterial({ color: '#f8fafc', transparent: true, opacity: 0.75, depthWrite: false })
+  );
+  g.add(outer, inner, cross);
+  g.visible = false;
+  return g;
+}
+const aimReticle = buildAimReticle();
+scene.add(aimReticle);
+
+const aimLineGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 100, 0)]);
+const aimPreviewLine = new THREE.Line(
+  aimLineGeo,
+  new THREE.LineBasicMaterial({ color: '#fb923c', transparent: true, opacity: 0.52, depthWrite: false })
+);
+aimPreviewLine.visible = false;
+scene.add(aimPreviewLine);
 
 // ============================================================================
-// Active Physics Waves & Visual Blast Instances
+// Incoming Warheads + Volumetric Blasts + Crisp Ballistic Sparks
 // ============================================================================
 const nuclearWaves = [];
 const impactWaves = new SeaImpactWaves();
 const activeBlasts = [];
+const inboundWarheads = [];
 let primaryBlast = null;
 let simClock = 0;
 
@@ -302,7 +487,7 @@ function seedRand(seed) {
   return s - Math.floor(s);
 }
 
-class BlastInstance {
+class VolumetricBlast {
   constructor(opts) {
     this.typeId = opts.typeId;
     this.spec = EXPLOSION_SPECS[opts.typeId];
@@ -318,313 +503,106 @@ class BlastInstance {
     this.life = this.spec.lifetimeSec;
     this.expired = false;
 
-    this.root = new THREE.Group();
-    this.root.position.copy(this.center);
-    scene.add(this.root);
+    const isNuc = this.typeId === 'nuclear';
+    this.renderRadius = isNuc
+      ? evaluateNuclearState(this.tier, 0, this.surface).radiusM * 0.48
+      : this.radius * this.spec.visualScaleMultiplier * 0.65;
 
-    this.puffs = [];
-    this.firePuffs = [];
-    this.subBursts = [];
+    this.shaderMat = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      vertexShader: VOLUME_PROXY_VS,
+      fragmentShader: isNuc ? NUCLEAR_VOLUME_FS : IMPACT_VOLUME_FS,
+      transparent: true,
+      premultipliedAlpha: true,
+      blending: THREE.NormalBlending,
+      depthTest: false,
+      depthWrite: false,
+      uniforms: isNuc
+        ? {
+            uInvVP: { value: new THREE.Matrix4() },
+            uEye: { value: new THREE.Vector3() },
+            uViewport: { value: new THREE.Vector2() },
+            uDepthTex: { value: sceneRT.depthTexture },
+            uSceneTex: { value: sceneRT.texture },
+            uNoiseTex: { value: noise3DTex },
+            uCenter: { value: this.center },
+            uRadius: { value: this.renderRadius },
+            uAge: { value: 0 },
+            uSeed: { value: this.seed },
+            uPressureFront: { value: 0 },
+            uSurface: { value: this.surface },
+            uShowShock: { value: 1 },
+            uExposure: { value: 1.05 },
+          }
+        : {
+            uInvVP: { value: new THREE.Matrix4() },
+            uEye: { value: new THREE.Vector3() },
+            uViewport: { value: new THREE.Vector2() },
+            uDepthTex: { value: sceneRT.depthTexture },
+            uNoiseTex: { value: noise3DTex },
+            uCenter: { value: this.center },
+            uRadius: { value: this.renderRadius },
+            uAge: { value: 0 },
+            uSeed: { value: this.seed },
+            uLife: { value: this.life },
+            uWarhead: { value: this.spec.wireId },
+            uSurface: { value: this.surface },
+            uIncoming: { value: this.incomingDir },
+            uShowShock: { value: 1 },
+            uExposure: { value: 1.05 },
+          },
+    });
+    this.volumeMesh = new THREE.Mesh(quadGeo, this.shaderMat);
+    this.volumeMesh.frustumCulled = false;
+
+    // Optional sparks streak lines in 3D opaque/forward scene
     this.sparksData = null;
     this.sparkGeo = null;
     this.sparkMesh = null;
-    this.shockMesh = null;
-    this.shockMesh2 = null;
-    this.groundRing = null;
-    this.flashMesh = null;
-    this.jetGroup = null;
-
-    this.buildVisuals();
-  }
-
-  makeMat(colorHex, emissiveHex, opacity = 1, additive = false) {
-    return new THREE.MeshStandardMaterial({
-      color: colorHex,
-      emissive: emissiveHex,
-      emissiveIntensity: emissiveHex === '#000000' ? 0 : 1.5,
-      roughness: 0.85,
-      metalness: 0.02,
-      transparent: true,
-      opacity,
-      depthWrite: !additive && opacity > 0.72,
-      blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
-    });
-  }
-
-  addPuff(list, cfg) {
-    const mat = this.makeMat(cfg.color, cfg.emissive || '#000000', cfg.opacity ?? 0.9, cfg.additive ?? false);
-    const mesh = new THREE.Mesh(UNIT_PUFF_GEO, mat);
-    this.root.add(mesh);
-    list.push({ mesh, mat, ...cfg });
-  }
-
-  buildVisuals() {
-    const water = this.surface === SurfaceKind.Sea;
-    const air = this.surface === SurfaceKind.Air;
-    const isNuc = this.typeId === 'nuclear';
-    const isCluster = this.typeId === 'cluster';
-    const isIncend = this.typeId === 'incendiary';
-    const isThermo = this.typeId === 'thermobaric';
-    const isFocused = this.typeId === 'focused';
-
-    // Flash core
-    const flashMat = new THREE.MeshBasicMaterial({
-      color: isFocused ? '#c4f1ff' : isNuc ? '#fff7d6' : '#ffecd2',
-      transparent: true,
-      opacity: 1,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    this.flashMesh = new THREE.Mesh(UNIT_SPHERE_GEO, flashMat);
-    this.root.add(this.flashMesh);
-
-    // Spherical Condensation Shock Dome
-    const domeMat = new THREE.MeshBasicMaterial({
-      color: water ? '#bae6fd' : '#e7e5e4',
-      transparent: true,
-      opacity: 0.0,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    this.shockMesh = new THREE.Mesh(UNIT_SPHERE_GEO, domeMat);
-    this.shockMesh.renderOrder = 6;
-    this.root.add(this.shockMesh);
-
-    if (isThermo || isNuc) {
-      const dome2Mat = new THREE.MeshBasicMaterial({
-        color: isThermo ? '#fed7aa' : '#e0f2fe',
-        transparent: true,
-        opacity: 0.0,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      });
-      this.shockMesh2 = new THREE.Mesh(UNIT_SPHERE_GEO, dome2Mat);
-      this.shockMesh2.renderOrder = 6;
-      this.root.add(this.shockMesh2);
+    if (!isNuc && (this.typeId === 'incendiary' || this.typeId === 'focused' || this.typeId === 'thermobaric' || this.typeId === 'cluster')) {
+      this.buildSparks(this.typeId === 'incendiary' ? 32 : this.typeId === 'focused' ? 28 : 20, this.typeId === 'focused');
     }
 
-    // Ground/Water Skirt Pressure Ring
-    if (!air && !isFocused) {
-      const ringMat = new THREE.MeshBasicMaterial({
-        color: water ? '#e0f2fe' : '#d6c7b2',
-        transparent: true,
-        opacity: 0,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      });
-      this.groundRing = new THREE.Mesh(UNIT_RING_GEO, ringMat);
-      this.groundRing.position.y = 0.6;
-      this.groundRing.renderOrder = 5;
-      this.root.add(this.groundRing);
-    }
-
-    if (isNuc) {
-      // Stem puffs (10 rising column nodes)
-      for (let i = 0; i < 10; i++) {
-        const ang = i * 2.39996 + this.seed;
-        this.addPuff(this.puffs, {
-          role: 'stem',
-          frac: i / 9,
-          ang,
-          wobble: 0.15 + 0.25 * seedRand(this.seed + i),
-          color: '#3f3b3a',
-          emissive: '#9a3412',
-          opacity: 0.9,
-        });
-      }
-      // Toroidal mushroom cap puffs (14 ring + 6 crown)
-      for (let i = 0; i < 14; i++) {
-        const ang = (i / 14) * Math.PI * 2 + this.seed * 0.4;
-        this.addPuff(this.puffs, {
-          role: 'capRing',
-          ang,
-          layer: i % 2,
-          color: '#524c48',
-          emissive: '#ea580c',
-          opacity: 0.92,
-        });
-      }
-      for (let i = 0; i < 6; i++) {
-        const ang = (i / 6) * Math.PI * 2 + 0.5;
-        this.addPuff(this.puffs, {
-          role: 'capCrown',
-          ang,
-          distFrac: i === 0 ? 0 : 0.48,
-          color: '#78716c',
-          emissive: '#c2410c',
-          opacity: 0.9,
-        });
-      }
-      // Skirt collar at sea/ground contact
-      for (let i = 0; i < 8; i++) {
-        const ang = (i / 8) * Math.PI * 2;
-        this.addPuff(this.puffs, {
-          role: 'skirt',
-          ang,
-          color: water ? '#cbd5e1' : '#a89984',
-          emissive: '#000000',
-          opacity: 0.55,
-        });
-      }
-      // Central incandescent fireball core lobes
-      for (let i = 0; i < 4; i++) {
-        this.addPuff(this.firePuffs, {
-          role: 'nucFire',
-          ang: i * 1.6,
-          color: '#fff7ed',
-          emissive: '#fb923c',
-          opacity: 0.96,
-        });
-      }
-      return;
-    }
-
-    if (isFocused) {
-      this.jetGroup = new THREE.Group();
-      // Align -Z / +Y of cone with reversed incoming vector (explosive ejection outward from impact point)
-      const ejectDir = this.incomingDir.clone().negate();
-      const quat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), ejectDir);
-      this.jetGroup.quaternion.copy(quat);
-
-      // Core plasma lance + copper outer sheath + Mach diamond rings
-      const lanceMat = new THREE.MeshBasicMaterial({
-        color: '#e0f2fe',
-        transparent: true,
-        opacity: 0.95,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      const sheathMat = new THREE.MeshBasicMaterial({
-        color: '#f97316',
-        transparent: true,
-        opacity: 0.72,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      const lance = new THREE.Mesh(UNIT_CONE_GEO, lanceMat);
-      const sheath = new THREE.Mesh(UNIT_CONE_GEO, sheathMat);
-      this.jetGroup.add(lance, sheath);
-
-      const diamonds = [];
-      for (let i = 0; i < 5; i++) {
-        const dm = new THREE.MeshBasicMaterial({
-          color: '#7dd3fc',
-          transparent: true,
-          opacity: 0.9,
-          blending: THREE.AdditiveBlending,
-          depthWrite: false,
-        });
-        const node = new THREE.Mesh(UNIT_SPHERE_GEO, dm);
-        this.jetGroup.add(node);
-        diamonds.push({ mesh: node, mat: dm, idx: i });
-      }
-      this.root.add(this.jetGroup);
-      this.jetParts = { lance, lanceMat, sheath, sheathMat, diamonds, ejectDir };
-
-      // Venting directional smoke column
-      for (let i = 0; i < 6; i++) {
-        this.addPuff(this.puffs, {
-          role: 'jetSmoke',
-          frac: i / 5,
-          ang: i * 2.1,
-          color: water ? '#64748b' : '#57534e',
-          emissive: '#9a3412',
-          opacity: 0.85,
-        });
-      }
-      this.buildSparks(32, true);
-      return;
-    }
-
-    if (isCluster) {
-      // Parent airburst dispenser flash + N staggered submunitions
-      this.addPuff(this.firePuffs, {
-        role: 'dispenser',
-        ang: 0,
-        color: '#fef3c7',
-        emissive: '#f59e0b',
-        opacity: 0.9,
-      });
+    // Submunition child blasts for Cluster mode
+    this.subQueue = [];
+    if (this.typeId === 'cluster') {
       for (let i = 0; i < this.subCount; i++) {
-        const golden = i * 2.39996 + this.seed;
-        const distFrac = 0.25 + 0.75 * Math.sqrt((i + 0.5) / this.subCount);
-        const rad = this.radius * 2.2 * distFrac;
-        const ox = Math.cos(golden) * rad;
-        const oz = Math.sin(golden) * rad;
-        const delay = 0.08 + i * 0.055;
-
-        const fireMat = this.makeMat('#ffedd5', '#f97316', 0.95);
-        const smokeMat = this.makeMat(water ? '#64748b' : '#57534e', '#7c2d12', 0.88);
-        const fireM = new THREE.Mesh(UNIT_PUFF_GEO, fireMat);
-        const smokeM = new THREE.Mesh(UNIT_PUFF_GEO, smokeMat);
-        const tracerMat = new THREE.LineBasicMaterial({ color: '#fde68a', transparent: true, opacity: 0.8 });
-        const tracerGeo = new THREE.BufferGeometry().setFromPoints([
-          new THREE.Vector3(ox * 0.25, air ? 0 : 42, oz * 0.25),
-          new THREE.Vector3(ox, 0, oz),
-        ]);
-        const tracer = new THREE.Line(tracerGeo, tracerMat);
-        this.root.add(fireM, smokeM, tracer);
-        this.subBursts.push({ ox, oz, delay, fireM, fireMat, smokeM, smokeMat, tracer, tracerMat, spawnedWave: false });
+        const g = i * 2.39996 + this.seed;
+        const distFrac = 0.28 + 0.72 * Math.sqrt((i + 0.5) / this.subCount);
+        const r = this.radius * 2.1 * distFrac;
+        this.subQueue.push({
+          delay: 0.08 + i * 0.06,
+          offset: new THREE.Vector3(Math.cos(g) * r, 0, Math.sin(g) * r),
+          triggered: false,
+        });
       }
-      this.buildSparks(26, false);
-      return;
-    }
-
-    // HE, Incendiary, Thermobaric volumetric multi-lobe flame + smoke plume
-    const fireCount = isIncend || isThermo ? 5 : 4;
-    for (let i = 0; i < fireCount; i++) {
-      this.addPuff(this.firePuffs, {
-        role: 'fire',
-        idx: i,
-        ang: (i / fireCount) * Math.PI * 2 + this.seed,
-        color: isThermo ? '#fffbeb' : isIncend ? '#fef3c7' : '#ffedd5',
-        emissive: isThermo ? '#fb923c' : isIncend ? '#ef4444' : '#f97316',
-        opacity: 0.95,
-      });
-    }
-    const smokeCount = isThermo ? 8 : 6;
-    for (let i = 0; i < smokeCount; i++) {
-      this.addPuff(this.puffs, {
-        role: 'smoke',
-        idx: i,
-        frac: i / Math.max(1, smokeCount - 1),
-        ang: i * 2.1 + this.seed,
-        color: isIncend ? '#1c1917' : water ? '#64748b' : '#5c5346',
-        emissive: isIncend ? '#9a3412' : '#7c2d12',
-        opacity: 0.88,
-      });
-    }
-    if (isIncend || isThermo) {
-      this.buildSparks(isIncend ? 34 : 18, false);
     }
   }
 
   buildSparks(count, jetMode) {
     this.sparksData = [];
     const positions = new Float32Array(count * 6);
+    const ejectDir = this.incomingDir.clone().negate();
     for (let i = 0; i < count; i++) {
       const a = seedRand(this.seed + i * 3.1) * Math.PI * 2;
       const b = seedRand(this.seed + i * 7.7);
-      const speedScale = (this.typeId === 'incendiary' ? 0.85 : jetMode ? 1.85 : 1.05) * this.radius * 2.2;
+      const speedScale = (this.typeId === 'incendiary' ? 0.9 : jetMode ? 1.8 : 1.05) * this.renderRadius;
       const speed = (0.55 + 1.15 * seedRand(this.seed + i * 5.3)) * speedScale;
       let dir;
-      if (jetMode && this.jetParts) {
-        const spread = 0.45 * (1 - b * 0.6);
-        dir = this.jetParts.ejectDir
-          .clone()
-          .add(new THREE.Vector3(Math.cos(a) * spread, Math.sin(a) * spread * 0.4, Math.sin(a) * spread))
-          .normalize();
+      if (jetMode) {
+        const sp = 0.42 * (1 - b * 0.65);
+        dir = ejectDir.clone().add(new THREE.Vector3(Math.cos(a) * sp, Math.sin(a) * sp * 0.4, Math.sin(a) * sp)).normalize();
       } else {
-        const up = this.surface === SurfaceKind.Air ? b * 2 - 1 : 0.22 + 0.78 * b;
-        const horiz = Math.sqrt(Math.max(0, 1 - up * up));
-        dir = new THREE.Vector3(Math.cos(a) * horiz, up, Math.sin(a) * horiz);
+        const up = this.surface === SurfaceKind.Air ? b * 2 - 1 : 0.24 + 0.76 * b;
+        const h = Math.sqrt(Math.max(0, 1 - up * up));
+        dir = new THREE.Vector3(Math.cos(a) * h, up, Math.sin(a) * h);
       }
       this.sparksData.push({
         vx: dir.x * speed,
         vy: dir.y * speed,
         vz: dir.z * speed,
-        delay: seedRand(this.seed + i * 1.9) * 0.06,
-        lifetime: (this.typeId === 'incendiary' ? 0.75 + 0.9 * b : 0.35 + 0.5 * b),
+        delay: seedRand(this.seed + i * 1.9) * 0.05,
+        lifetime: this.typeId === 'incendiary' ? 0.75 + 0.9 * b : 0.35 + 0.5 * b,
         drag: this.typeId === 'incendiary' ? 0.9 : 1.5,
       });
     }
@@ -633,50 +611,53 @@ class BlastInstance {
     const mat = new THREE.LineBasicMaterial({
       color: jetMode ? '#bae6fd' : '#fdba74',
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.90,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
     this.sparkMesh = new THREE.LineSegments(this.sparkGeo, mat);
-    this.root.add(this.sparkMesh);
+    this.sparkMesh.position.copy(this.center);
+    scene.add(this.sparkMesh);
   }
 
   updateSparks(age) {
     if (!this.sparksData || !this.sparkGeo) return;
-    const posAttr = this.sparkGeo.attributes.position;
+    const effAge = this.typeId === 'focused' ? tandemMain(age).age : age;
+    if (effAge <= 0) {
+      this.sparkMesh.visible = false;
+      return;
+    }
+    const pos = this.sparkGeo.attributes.position;
     const grav = -24.0;
-    let anyAlive = false;
+    let alive = false;
     for (let i = 0; i < this.sparksData.length; i++) {
       const sp = this.sparksData[i];
-      const t = age - sp.delay;
+      const t = effAge - sp.delay;
       if (t <= 0 || t >= sp.lifetime) {
-        posAttr.setXYZ(i * 2, 0, -999, 0);
-        posAttr.setXYZ(i * 2 + 1, 0, -999, 0);
+        pos.setXYZ(i * 2, 0, -999, 0);
+        pos.setXYZ(i * 2 + 1, 0, -999, 0);
         continue;
       }
-      anyAlive = true;
       const travel = (1 - Math.exp(-sp.drag * t)) / sp.drag;
-      const decay = Math.exp(-sp.drag * t);
-      const px = sp.vx * travel;
       const py = sp.vy * travel + 0.5 * grav * t * t;
-      const pz = sp.vz * travel;
       if (this.surface !== SurfaceKind.Air && py < 0.1) {
-        posAttr.setXYZ(i * 2, 0, -999, 0);
-        posAttr.setXYZ(i * 2 + 1, 0, -999, 0);
+        pos.setXYZ(i * 2, 0, -999, 0);
+        pos.setXYZ(i * 2 + 1, 0, -999, 0);
         continue;
       }
-      const vx = sp.vx * decay;
-      const vy = sp.vy * decay + grav * t;
-      const vz = sp.vz * decay;
+      alive = true;
+      const px = sp.vx * travel;
+      const pz = sp.vz * travel;
+      const dec = Math.exp(-sp.drag * t);
       const streak = 0.045;
-      posAttr.setXYZ(i * 2, px - vx * streak, py - vy * streak, pz - vz * streak);
-      posAttr.setXYZ(i * 2 + 1, px, py, pz);
+      pos.setXYZ(i * 2, px - sp.vx * dec * streak, py - (sp.vy * dec + grav * t) * streak, pz - sp.vz * dec * streak);
+      pos.setXYZ(i * 2 + 1, px, py, pz);
     }
-    posAttr.needsUpdate = true;
-    this.sparkMesh.visible = anyAlive;
+    pos.needsUpdate = true;
+    this.sparkMesh.visible = alive;
   }
 
-  update(dt, windVec) {
+  update(dt, invVP, viewportVec) {
     this.age += dt;
     if (this.age >= this.life) {
       this.expired = true;
@@ -684,399 +665,113 @@ class BlastInstance {
       return;
     }
 
-    const age = this.age;
-    const scaleMult = this.spec.visualScaleMultiplier;
-    const visualR = this.typeId === 'nuclear' ? this.radius : this.radius * scaleMult * 0.55;
-
-    // Flash pulse
-    const flashFade = 1 - smoothstep(0.02, this.typeId === 'nuclear' ? 0.55 : 0.18, age);
-    this.flashMesh.visible = flashFade > 0.01;
-    if (this.flashMesh.visible) {
-      const fR = visualR * (this.typeId === 'nuclear' ? 0.55 + age * 1.4 : 0.48 + age * 2.1);
-      this.flashMesh.scale.setScalar(fR);
-      this.flashMesh.position.y = this.surface === SurfaceKind.Air ? 0 : fR * 0.42;
-      this.flashMesh.material.opacity = flashFade * 0.92;
-    }
-
-    // Shock dome update
-    if (this.shockMesh) {
-      const showDome = state.showShock;
-      if (this.typeId === 'nuclear') {
-        const ns = evaluateNuclearState(this.tier, age, this.surface);
-        const shockProg = clamp(age / 3.8, 0, 1);
-        const alpha = showDome ? (1 - smoothstep(0.45, 3.6, age)) * smoothstep(0.02, 0.14, age) * 0.34 : 0;
-        this.shockMesh.visible = alpha > 0.005;
-        if (this.shockMesh.visible) {
-          const r = 24 + ns.pressureFrontM * 0.38;
-          this.shockMesh.scale.set(r, r * (this.surface === SurfaceKind.Air ? 1 : 0.86), r);
-          this.shockMesh.material.opacity = alpha * (1 - 0.35 * shockProg);
-        }
-        if (this.shockMesh2) {
-          const alpha2 = showDome ? (1 - smoothstep(0.8, 4.4, age)) * smoothstep(0.15, 0.45, age) * 0.22 : 0;
-          this.shockMesh2.visible = alpha2 > 0.005;
-          if (this.shockMesh2.visible) {
-            const bellR = ns.radiusM * (0.45 + 1.35 * smoothstep(0.15, 3.8, age));
-            this.shockMesh2.position.y = ns.radiusM * ns.stemRiseRatio * 0.62;
-            this.shockMesh2.scale.set(bellR, bellR * 0.52, bellR);
-            this.shockMesh2.material.opacity = alpha2;
-          }
-        }
-        if (this.groundRing) {
-          const ringAlpha = showDome ? (1 - smoothstep(1.2, 5.2, age)) * smoothstep(0.02, 0.16, age) * 0.58 : 0;
-          this.groundRing.visible = ringAlpha > 0.005;
-          if (this.groundRing.visible) {
-            const rr = 30 + ns.pressureFrontM * 0.42;
-            this.groundRing.scale.set(rr, 1, rr);
-            this.groundRing.material.opacity = ringAlpha;
-          }
-        }
-      } else {
-        const sMax = this.spec.shockMaxSec * 1.4;
-        const speed = this.spec.shockSpeedRatio * visualR * 1.9;
-        const alpha = showDome && age < sMax ? (1 - smoothstep(0.08, sMax, age)) * smoothstep(0.008, 0.05, age) * (this.typeId === 'thermobaric' ? 0.38 : 0.22) : 0;
-        this.shockMesh.visible = alpha > 0.004;
-        if (this.shockMesh.visible) {
-          const sr = visualR * 0.25 + age * speed;
-          this.shockMesh.scale.set(sr, sr * (this.surface === SurfaceKind.Air ? 1 : 0.82), sr);
-          this.shockMesh.material.opacity = alpha;
-        }
-        if (this.shockMesh2) {
-          const dAge = age - 0.09;
-          const alpha2 = showDome && dAge > 0 && dAge < sMax * 1.2 ? (1 - smoothstep(0.1, sMax * 1.2, dAge)) * smoothstep(0.01, 0.06, dAge) * 0.32 : 0;
-          this.shockMesh2.visible = alpha2 > 0.004;
-          if (this.shockMesh2.visible) {
-            const sr2 = visualR * 0.32 + dAge * speed * 1.15;
-            this.shockMesh2.scale.set(sr2, sr2 * 0.88, sr2);
-            this.shockMesh2.material.opacity = alpha2;
-          }
-        }
-        if (this.groundRing) {
-          const ringAlpha = showDome && age < sMax * 1.15 ? (1 - smoothstep(0.08, sMax * 1.15, age)) * smoothstep(0.01, 0.04, age) * 0.46 : 0;
-          this.groundRing.visible = ringAlpha > 0.004;
-          if (this.groundRing.visible) {
-            const rr = visualR * 0.28 + age * speed * 1.12;
-            this.groundRing.scale.set(rr, 1, rr);
-            this.groundRing.material.opacity = ringAlpha;
-          }
-        }
-      }
-    }
-
-    // Focused Shaped-Charge Jet update
-    if (this.typeId === 'focused' && this.jetParts) {
-      const pPre = tandemPrecursor(age);
-      const pMain = tandemMain(age);
-      const jAge = Math.max(0, pMain.age);
-      const jetLife = 1 - smoothstep(0.24, 0.72, jAge);
-      const jetPunch = smoothstep(0.005, 0.045, jAge);
-
-      if (pPre.visible) {
-        this.flashMesh.visible = true;
-        this.flashMesh.scale.setScalar(visualR * 0.55);
-        this.flashMesh.material.opacity = 0.88;
-      }
-
-      const showJet = pMain.visible && jetLife > 0.01;
-      this.jetGroup.visible = showJet;
-      if (showJet) {
-        const reach = visualR * (0.9 + 2.6 * jetPunch);
-        const w = visualR * (0.14 + 0.06 * jetPunch) * jetLife;
-        this.jetParts.lance.scale.set(w * 0.55, reach * 1.15, w * 0.55);
-        this.jetParts.sheath.scale.set(w * 1.35, reach * 0.72, w * 1.35);
-        this.jetParts.lanceMat.opacity = jetLife * 0.96;
-        this.jetParts.sheathMat.opacity = jetLife * 0.72;
-        for (const dm of this.jetParts.diamonds) {
-          const u = (dm.idx + 0.35) / 5;
-          const pulse = 0.72 + 0.28 * Math.cos(u * 14 - jAge * 36);
-          dm.mesh.position.set(0, reach * u * 0.85, 0);
-          dm.mesh.scale.setScalar(w * 0.85 * pulse);
-          dm.mat.opacity = jetLife * 0.85 * pulse;
-        }
-      }
-
-      const ashIn = smoothstep(0.055, 0.28, age);
-      const ashOut = 1 - smoothstep(3.2, this.life, age);
-      const ashLife = ashIn * ashOut;
-      const eject = this.jetParts.ejectDir;
-      for (const puff of this.puffs) {
-        const lift = smoothstep(0.08, 3.2, age);
-        const dist = visualR * (0.35 + puff.frac * 2.2) * (0.3 + 0.9 * lift);
-        const spread = visualR * (0.28 + 0.45 * puff.frac + 0.4 * lift);
-        puff.mesh.position.set(
-          eject.x * dist + windVec.x * age * 0.65 * puff.frac + Math.cos(puff.ang) * spread * 0.22,
-          Math.max(0.5, eject.y * dist + 1.8 * puff.frac * lift * visualR * 0.3),
-          eject.z * dist + windVec.z * age * 0.65 * puff.frac + Math.sin(puff.ang) * spread * 0.22
-        );
-        const rad = spread * 0.62;
-        puff.mesh.scale.set(rad, rad * 0.9, rad);
-        puff.mat.opacity = 0.8 * ashLife;
-        puff.mat.emissiveIntensity = Math.max(0, (1 - smoothstep(0.15, 1.1, age)) * 1.2 * (1 - puff.frac * 0.7));
-      }
-      this.updateSparks(pMain.visible ? jAge : 0);
-      return;
-    }
-
-    // Cluster Submunitions update
+    // Trigger staggered Cluster sub-impacts cleanly
     if (this.typeId === 'cluster') {
-      const dispAlpha = 1 - smoothstep(0.04, 0.32, age);
-      if (this.firePuffs[0]) {
-        const fp = this.firePuffs[0];
-        fp.mesh.visible = dispAlpha > 0.01;
-        fp.mesh.position.set(0, this.surface === SurfaceKind.Air ? 6 : 36, 0);
-        fp.mesh.scale.setScalar(this.radius * (0.35 + age * 2.2));
-        fp.mat.opacity = dispAlpha;
-      }
-      const smokeOut = 1 - smoothstep(this.spec.smokeFadeStartSec, this.life, age);
-      for (const sub of this.subBursts) {
-        const sAge = age - sub.delay;
-        const fallWindow = sAge + 0.22;
-        if (sAge < 0 && fallWindow > 0 && this.surface !== SurfaceKind.Air) {
-          sub.tracer.visible = true;
-          sub.tracerMat.opacity = 0.8;
-        } else {
-          sub.tracer.visible = false;
-        }
-        if (sAge < 0) {
-          sub.fireM.visible = false;
-          sub.smokeM.visible = false;
-          continue;
-        }
-        if (!sub.spawnedWave) {
-          sub.spawnedWave = true;
+      for (const s of this.subQueue) {
+        if (!s.triggered && this.age >= s.delay) {
+          s.triggered = true;
+          const pt = this.center.clone().add(s.offset);
           if (this.surface === SurfaceKind.Sea && state.showWaves) {
-            impactWaves.start(this.center.x + sub.ox, this.center.z + sub.oz, this.radius);
+            impactWaves.start(pt.x, pt.z, this.radius);
           }
-        }
-        const fIn = smoothstep(0.005, 0.04, sAge);
-        const fOut = 1 - smoothstep(0.18, 0.62, sAge);
-        const fEnv = fIn * fOut;
-        const sIn = smoothstep(0.04, 0.22, sAge);
-        const sEnv = sIn * smokeOut * (1 - smoothstep(3.0, 8.2, sAge));
-        const subR = this.radius * 0.62;
-
-        sub.fireM.visible = fEnv > 0.01;
-        if (sub.fireM.visible) {
-          const sr = subR * (0.55 + sAge * 1.45);
-          sub.fireM.position.set(sub.ox, sr * 0.45, sub.oz);
-          sub.fireM.scale.set(sr, sr * 1.15, sr);
-          sub.fireMat.opacity = fEnv;
-          sub.fireMat.emissiveIntensity = 1.6 * fEnv;
-        }
-        sub.smokeM.visible = sEnv > 0.01;
-        if (sub.smokeM.visible) {
-          const lift = smoothstep(0.05, 6.5, sAge);
-          const smR = subR * (0.65 + 1.55 * lift);
-          sub.smokeM.position.set(
-            sub.ox + windVec.x * sAge * 0.4,
-            smR * 0.55 + lift * this.radius * 1.65,
-            sub.oz + windVec.z * sAge * 0.4
-          );
-          sub.smokeM.scale.set(smR, smR * 0.92, smR);
-          sub.smokeMat.opacity = sEnv * 0.85;
-          sub.smokeMat.emissiveIntensity = fEnv * 0.9;
+          spawnDetonationImmediate(pt, this.surface, 'he', this.radius * 0.55, false);
         }
       }
-      this.updateSparks(age);
-      return;
     }
 
-    // Nuclear Mushroom Cap, Stem, Fireball & Skirt
+    const u = this.shaderMat.uniforms;
+    u.uInvVP.value.copy(invVP);
+    u.uEye.value.copy(camera.position);
+    u.uViewport.value.copy(viewportVec);
+    u.uDepthTex.value = sceneRT.depthTexture;
+    u.uShowShock.value = state.showShock ? 1.0 : 0.0;
+
     if (this.typeId === 'nuclear') {
-      const ns = evaluateNuclearState(this.tier, age, this.surface);
-      const R = ns.radiusM * 0.42;
-      const capY = R * ns.stemRiseRatio;
-      const capR = R * ns.capRadiusRatio;
-      const fadeOut = 1 - smoothstep(6.0, 9.0, age);
-      const glowDecay = 1 - smoothstep(0.5, 4.4, age);
-
-      for (const fp of this.firePuffs) {
-        fp.mesh.visible = glowDecay > 0.01;
-        if (!fp.mesh.visible) continue;
-        const fr = capR * (0.58 + 0.16 * Math.sin(age * 5 + fp.ang));
-        fp.mesh.position.set(
-          Math.cos(fp.ang) * capR * 0.18 + windVec.x * age * 0.35,
-          Math.max(fr * 0.5, capY * 0.86),
-          Math.sin(fp.ang) * capR * 0.18 + windVec.z * age * 0.35
-        );
-        fp.mesh.scale.set(fr, fr * 0.84, fr);
-        fp.mat.opacity = glowDecay * 0.95;
-        fp.mat.emissiveIntensity = 1.9 * glowDecay;
+      const ns = evaluateNuclearState(this.tier, this.age, this.surface);
+      u.uAge.value = this.age;
+      u.uPressureFront.value = ns.pressureFrontM * 0.42;
+      u.uSceneTex.value = sceneRT.texture;
+    } else if (this.typeId === 'focused') {
+      // Two-stage tandem phase timing matching phonk_warhead.hpp
+      const pre = tandemPrecursor(this.age);
+      const main = tandemMain(this.age);
+      if (pre.visible) {
+        u.uWarhead.value = WarheadWire.HE;
+        u.uAge.value = pre.age;
+        u.uRadius.value = this.renderRadius * pre.radiusScale;
+      } else if (main.visible) {
+        u.uWarhead.value = WarheadWire.TandemJet;
+        u.uAge.value = main.age;
+        u.uRadius.value = this.renderRadius;
+      } else {
+        u.uWarhead.value = WarheadWire.TandemJet;
+        u.uAge.value = 0.0;
       }
-
-      for (const puff of this.puffs) {
-        puff.mesh.visible = fadeOut > 0.01;
-        if (!puff.mesh.visible) continue;
-        if (puff.role === 'stem') {
-          const h = capY * (0.08 + puff.frac * 0.82);
-          const stemR = R * (0.28 - 0.08 * Math.sin(puff.frac * Math.PI)) * (0.7 + 0.45 * smoothstep(0, 3, age));
-          const drift = windVec.clone().multiplyScalar(age * (0.15 + puff.frac * 0.45));
-          puff.mesh.position.set(
-            drift.x + Math.cos(puff.ang) * stemR * 0.18,
-            h,
-            drift.z + Math.sin(puff.ang) * stemR * 0.18
-          );
-          puff.mesh.scale.set(stemR, stemR * 1.18, stemR);
-          puff.mat.opacity = 0.88 * fadeOut * smoothstep(0.02, 0.35, age);
-          puff.mat.emissiveIntensity = glowDecay * (1.2 - puff.frac * 0.4);
-        } else if (puff.role === 'capRing') {
-          const lobeR = capR * (0.44 + 0.08 * Math.sin(age * 2 + puff.ang));
-          const orbit = capR * (0.64 + 0.10 * Math.cos(age * 1.4 + puff.ang));
-          const curlY = capY + (puff.layer ? 0.16 : -0.14) * capR;
-          puff.mesh.position.set(
-            Math.cos(puff.ang) * orbit + windVec.x * age * 0.55,
-            curlY,
-            Math.sin(puff.ang) * orbit + windVec.z * age * 0.55
-          );
-          puff.mesh.scale.set(lobeR, lobeR * 0.82, lobeR);
-          puff.mat.opacity = 0.90 * fadeOut;
-          puff.mat.emissiveIntensity = (puff.layer ? 0.45 : 1.35) * glowDecay;
-        } else if (puff.role === 'capCrown') {
-          const lobeR = capR * 0.56;
-          puff.mesh.position.set(
-            Math.cos(puff.ang) * capR * puff.distFrac + windVec.x * age * 0.55,
-            capY + capR * 0.34,
-            Math.sin(puff.ang) * capR * puff.distFrac + windVec.z * age * 0.55
-          );
-          puff.mesh.scale.set(lobeR, lobeR * 0.72, lobeR);
-          puff.mat.opacity = 0.86 * fadeOut;
-          puff.mat.emissiveIntensity = 0.25 * glowDecay;
-        } else if (puff.role === 'skirt') {
-          const skirtR = R * (0.62 + 1.35 * smoothstep(0.05, 4.2, age));
-          const skirtFade = 1 - smoothstep(2.5, 7.5, age);
-          const size = R * 0.34 * (0.7 + 0.6 * smoothstep(0, 2, age));
-          puff.mesh.position.set(Math.cos(puff.ang) * skirtR, size * 0.28, Math.sin(puff.ang) * skirtR);
-          puff.mesh.scale.set(size * 1.35, size * 0.42, size * 1.35);
-          puff.mat.opacity = 0.55 * skirtFade;
-        }
-      }
-      return;
+    } else {
+      u.uAge.value = this.age;
     }
 
-    // HE, Incendiary, Thermobaric volumetric multi-lobe flame + smoke plume
-    const flameOut = 1 - smoothstep(this.spec.flameEndSec * 0.38, this.spec.flameEndSec, age);
-    const flameIn = smoothstep(0.008, 0.06, age);
-    const flameLife = flameIn * flameOut;
-    const smokeIn = smoothstep(0.07, 0.32, age);
-    const smokeOut = 1 - smoothstep(this.spec.smokeFadeStartSec, this.life, age);
-    const smokeLife = smokeIn * Math.pow(Math.max(0, smokeOut), 1.4);
+    this.updateSparks(this.age);
+  }
 
-    const open = smoothstep(0.015, this.typeId === 'incendiary' ? 0.95 : 0.65, age);
-    const lift = smoothstep(0.08, this.life * 0.85, age);
-    for (const fp of this.firePuffs) {
-      fp.mesh.visible = flameLife > 0.01;
-      if (!fp.mesh.visible) continue;
-      const spread = visualR * (0.20 + 0.42 * open);
-      const lobeR = visualR * (this.typeId === 'thermobaric' ? 0.55 + 0.36 * open : 0.38 + 0.28 * open);
-      const yLift = this.typeId === 'thermobaric' ? visualR * (0.28 + 1.15 * open) : visualR * (0.22 + 0.65 * open);
-      fp.mesh.position.set(
-        Math.cos(fp.ang) * spread * 0.7 + windVec.x * age * 0.22,
-        this.surface === SurfaceKind.Air ? Math.sin(fp.ang * 2) * spread * 0.35 : Math.max(lobeR * 0.45, yLift),
-        Math.sin(fp.ang) * spread * 0.7 + windVec.z * age * 0.22
-      );
-      fp.mesh.scale.set(lobeR, lobeR * (this.typeId === 'incendiary' ? 0.82 : 1.08), lobeR);
-      fp.mat.opacity = 0.95 * flameLife;
-      fp.mat.emissiveIntensity = 1.75 * flameLife;
+  plumeFocusPoint() {
+    if (this.typeId === 'nuclear') {
+      const ns = evaluateNuclearState(this.tier, this.age, this.surface);
+      return new THREE.Vector3(this.center.x, this.center.y + this.renderRadius * ns.stemRiseRatio * 0.62, this.center.z);
     }
-
-    for (const puff of this.puffs) {
-      puff.mesh.visible = smokeLife > 0.01;
-      if (!puff.mesh.visible) continue;
-      const driftRatio = 0.22 + puff.frac * 0.65;
-      const colHeight = visualR * (this.typeId === 'thermobaric' ? 3.2 : 2.25);
-      const h = (this.surface === SurfaceKind.Air ? 0.35 : 1.0) * (visualR * 0.32 + colHeight * lift * (0.3 + puff.frac * 0.72));
-      const rad = visualR * (0.34 + 0.42 * puff.frac + 0.72 * lift);
-      const radialSpread = visualR * (0.25 + 0.52 * lift) * (0.35 + puff.frac * 0.45);
-      puff.mesh.position.set(
-        Math.cos(puff.ang) * radialSpread + windVec.x * age * driftRatio * 0.65,
-        h,
-        Math.sin(puff.ang) * radialSpread + windVec.z * age * driftRatio * 0.65
-      );
-      puff.mesh.scale.set(rad, rad * (this.typeId === 'thermobaric' && puff.frac > 0.7 ? 0.82 : 0.96), rad);
-      puff.mat.opacity = 0.88 * smokeLife;
-      puff.mat.emissiveIntensity = (this.typeId === 'incendiary' ? 1.15 : 0.75) * flameLife * (1 - puff.frac * 0.6);
-    }
-
-    this.updateSparks(age);
+    const lift = smoothstep(0.05, Math.max(4, this.life * 0.6), this.age);
+    return new THREE.Vector3(this.center.x, this.center.y + this.renderRadius * (0.28 + 1.15 * lift), this.center.z);
   }
 
   dispose() {
-    scene.remove(this.root);
-    for (const p of this.puffs) p.mat.dispose();
-    for (const fp of this.firePuffs) fp.mat.dispose();
-    for (const sub of this.subBursts) {
-      sub.fireMat.dispose();
-      sub.smokeMat.dispose();
-      sub.tracerMat.dispose();
-      sub.tracer.geometry.dispose();
-    }
+    this.shaderMat.dispose();
     if (this.sparkGeo) {
+      scene.remove(this.sparkMesh);
       this.sparkGeo.dispose();
       this.sparkMesh.material.dispose();
     }
-    if (this.flashMesh) this.flashMesh.material.dispose();
-    if (this.shockMesh) this.shockMesh.material.dispose();
-    if (this.shockMesh2) this.shockMesh2.material.dispose();
-    if (this.groundRing) this.groundRing.material.dispose();
-    if (this.jetParts) {
-      this.jetParts.lanceMat.dispose();
-      this.jetParts.sheathMat.dispose();
-      for (const d of this.jetParts.diamonds) d.mat.dispose();
-    }
   }
 }
 
-// ============================================================================
-// Detonation Spawner & UI Controller
-// ============================================================================
 function targetCenterForSurface(surface) {
-  if (surface === SurfaceKind.Land) {
-    return new THREE.Vector3(-78, 25, -28);
-  }
-  if (surface === SurfaceKind.Air) {
-    const alt = state.typeId === 'nuclear' ? 95 : 46;
-    return new THREE.Vector3(0, alt, 0);
-  }
+  if (surface === SurfaceKind.Land) return new THREE.Vector3(-116, 22, -58);
+  if (surface === SurfaceKind.Air) return new THREE.Vector3(0, state.typeId === 'nuclear' ? 88 : 44, 0);
   return new THREE.Vector3(0, 0, 0);
 }
 
-function detonateAt(point, overrideSurface = null, clearPrevious = false) {
-  if (clearPrevious) {
-    for (const b of activeBlasts) b.dispose();
-    activeBlasts.length = 0;
-    nuclearWaves.length = 0;
-    impactWaves.clear();
-  }
-
-  const surf = overrideSurface !== null ? overrideSurface : state.surface;
-  const spec = EXPLOSION_SPECS[state.typeId];
-  let radius = state.typeId === 'nuclear'
-    ? evaluateNuclearState(state.tier, 0, surf).radiusM
-    : state.radius;
-
+function makeIncomingDir() {
   const pitchRad = (state.pitchDeg * Math.PI) / 180;
-  const incomingDir = new THREE.Vector3(
+  return new THREE.Vector3(
     Math.cos(pitchRad) * 0.72,
     -Math.sin(pitchRad),
     Math.cos(pitchRad) * 0.69
   ).normalize();
+}
 
-  const instance = new BlastInstance({
-    typeId: state.typeId,
-    surface: surf,
+function spawnDetonationImmediate(point, surface, typeIdOverride = null, radiusOverride = null, setPrimary = true) {
+  const typeId = typeIdOverride || state.typeId;
+  const spec = EXPLOSION_SPECS[typeId];
+  const radius = radiusOverride !== null
+    ? radiusOverride
+    : (typeId === 'nuclear' ? evaluateNuclearState(state.tier, 0, surface).radiusM : state.radius);
+
+  const inst = new VolumetricBlast({
+    typeId,
+    surface,
     center: point,
     radius,
     tier: state.tier,
     waveScale: state.waveScale,
     subCount: state.subCount,
-    incomingDir,
+    incomingDir: makeIncomingDir(),
     seed: Math.random() * 4096,
   });
 
-  activeBlasts.push(instance);
-  primaryBlast = instance;
+  activeBlasts.push(inst);
+  if (setPrimary) primaryBlast = inst;
 
-  if (surf === SurfaceKind.Sea && state.showWaves) {
-    if (state.typeId === 'nuclear') {
+  if (surface === SurfaceKind.Sea && state.showWaves) {
+    if (typeId === 'nuclear') {
       const liveCount = nuclearWaves.filter((w) => !w.retiring).length;
       if (liveCount >= NUCLEAR_WAVE_CONSTANTS.maxActiveWaves) {
         const oldest = nuclearWaves.find((w) => !w.retiring);
@@ -1085,57 +780,134 @@ function detonateAt(point, overrideSurface = null, clearPrevious = false) {
           oldest.retirementRemaining = NUCLEAR_WAVE_CONSTANTS.retirementTime;
         }
       }
-      const nw = new SeaNuclearWave(point.x, point.z, state.waveScale);
-      nuclearWaves.push(nw);
-    } else if (state.typeId !== 'cluster') {
+      nuclearWaves.push(new SeaNuclearWave(point.x, point.z, state.waveScale));
+    } else if (typeId !== 'cluster') {
       impactWaves.start(point.x, point.z, radius);
     }
   }
 }
 
+function launchInboundStrike(point, surface, clearPrevious = false) {
+  if (clearPrevious) {
+    for (const b of activeBlasts) b.dispose();
+    activeBlasts.length = 0;
+    for (const w of inboundWarheads) {
+      scene.remove(w.line);
+      scene.remove(w.head);
+      w.line.geometry.dispose();
+      w.line.material.dispose();
+      w.head.geometry.dispose();
+      w.head.material.dispose();
+    }
+    inboundWarheads.length = 0;
+    nuclearWaves.length = 0;
+    impactWaves.clear();
+    primaryBlast = null;
+  }
+
+  if (!state.showApproach) {
+    spawnDetonationImmediate(point, surface, null, null, true);
+    return;
+  }
+
+  const dir = makeIncomingDir();
+  const distStart = state.typeId === 'nuclear' ? 320 : 185;
+  const start = point.clone().sub(dir.clone().multiplyScalar(distStart));
+  const duration = state.typeId === 'nuclear' ? 0.42 : 0.34;
+
+  const lineGeo = new THREE.BufferGeometry().setFromPoints([start, start]);
+  const lineMat = new THREE.LineBasicMaterial({ color: '#fde68a', transparent: true, opacity: 0.92, depthWrite: false });
+  const line = new THREE.Line(lineGeo, lineMat);
+  const head = new THREE.Mesh(
+    new THREE.SphereGeometry(state.typeId === 'nuclear' ? 2.4 : 1.4, 12, 8),
+    new THREE.MeshBasicMaterial({ color: '#fff7ed' })
+  );
+  head.position.copy(start);
+  scene.add(line, head);
+
+  inboundWarheads.push({ start, end: point.clone(), surface, elapsed: 0, duration, line, head });
+}
+
 function resetPrimaryBlast() {
   state.paused = false;
+  userInteracting = false;
   updatePauseBtn();
   const pt = targetCenterForSurface(state.surface);
-  detonateAt(pt, state.surface, true);
+  launchInboundStrike(pt, state.surface, true);
   frameCamera(true);
 }
 
 // ============================================================================
-// Camera Modes
+// Smart Auto-Camera (Box3 Fit + Plume Follow + Wave Slice + Interruptible)
 // ============================================================================
-let targetCamPos = null;
-let targetLookPos = null;
+function computeOverviewGoal() {
+  const origin = primaryBlast ? primaryBlast.center : targetCenterForSurface(state.surface);
+  const spec = EXPLOSION_SPECS[state.typeId];
+  const isNuc = state.typeId === 'nuclear';
+  const estRenderR = primaryBlast
+    ? primaryBlast.renderRadius
+    : (isNuc ? evaluateNuclearState(state.tier, 0, state.surface).radiusM * 0.48 : state.radius * spec.visualScaleMultiplier * 0.65);
+  const box = new THREE.Box3();
+  const spanR = isNuc ? (145 + state.tier * 14) : Math.max(54, estRenderR * 1.45);
+  const topH = isNuc ? (240 + state.tier * 16) : Math.max(66, estRenderR * 2.15);
+
+  box.expandByPoint(new THREE.Vector3(origin.x - spanR, Math.max(0, origin.y), origin.z - spanR));
+  box.expandByPoint(new THREE.Vector3(origin.x + spanR, origin.y + topH, origin.z + spanR));
+  if (state.surface === SurfaceKind.Land && state.showCliff) {
+    box.expandByPoint(cliff.group.position.clone().add(new THREE.Vector3(0, 24, 0)));
+  }
+
+  const center = new THREE.Vector3();
+  const size = new THREE.Vector3();
+  box.getCenter(center);
+  box.getSize(size);
+
+  const fovRad = (camera.fov * Math.PI) / 180;
+  const fitDist = Math.max(
+    (size.y * 0.66) / Math.tan(fovRad * 0.5),
+    (Math.hypot(size.x, size.z) * 0.48) / (Math.tan(fovRad * 0.5) * Math.max(0.7, camera.aspect))
+  );
+
+  const goalT = new THREE.Vector3(center.x * 0.25 + origin.x * 0.75, origin.y + topH * 0.38, center.z * 0.25 + origin.z * 0.75);
+  const goalP = new THREE.Vector3(
+    goalT.x + fitDist * 0.48,
+    Math.max(20, origin.y + fitDist * 0.26),
+    goalT.z + fitDist * 1.15
+  );
+  return { goalP, goalT };
+}
 
 function frameCamera(snap = false) {
+  userInteracting = false;
   const origin = primaryBlast ? primaryBlast.center : targetCenterForSurface(state.surface);
   const isNuc = state.typeId === 'nuclear';
-  const span = isNuc ? 160 + state.tier * 14 : Math.max(46, state.radius * 3.1);
-
-  const desiredPos = new THREE.Vector3();
-  const desiredLook = origin.clone();
+  let desiredPos, desiredLook;
 
   if (state.camMode === 'overview') {
-    desiredPos.copy(origin).add(new THREE.Vector3(span * 1.15, span * 0.62, span * 1.38));
-    desiredLook.y += isNuc ? span * 0.24 : span * 0.18;
+    const g = computeOverviewGoal();
+    desiredPos = g.goalP;
+    desiredLook = g.goalT;
   } else if (state.camMode === 'follow') {
-    desiredPos.copy(origin).add(new THREE.Vector3(span * 0.65, span * 0.38, span * 0.92));
-    desiredLook.y += isNuc ? span * 0.42 : span * 0.28;
+    const focus = primaryBlast ? primaryBlast.plumeFocusPoint() : origin.clone().add(new THREE.Vector3(0, isNuc ? 90 : 25, 0));
+    const span = isNuc ? 240 + state.tier * 18 : Math.max(58, state.radius * 3.4);
+    desiredLook = focus;
+    desiredPos = focus.clone().add(new THREE.Vector3(span * 0.78, span * 0.12, span * 1.05));
+    desiredPos.y = Math.max(14, desiredPos.y);
   } else {
-    // Wave slice: low grazing angle across the displaced 3D ocean surface
-    desiredPos.copy(origin).add(new THREE.Vector3(span * 1.05, isNuc ? 26 : 12, span * 1.25));
-    desiredLook.y = origin.y + (isNuc ? 14 : 5);
+    const span = isNuc ? 210 : Math.max(54, state.radius * 3.0);
+    desiredLook = origin.clone().add(new THREE.Vector3(0, isNuc ? 18 : 6, 0));
+    desiredPos = origin.clone().add(new THREE.Vector3(span * 1.05, isNuc ? 18 : 9, span * 1.25));
   }
 
   if (snap) {
     camera.position.copy(desiredPos);
     controls.target.copy(desiredLook);
     controls.update();
-    targetCamPos = null;
-    targetLookPos = null;
+    camGoalPos = null;
+    camGoalTarget = null;
   } else {
-    targetCamPos = desiredPos;
-    targetLookPos = desiredLook;
+    camGoalPos = desiredPos;
+    camGoalTarget = desiredLook;
   }
 }
 
@@ -1150,20 +922,14 @@ function updateSeaMesh(timeSec) {
   const hasImp = impactWaves.active();
 
   for (let i = 0; i < seaPos.count; i++) {
-    const x = seaRestX[i];
-    const z = seaRestZ[i];
+    const x = seaRestX[i], z = seaRestZ[i];
     let h = 0.24 * Math.sin(0.055 * x + timeSec * 1.05) * Math.cos(0.048 * z - timeSec * 0.85) +
             0.12 * Math.sin(0.11 * (x - z) + timeSec * 1.7);
-    let foam = 0;
-    let load = 0;
+    let foam = 0, load = 0;
 
     if (useWaves && (hasNuc || hasImp)) {
       if (hasNuc) {
-        tmpNuc.height = 0;
-        tmpNuc.slopeX = 0;
-        tmpNuc.slopeZ = 0;
-        tmpNuc.foam = 0;
-        tmpNuc.load = 0;
+        tmpNuc.height = 0; tmpNuc.slopeX = 0; tmpNuc.slopeZ = 0; tmpNuc.foam = 0; tmpNuc.load = 0;
         for (let k = 0; k < nuclearWaves.length; k++) {
           const s = evaluateSeaNuclearWave(nuclearWaves[k], x, z);
           tmpNuc.height += s.height;
@@ -1180,24 +946,22 @@ function updateSeaMesh(timeSec) {
       if (hasImp) {
         const imp = impactWaves.evaluate(x, z);
         h += imp.height;
-        if (imp.height > 0.35) {
-          foam = Math.max(foam, clamp((imp.height - 0.35) / 1.4, 0, 0.82));
+        if (imp.height > 0.30) {
+          foam = Math.max(foam, clamp((imp.height - 0.30) / 1.35, 0, 0.85));
         }
       }
     }
 
     seaPos.setY(i, h);
-
-    // Rich physically-grounded water shading from depth cavity -> crest foam
     const trough = clamp(-h / 8.0, 0, 1);
-    const crest = clamp(h / 7.5, 0, 1);
-    let r = 0.035 * (1 - trough * 0.45) + 0.08 * crest + 0.06 * load;
-    let g = 0.135 * (1 - trough * 0.35) + 0.25 * crest + 0.16 * load;
-    let b = 0.245 * (1 - trough * 0.25) + 0.30 * crest + 0.22 * load;
+    const crest = clamp(h / 7.0, 0, 1);
+    let r = 0.032 * (1 - trough * 0.45) + 0.09 * crest + 0.06 * load;
+    let g = 0.130 * (1 - trough * 0.35) + 0.26 * crest + 0.16 * load;
+    let b = 0.240 * (1 - trough * 0.25) + 0.32 * crest + 0.24 * load;
     if (foam > 0.01) {
-      r = r + (0.90 - r) * foam;
-      g = g + (0.96 - g) * foam;
-      b = b + (1.00 - b) * foam;
+      r += (0.90 - r) * foam;
+      g += (0.96 - g) * foam;
+      b += (1.00 - b) * foam;
     }
     seaColors[i * 3] = clamp(r, 0, 1);
     seaColors[i * 3 + 1] = clamp(g, 0, 1);
@@ -1208,6 +972,35 @@ function updateSeaMesh(timeSec) {
   seaGeo.attributes.color.needsUpdate = true;
   seaGeo.computeVertexNormals();
   seaWireMesh.visible = state.showWire;
+
+  // Float & pitch the reference destroyer on actual wave displacement & slopes
+  const sx = shipTarget.position.x, sz = shipTarget.position.z;
+  let shipH = 0.24 * Math.sin(0.055 * sx + timeSec * 1.05) * Math.cos(0.048 * sz - timeSec * 0.85);
+  let sxSlope = 0, szSlope = 0;
+  if (useWaves && (hasNuc || hasImp)) {
+    if (hasNuc) {
+      tmpNuc.height = 0; tmpNuc.slopeX = 0; tmpNuc.slopeZ = 0; tmpNuc.foam = 0; tmpNuc.load = 0;
+      for (let k = 0; k < nuclearWaves.length; k++) {
+        const s = evaluateSeaNuclearWave(nuclearWaves[k], sx, sz);
+        tmpNuc.height += s.height;
+        tmpNuc.slopeX += s.slopeX;
+        tmpNuc.slopeZ += s.slopeZ;
+      }
+      accumulateAndClampNuclearWaves(tmpNuc);
+      shipH += tmpNuc.height;
+      sxSlope += tmpNuc.slopeX;
+      szSlope += tmpNuc.slopeZ;
+    }
+    if (hasImp) {
+      const imp = impactWaves.evaluate(sx, sz);
+      shipH += imp.height;
+    }
+  }
+  shipTarget.position.y = shipH;
+  const heading = 0.62;
+  const fwdSlope = Math.sin(heading) * sxSlope + Math.cos(heading) * szSlope;
+  const rightSlope = Math.cos(heading) * sxSlope - Math.sin(heading) * szSlope;
+  shipTarget.rotation.set(clamp(-fwdSlope * 0.65, -0.35, 0.35), heading, clamp(rightSlope * 0.75, -0.35, 0.35));
 }
 
 // ============================================================================
@@ -1218,116 +1011,65 @@ function drawCharts() {
   const age = primaryBlast ? primaryBlast.age : 0;
   const isNuc = state.typeId === 'nuclear';
 
-  // 1. Radial Sea Wave Cross-Section h(r)
   {
-    const canvas = dom.chartWave;
-    const ctx = canvas.getContext('2d');
-    const W = canvas.width;
-    const H = canvas.height;
+    const c = dom.chartWave, ctx = c.getContext('2d'), W = c.width, H = c.height;
     ctx.clearRect(0, 0, W, H);
-
     const maxR = isNuc ? 260 : 120;
     const pts = sampleWaveCrossSection(nuclearWaves, impactWaves, origin.x, origin.z, maxR, 88);
     let maxAbs = 2.0;
-    for (const p of pts) {
-      if (Math.abs(p.height) > maxAbs) maxAbs = Math.abs(p.height);
-    }
-    const midY = H * 0.56;
-    const scaleY = (H * 0.40) / maxAbs;
+    for (const p of pts) if (Math.abs(p.height) > maxAbs) maxAbs = Math.abs(p.height);
+    const midY = H * 0.56, scaleY = (H * 0.40) / maxAbs;
 
-    // Equilibrium dashed baseline
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
+    ctx.strokeStyle = 'rgba(148,163,184,0.25)';
     ctx.lineWidth = 1;
     ctx.setLineDash([3, 3]);
-    ctx.beginPath();
-    ctx.moveTo(0, midY);
-    ctx.lineTo(W, midY);
-    ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, midY); ctx.lineTo(W, midY); ctx.stroke();
     ctx.setLineDash([]);
 
-    // Fill curve
-    ctx.beginPath();
-    ctx.moveTo(0, midY);
-    for (let i = 0; i < pts.length; i++) {
-      const x = (i / (pts.length - 1)) * W;
-      const y = midY - pts[i].height * scaleY;
-      ctx.lineTo(x, y);
-    }
-    ctx.lineTo(W, midY);
-    ctx.closePath();
-    ctx.fillStyle = 'rgba(56, 189, 248, 0.20)';
-    ctx.fill();
+    ctx.beginPath(); ctx.moveTo(0, midY);
+    for (let i = 0; i < pts.length; i++) ctx.lineTo((i / (pts.length - 1)) * W, midY - pts[i].height * scaleY);
+    ctx.lineTo(W, midY); ctx.closePath();
+    ctx.fillStyle = 'rgba(56,189,248,0.20)'; ctx.fill();
 
-    // Stroke curve with orange highlight at breaking foam crests
     ctx.beginPath();
     for (let i = 0; i < pts.length; i++) {
-      const x = (i / (pts.length - 1)) * W;
-      const y = midY - pts[i].height * scaleY;
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
+      const x = (i / (pts.length - 1)) * W, y = midY - pts[i].height * scaleY;
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
-    ctx.strokeStyle = '#38bdf8';
-    ctx.lineWidth = 1.8;
-    ctx.stroke();
-
+    ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 1.8; ctx.stroke();
     dom.chartWaveMax.textContent = `±${maxAbs.toFixed(1)} m`;
   }
 
-  // 2. Thermal / Shock Envelope over Explosion Lifetime
   {
-    const canvas = dom.chartEnv;
-    const ctx = canvas.getContext('2d');
-    const W = canvas.width;
-    const H = canvas.height;
+    const c = dom.chartEnv, ctx = c.getContext('2d'), W = c.width, H = c.height;
     ctx.clearRect(0, 0, W, H);
-
-    const spec = EXPLOSION_SPECS[state.typeId];
-    const T = spec.lifetimeSec;
-    const N = 64;
+    const spec = EXPLOSION_SPECS[state.typeId], T = spec.lifetimeSec, N = 64;
 
     ctx.beginPath();
     for (let i = 0; i <= N; i++) {
       const t = (i / N) * T;
-      const flame = smoothstep(0.01, 0.08, t) * (1 - smoothstep(spec.flameEndSec * 0.35, spec.flameEndSec, t));
-      const x = (i / N) * W;
-      const y = H - 8 - flame * (H - 18);
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
+      const fl = smoothstep(0.01, 0.08, t) * (1 - smoothstep(spec.flameEndSec * 0.35, spec.flameEndSec, t));
+      const x = (i / N) * W, y = H - 8 - fl * (H - 18);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
-    ctx.strokeStyle = '#fb923c';
-    ctx.lineWidth = 1.8;
-    ctx.stroke();
+    ctx.strokeStyle = '#fb923c'; ctx.lineWidth = 1.8; ctx.stroke();
 
-    // Shock decay curve
     ctx.beginPath();
     for (let i = 0; i <= N; i++) {
       const t = (i / N) * T;
       const sProg = clamp(t / Math.max(0.1, spec.shockMaxSec), 0, 1);
       const env = t <= spec.shockMaxSec ? Math.pow(1 - sProg, 0.7) * smoothstep(0.005, 0.04, t) : 0;
-      const x = (i / N) * W;
-      const y = H - 8 - env * (H - 18);
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
+      const x = (i / N) * W, y = H - 8 - env * (H - 18);
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
-    ctx.strokeStyle = '#7dd3fc';
-    ctx.lineWidth = 1.4;
-    ctx.stroke();
+    ctx.strokeStyle = '#7dd3fc'; ctx.lineWidth = 1.4; ctx.stroke();
 
-    // Current time cursor
     const cx = clamp(age / T, 0, 1) * W;
-    ctx.strokeStyle = 'rgba(255,255,255,0.65)';
-    ctx.lineWidth = 1.2;
-    ctx.beginPath();
-    ctx.moveTo(cx, 4);
-    ctx.lineTo(cx, H - 4);
-    ctx.stroke();
-
-    if (isNuc) {
-      const ns = evaluateNuclearState(state.tier, age, state.surface);
-      dom.chartEnvMax.textContent = `${Math.round(ns.visibleShockRadiusM)} m shock`;
-    } else {
-      dom.chartEnvMax.textContent = `${spec.flameEndSec.toFixed(2)} s burn`;
-    }
+    ctx.strokeStyle = 'rgba(255,255,255,0.65)'; ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.moveTo(cx, 4); ctx.lineTo(cx, H - 4); ctx.stroke();
+    dom.chartEnvMax.textContent = isNuc
+      ? `Shock ${Math.round(evaluateNuclearState(state.tier, age, state.surface).visibleShockRadiusM)} m`
+      : `${spec.flameEndSec.toFixed(2)} s burn`;
   }
 }
 
@@ -1335,7 +1077,7 @@ function updateTelemetry() {
   const spec = EXPLOSION_SPECS[state.typeId];
   const age = primaryBlast ? primaryBlast.age : 0;
 
-  let phase = 'IDLE';
+  let phase = inboundWarheads.length ? 'INBOUND' : 'IDLE';
   if (primaryBlast && !primaryBlast.expired) {
     if (age < 0.22) phase = state.typeId === 'focused' ? 'PRECURSOR' : 'FLASH / CAVITY';
     else if (age < spec.flameEndSec) phase = state.typeId === 'focused' ? 'MACH LANCE' : 'FIREBALL & SHOCK';
@@ -1345,7 +1087,6 @@ function updateTelemetry() {
   dom.hudPhase.textContent = phase;
   dom.hudTime.textContent = `${age.toFixed(2)} / ${spec.lifetimeSec.toFixed(2)} s`;
 
-  // Active wave front & peak/cavity sample
   let maxFront = 0;
   for (const w of nuclearWaves) if (w.front > maxFront) maxFront = w.front;
   for (const w of impactWaves.waves) {
@@ -1359,8 +1100,7 @@ function updateTelemetry() {
     const centerSample = nuclearWaves[0]
       ? evaluateSeaNuclearWave(nuclearWaves[0], nuclearWaves[0].x, nuclearWaves[0].z).height
       : 0;
-    const displayH = Math.abs(centerSample) > 0.2 ? centerSample : (nuclearWaves[0]?.amplitude || 0);
-    dom.hudHeight.textContent = `${displayH.toFixed(2)} m`;
+    dom.hudHeight.textContent = `${(Math.abs(centerSample) > 0.2 ? centerSample : (nuclearWaves[0]?.amplitude || 0)).toFixed(2)} m`;
     dom.hudShock.textContent = `${Math.round(ns.pressureFrontM)} m`;
   } else {
     const activeH = impactWaves.waves[0]
@@ -1370,56 +1110,108 @@ function updateTelemetry() {
         ).height
       : 0;
     const shockR = age < spec.shockMaxSec
-      ? spec.visualScaleMultiplier * state.radius * 0.55 * (0.25 + age * spec.shockSpeedRatio * 1.9)
+      ? spec.visualScaleMultiplier * state.radius * 0.65 * (0.22 + age * spec.shockSpeedRatio)
       : 0;
     dom.hudHeight.textContent = `${activeH.toFixed(2)} m`;
     dom.hudShock.textContent = shockR > 0 ? `${shockR.toFixed(0)} m` : '0 m';
   }
-
   drawCharts();
 }
 
 // ============================================================================
-// UI Initialization & Synchronization
+// UI Initialization & Event Bindings
 // ============================================================================
-function renderTypeButtons() {
-  const groups = { Strategic: [], Conventional: [] };
-  for (const id of ORDER) {
-    const spec = EXPLOSION_SPECS[id];
-    groups[spec.group].push(spec);
-  }
-  dom.typeGrid.innerHTML = '';
-  for (const [groupName, items] of Object.entries(groups)) {
-    const row = document.createElement('div');
-    row.className = 'type-row';
-    const label = document.createElement('span');
-    label.className = 'type-group-label';
-    label.textContent = groupName;
-    row.appendChild(label);
+const SHORT_ROLES = {
+  thermobaric: '750 kg fuel-air pressure wave',
+  he: '450 kg unitary HE · 5-lobe core',
+  cluster: 'Cascading submunition salvo',
+  incendiary: '280 kg slow thermal burn',
+  focused: 'Tandem precursor + Mach lance',
+  nuclear: '15 kt mushroom + 14 m sea wave',
+};
 
-    const pills = document.createElement('div');
-    pills.className = 'type-pills';
+function positionTypeMenu() {
+  const rect = dom.pickerBtn.getBoundingClientRect();
+  dom.typePortalMenu.style.top = `${Math.round(rect.bottom + 8)}px`;
+  dom.typePortalMenu.style.left = `${Math.round(rect.left)}px`;
+}
+
+function closeTypeMenu() {
+  dom.typePortalMenu.hidden = true;
+  dom.pickerBtn.setAttribute('aria-expanded', 'false');
+}
+
+function renderTypeButtons() {
+  const groups = { Conventional: [], Strategic: [] };
+  for (const id of ORDER) groups[EXPLOSION_SPECS[id].group].push(EXPLOSION_SPECS[id]);
+  dom.typePortalMenu.innerHTML = '';
+  for (const [groupName, items] of Object.entries(groups)) {
+    const grp = document.createElement('div');
+    grp.className = 'portal-menu-group';
+    const label = document.createElement('div');
+    label.className = 'portal-menu-label';
+    label.textContent = groupName;
+    grp.appendChild(label);
+
     for (const spec of items) {
       const btn = document.createElement('button');
-      btn.className = 'type-btn' + (spec.id === state.typeId ? ' active' : '');
+      btn.type = 'button';
+      btn.role = 'option';
+      btn.ariaSelected = spec.id === state.typeId ? 'true' : 'false';
+      btn.className = 'portal-menu-item' + (spec.id === state.typeId ? ' active' : '');
       btn.dataset.type = spec.id;
-      btn.innerHTML = `<span class="dot" style="background:${spec.color}"></span>${spec.name}`;
+      btn.innerHTML = `<span class="portal-item-main"><span class="dot" style="background:${spec.color}"></span>${spec.name}</span><span class="portal-item-role">${SHORT_ROLES[spec.id] || ''}</span>`;
       btn.addEventListener('click', () => {
         state.typeId = spec.id;
         state.radius = Math.round(spec.defaultRadiusM);
+        closeTypeMenu();
         syncUI();
         resetPrimaryBlast();
       });
-      pills.appendChild(btn);
+      grp.appendChild(btn);
     }
-    row.appendChild(pills);
-    dom.typeGrid.appendChild(row);
+    dom.typePortalMenu.appendChild(grp);
   }
 }
+
+dom.pickerBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const willOpen = dom.typePortalMenu.hidden;
+  if (willOpen) {
+    positionTypeMenu();
+    dom.typePortalMenu.hidden = false;
+    dom.pickerBtn.setAttribute('aria-expanded', 'true');
+  } else {
+    closeTypeMenu();
+  }
+});
+document.addEventListener('pointerdown', (e) => {
+  if (!dom.typePortalMenu.hidden && !dom.typePortalMenu.contains(e.target) && !dom.pickerBtn.contains(e.target)) {
+    closeTypeMenu();
+  }
+});
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !dom.typePortalMenu.hidden) closeTypeMenu();
+});
+window.addEventListener('resize', () => {
+  if (!dom.typePortalMenu.hidden) positionTypeMenu();
+});
 
 function updatePauseBtn() {
   dom.btnPause.textContent = state.paused ? '▶' : '⏸';
   dom.btnPause.classList.toggle('active', state.paused);
+}
+
+function updateAimCursorState() {
+  const aiming = state.manualTrigger || shiftHeld;
+  dom.viewport.classList.toggle('aiming', aiming);
+  dom.btnManual.classList.toggle('active', state.manualTrigger);
+  dom.fireLabel.textContent = state.manualTrigger ? 'Click-to-Detonate: On' : 'Click-to-Detonate: Off';
+  if (!aiming) {
+    aimReticle.visible = false;
+    aimPreviewLine.visible = false;
+    dom.aimReadout.textContent = 'Shift + Click sea/cliff to strike';
+  }
 }
 
 function syncUI() {
@@ -1428,17 +1220,16 @@ function syncUI() {
   const isCluster = state.typeId === 'cluster';
   const isFocused = state.typeId === 'focused';
 
-  for (const b of dom.typeGrid.querySelectorAll('.type-btn')) {
-    b.classList.toggle('active', b.dataset.type === state.typeId);
+  dom.pickerDot.style.background = spec.color;
+  dom.pickerName.textContent = spec.name;
+  for (const b of dom.typePortalMenu.querySelectorAll('.portal-menu-item')) {
+    const active = b.dataset.type === state.typeId;
+    b.classList.toggle('active', active);
+    b.ariaSelected = active ? 'true' : 'false';
   }
-  dom.typeRole.textContent = spec.subtitle;
 
-  for (const b of dom.surfBtns) {
-    b.classList.toggle('active', Number(b.dataset.surf) === state.surface);
-  }
-  for (const b of dom.camBtns) {
-    b.classList.toggle('active', b.dataset.cam === state.camMode);
-  }
+  for (const b of dom.surfBtns) b.classList.toggle('active', Number(b.dataset.surf) === state.surface);
+  for (const b of dom.camBtns) b.classList.toggle('active', b.dataset.cam === state.camMode);
 
   dom.rowTier.hidden = !isNuc;
   dom.rowWscale.hidden = !isNuc;
@@ -1462,29 +1253,24 @@ function syncUI() {
   dom.valSpeed.textContent = `${state.speed.toFixed(1)}×`;
 
   dom.ctrlWaves.checked = state.showWaves;
+  dom.ctrlApproach.checked = state.showApproach;
   dom.ctrlWire.checked = state.showWire;
   dom.ctrlShock.checked = state.showShock;
   dom.ctrlCliff.checked = state.showCliff;
   cliff.group.visible = state.showCliff || state.surface === SurfaceKind.Land;
   shipTarget.visible = true;
 
-  // Contract specs card
   dom.specLife.textContent = `${spec.lifetimeSec.toFixed(1)} s`;
   if (isNuc) {
-    const ns = evaluateNuclearState(state.tier, 0, state.surface);
-    dom.specTnt.textContent = `${(state.tier * 15)} kt`;
-    dom.specFlame.textContent = `${Math.round(ns.radiusM)} m R`;
+    dom.specTnt.textContent = `${state.tier * 15} kt`;
+    dom.specFlame.textContent = `${spec.flameEndSec.toFixed(2)} s`;
     dom.specWspeed.textContent = `${(NUCLEAR_WAVE_CONSTANTS.speed * Math.sqrt(state.waveScale)).toFixed(1)} m/s`;
   } else {
     dom.specTnt.textContent = `${spec.tntEquivalentKg} kg`;
     dom.specFlame.textContent = `${spec.flameEndSec.toFixed(2)} s`;
-    const sp = IMPACT_WAVE_CONSTANTS.speed * Math.sqrt(Math.sqrt(state.radius / 18));
-    dom.specWspeed.textContent = `${sp.toFixed(1)} m/s`;
+    dom.specWspeed.textContent = `${(IMPACT_WAVE_CONSTANTS.speed * Math.sqrt(Math.sqrt(state.radius / 18))).toFixed(1)} m/s`;
   }
-
-  dom.btnManual.classList.toggle('active', state.manualTrigger);
-  dom.viewport.classList.toggle('aiming', state.manualTrigger);
-  dom.fireLabel.textContent = state.manualTrigger ? 'Click-to-Detonate: On' : 'Click-to-Detonate: Off';
+  updateAimCursorState();
 }
 
 function showToast(msg) {
@@ -1494,17 +1280,54 @@ function showToast(msg) {
   showToast._timer = setTimeout(() => { dom.toast.hidden = true; }, 2200);
 }
 
-function buildCppSnippet() {
+async function copyTextReliable(text) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {}
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.left = '-9999px';
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch {}
+  ta.remove();
+  return ok;
+}
+
+function openCppModal() {
   const spec = EXPLOSION_SPECS[state.typeId];
+  const surfLabel = ['Sea', 'Land', 'Midair'][state.surface] || 'Sea';
+  dom.cppTitle.textContent = `C++20 Integration · ${spec.name} (${surfLabel})`;
+  dom.cppCode.textContent = buildCppSnippet();
+  dom.cppBackdrop.hidden = false;
+}
+
+function closeCppModal() {
+  dom.cppBackdrop.hidden = true;
+}
+
+function buildCppSnippet() {
   const surfNames = ['SurfaceKind::Sea', 'SurfaceKind::Land', 'SurfaceKind::Air'];
   const sName = surfNames[state.surface] || 'SurfaceKind::Sea';
   if (state.typeId === 'nuclear') {
-    return `#include <shockwave/explosions.hpp>
+    return `#include <shockwave/shockwave.hpp>
 
-const auto state = shockwave::evaluateNuclearState(${state.tier}, /*age=*/1.0f, shockwave::${sName});
+const auto nuc = shockwave::evaluateNuclearState(
+    ${state.tier}, /*ageSeconds=*/1.0f, shockwave::${sName});
+
 SeaNuclearWave wave{};
-wave.x = 0.0f; wave.z = 0.0f; wave.active = true; wave.lengthScale = ${state.waveScale.toFixed(1)}f;
+wave.x = 0.0f;
+wave.z = 0.0f;
+wave.active = true;
+wave.lengthScale = ${state.waveScale.toFixed(1)}f;
 wave.Advance(dt);
+
 const auto sample = EvaluateSeaNuclearWave(wave, queryX, queryZ);`;
   }
   const enumMap = {
@@ -1514,59 +1337,49 @@ const auto sample = EvaluateSeaNuclearWave(wave, queryX, queryZ);`;
     thermobaric: 'ExplosionKind::Thermobaric',
     focused: 'ExplosionKind::FocusedJet',
   };
-  return `#include <shockwave/explosions.hpp>
+  return `#include <shockwave/shockwave.hpp>
 
-constexpr auto spec = shockwave::explosionSpec(shockwave::${enumMap[state.typeId]});
+constexpr auto spec =
+    shockwave::explosionSpec(shockwave::${enumMap[state.typeId]});
+
 SeaImpactWaves impacts;
 impacts.Start(hitX, hitZ, /*blastRadius=*/${state.radius.toFixed(1)}f);
 impacts.Advance(dt);
+
 const auto ripple = impacts.Evaluate(queryX, queryZ);`;
 }
 
-// Bind all interactive events
+// Event Listeners
 for (const b of dom.surfBtns) {
-  b.addEventListener('click', () => {
-    state.surface = Number(b.dataset.surf);
-    syncUI();
-    resetPrimaryBlast();
-  });
+  b.addEventListener('click', () => { state.surface = Number(b.dataset.surf); syncUI(); resetPrimaryBlast(); });
 }
-
 for (const b of dom.camBtns) {
-  b.addEventListener('click', () => {
-    state.camMode = b.dataset.cam;
-    syncUI();
-    frameCamera(false);
-  });
+  b.addEventListener('click', () => { state.camMode = b.dataset.cam; syncUI(); frameCamera(false); });
 }
-
 dom.btnReplay.addEventListener('click', resetPrimaryBlast);
-dom.btnPause.addEventListener('click', () => {
-  state.paused = !state.paused;
-  updatePauseBtn();
-});
+dom.btnPause.addEventListener('click', () => { state.paused = !state.paused; updatePauseBtn(); });
 dom.btnCollapse.addEventListener('click', () => {
   const collapsed = dom.inspector.classList.toggle('collapsed');
   dom.btnCollapse.textContent = collapsed ? '+' : '−';
 });
-dom.btnReset.addEventListener('click', () => {
-  Object.assign(state, DEFAULT_PARAMS);
-  syncUI();
-  resetPrimaryBlast();
+dom.btnReset.addEventListener('click', () => { Object.assign(state, DEFAULT_PARAMS); syncUI(); resetPrimaryBlast(); });
+dom.btnCpp.addEventListener('click', () => {
+  openCppModal();
 });
-dom.btnCpp.addEventListener('click', async () => {
-  const code = buildCppSnippet();
-  try {
-    await navigator.clipboard.writeText(code);
-    showToast('Copied C++20 snippet');
-  } catch {
-    showToast('C++20 snippet printed in console');
-    console.log(code);
-  }
+dom.btnCppClose.addEventListener('click', closeCppModal);
+dom.cppBackdrop.addEventListener('click', (e) => {
+  if (e.target === dom.cppBackdrop) closeCppModal();
+});
+dom.btnCppCopy.addEventListener('click', async () => {
+  const ok = await copyTextReliable(dom.cppCode.textContent || '');
+  showToast(ok ? 'Copied C++20 snippet' : 'Select code to copy');
+});
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !dom.cppBackdrop.hidden) closeCppModal();
 });
 dom.btnManual.addEventListener('click', () => {
   state.manualTrigger = !state.manualTrigger;
-  syncUI();
+  updateAimCursorState();
 });
 
 dom.ctrlSpeed.addEventListener('input', () => { state.speed = Number(dom.ctrlSpeed.value); syncUI(); });
@@ -1577,60 +1390,96 @@ dom.ctrlCount.addEventListener('input', () => { state.subCount = Number(dom.ctrl
 dom.ctrlAngle.addEventListener('input', () => { state.pitchDeg = Number(dom.ctrlAngle.value); syncUI(); });
 dom.ctrlWind.addEventListener('input', () => { state.windSpeed = Number(dom.ctrlWind.value); syncUI(); });
 dom.ctrlWaves.addEventListener('change', () => { state.showWaves = dom.ctrlWaves.checked; syncUI(); });
+dom.ctrlApproach.addEventListener('change', () => { state.showApproach = dom.ctrlApproach.checked; syncUI(); });
 dom.ctrlWire.addEventListener('change', () => { state.showWire = dom.ctrlWire.checked; syncUI(); });
 dom.ctrlShock.addEventListener('change', () => { state.showShock = dom.ctrlShock.checked; syncUI(); });
 dom.ctrlCliff.addEventListener('change', () => { state.showCliff = dom.ctrlCliff.checked; syncUI(); });
 
-// Raycast Click-to-Detonate on Sea or Coastal Cliff
+// Raycast Hover Reticle + Click-to-Detonate
 const raycaster = new THREE.Raycaster();
 const ndcPointer = new THREE.Vector2();
 let downPos = { x: 0, y: 0 };
 
-renderer.domElement.addEventListener('pointerdown', (e) => {
-  downPos = { x: e.clientX, y: e.clientY };
-});
-
-renderer.domElement.addEventListener('pointerup', (e) => {
-  const move = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
-  if (move > 6) return;
-  if (!state.manualTrigger && !e.shiftKey) return;
-
+function pickAimSurface(clientX, clientY) {
   const rect = renderer.domElement.getBoundingClientRect();
-  ndcPointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-  ndcPointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+  ndcPointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+  ndcPointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
   raycaster.setFromCamera(ndcPointer, camera);
 
   if (cliff.group.visible) {
     const cliffHits = raycaster.intersectObjects([cliff.deckMesh, cliff.cliffMesh], false);
     if (cliffHits.length > 0 && cliffHits[0].point.y > 1.2) {
-      const hit = cliffHits[0].point;
-      dom.aimReadout.textContent = `Cliff hit (${hit.x.toFixed(0)}, ${hit.y.toFixed(1)}, ${hit.z.toFixed(0)}) m`;
-      detonateAt(hit, SurfaceKind.Land, false);
-      return;
+      return { point: cliffHits[0].point.clone(), surface: SurfaceKind.Land };
     }
   }
-
   const seaHits = raycaster.intersectObject(seaMesh, false);
   if (seaHits.length > 0) {
-    const hit = seaHits[0].point;
-    hit.y = 0;
-    dom.aimReadout.textContent = `Sea hit (${hit.x.toFixed(0)}, ${hit.z.toFixed(0)}) m · ${nuclearWaves.length + impactWaves.waves.length + 1} active`;
-    detonateAt(hit, SurfaceKind.Sea, false);
+    const pt = seaHits[0].point.clone();
+    pt.y = 0;
+    return { point: pt, surface: SurfaceKind.Sea };
   }
+  return null;
+}
+
+renderer.domElement.addEventListener('pointermove', (e) => {
+  shiftHeld = e.shiftKey;
+  if (!state.manualTrigger && !shiftHeld) {
+    updateAimCursorState();
+    return;
+  }
+  updateAimCursorState();
+  const hit = pickAimSurface(e.clientX, e.clientY);
+  if (!hit) {
+    aimReticle.visible = false;
+    aimPreviewLine.visible = false;
+    dom.aimReadout.textContent = 'Move cursor over water or coastal cliff · Click to strike';
+    return;
+  }
+  const isNuc = state.typeId === 'nuclear';
+  const ringR = isNuc ? evaluateNuclearState(state.tier, 0, hit.surface).radiusM * 0.45 : state.radius;
+  aimReticle.position.set(hit.point.x, hit.point.y + 0.45, hit.point.z);
+  aimReticle.scale.setScalar(ringR);
+  aimReticle.visible = true;
+
+  const incDir = makeIncomingDir();
+  const start = hit.point.clone().sub(incDir.multiplyScalar(isNuc ? 260 : 150));
+  aimLineGeo.setFromPoints([start, hit.point]);
+  aimPreviewLine.visible = true;
+
+  const surfLabel = hit.surface === SurfaceKind.Land ? 'Land Cliff' : 'Sea';
+  dom.aimReadout.textContent = `${surfLabel} (${hit.point.x.toFixed(0)}, ${hit.point.z.toFixed(0)}) m · R ${Math.round(ringR)} m · Click to Detonate`;
+});
+
+window.addEventListener('keydown', (e) => { if (e.key === 'Shift') { shiftHeld = true; updateAimCursorState(); } });
+window.addEventListener('keyup', (e) => { if (e.key === 'Shift') { shiftHeld = false; updateAimCursorState(); } });
+window.addEventListener('blur', () => { shiftHeld = false; updateAimCursorState(); });
+
+renderer.domElement.addEventListener('pointerdown', (e) => { downPos = { x: e.clientX, y: e.clientY }; });
+renderer.domElement.addEventListener('pointerup', (e) => {
+  const move = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
+  if (move > 6 || (!state.manualTrigger && !e.shiftKey)) return;
+  const hit = pickAimSurface(e.clientX, e.clientY);
+  if (!hit) return;
+  launchInboundStrike(hit.point, hit.surface, false);
+  dom.aimReadout.textContent = `Strike inbound -> (${hit.point.x.toFixed(0)}, ${hit.point.z.toFixed(0)}) m`;
 });
 
 window.addEventListener('resize', () => {
-  const w = dom.viewport.clientWidth;
-  const h = dom.viewport.clientHeight;
+  const w = dom.viewport.clientWidth, h = dom.viewport.clientHeight;
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
   renderer.setSize(w, h);
+  sceneRT.dispose();
+  sceneRT = createSceneTarget();
+  blitMat.uniforms.uSceneTex.value = sceneRT.texture;
 });
 
 // ============================================================================
-// Main Render Loop
+// Main Frame Loop (Depth-Aware RenderTarget -> Blit -> Volumetric Raymarch)
 // ============================================================================
 let lastTs = performance.now();
+const tmpInvVP = new THREE.Matrix4();
+const tmpViewport = new THREE.Vector2();
 
 function animate(now) {
   requestAnimationFrame(animate);
@@ -1639,19 +1488,45 @@ function animate(now) {
   const dt = state.paused ? 0 : rawDt * state.speed;
   simClock += dt;
 
-  // Smooth camera transition
-  if (targetCamPos && targetLookPos) {
-    camera.position.lerp(targetCamPos, Math.min(1, rawDt * 6));
-    controls.target.lerp(targetLookPos, Math.min(1, rawDt * 6));
-    if (camera.position.distanceTo(targetCamPos) < 0.8) {
-      targetCamPos = null;
-      targetLookPos = null;
+  // Smart auto-camera update unless user manually took over
+  if (!userInteracting) {
+    if (state.camMode === 'follow' && primaryBlast && !primaryBlast.expired) {
+      const focus = primaryBlast.plumeFocusPoint();
+      const span = primaryBlast.typeId === 'nuclear' ? 240 + state.tier * 18 : Math.max(58, primaryBlast.radius * 3.4);
+      const goalP = focus.clone().add(new THREE.Vector3(span * 0.78, span * 0.12, span * 1.05));
+      goalP.y = Math.max(14, goalP.y);
+      controls.target.lerp(focus, 1 - Math.exp(-8 * rawDt));
+      camera.position.lerp(goalP, 1 - Math.exp(-5 * rawDt));
+    } else if (camGoalPos && camGoalTarget) {
+      camera.position.lerp(camGoalPos, 1 - Math.exp(-7 * rawDt));
+      controls.target.lerp(camGoalTarget, 1 - Math.exp(-7 * rawDt));
+      if (camera.position.distanceTo(camGoalPos) < 1.2) {
+        camGoalPos = null;
+        camGoalTarget = null;
+      }
     }
   }
   controls.update();
 
-  // Advance physics waves
+  // Advance inbound warhead tracers
   if (dt > 0) {
+    for (let i = inboundWarheads.length - 1; i >= 0; i--) {
+      const w = inboundWarheads[i];
+      w.elapsed += dt;
+      const u = clamp(w.elapsed / w.duration, 0, 1);
+      const pos = w.start.clone().lerp(w.end, u);
+      const tail = w.start.clone().lerp(w.end, Math.max(0, u - 0.35));
+      w.line.geometry.setFromPoints([tail, pos]);
+      w.head.position.copy(pos);
+      if (u >= 1) {
+        scene.remove(w.line); scene.remove(w.head);
+        w.line.geometry.dispose(); w.line.material.dispose();
+        w.head.geometry.dispose(); w.head.material.dispose();
+        inboundWarheads.splice(i, 1);
+        spawnDetonationImmediate(w.end, w.surface, null, null, true);
+      }
+    }
+
     for (let i = nuclearWaves.length - 1; i >= 0; i--) {
       nuclearWaves[i].advance(dt);
       if (!nuclearWaves[i].active) nuclearWaves.splice(i, 1);
@@ -1659,33 +1534,53 @@ function animate(now) {
     impactWaves.advance(dt);
   }
 
-  // Advance explosion visuals & pool cleanup
-  const windVec = new THREE.Vector3(state.windSpeed * 0.72, 0, state.windSpeed * 0.35);
+  camera.updateMatrixWorld();
+  tmpInvVP.multiplyMatrices(camera.matrixWorld, camera.projectionMatrixInverse);
+  renderer.getDrawingBufferSize(tmpViewport);
+
   let brightLight = 0;
   for (let i = activeBlasts.length - 1; i >= 0; i--) {
     const b = activeBlasts[i];
-    if (dt > 0) {
-      b.update(dt, windVec);
-    }
+    b.update(dt, tmpInvVP, tmpViewport);
     if (b.expired) {
       if (primaryBlast === b) primaryBlast = activeBlasts[i - 1] || null;
       activeBlasts.splice(i, 1);
     } else if (b === primaryBlast) {
-      const fade = 1 - smoothstep(0.05, b.spec.flameEndSec, b.age);
-      brightLight = Math.max(brightLight, fade * (b.typeId === 'nuclear' ? 4.5 : 2.2));
-      blastPointLight.position.copy(b.center).add(new THREE.Vector3(0, b.radius * 0.4, 0));
+      const fade = 1 - smoothstep(0.04, b.spec.flameEndSec, b.age);
+      brightLight = Math.max(brightLight, fade * (b.typeId === 'nuclear' ? 6.5 : 3.2));
+      blastPointLight.position.copy(b.center).add(new THREE.Vector3(0, b.radius * 0.45, 0));
     }
   }
   blastPointLight.intensity = brightLight;
 
-  // Auto-replay primary blast cleanly after expiration when idle
-  if (!state.paused && activeBlasts.length === 0) {
-    detonateAt(targetCenterForSurface(state.surface), state.surface, true);
+  if (!state.paused && activeBlasts.length === 0 && inboundWarheads.length === 0) {
+    launchInboundStrike(targetCenterForSurface(state.surface), state.surface, true);
   }
 
   updateSeaMesh(simClock);
   updateTelemetry();
+
+  // Pass 1: Render opaque ocean / cliff / ship / sky / sparks into Depth-backed RenderTarget
+  renderer.setRenderTarget(sceneRT);
+  renderer.clear();
   renderer.render(scene, camera);
+
+  // Pass 2: Blit scene onto screen
+  renderer.setRenderTarget(null);
+  renderer.clear();
+  volumeScene.children.length = 0;
+  volumeScene.add(blitMesh);
+  renderer.render(volumeScene, orthoCam);
+
+  // Pass 3: Sort & composite active volumetric raymarched blasts back-to-front with real DepthTexture occlusion
+  if (activeBlasts.length > 0) {
+    const sorted = [...activeBlasts].sort(
+      (a, b) => camera.position.distanceToSquared(b.center) - camera.position.distanceToSquared(a.center)
+    );
+    volumeScene.children.length = 0;
+    for (const b of sorted) volumeScene.add(b.volumeMesh);
+    renderer.render(volumeScene, orthoCam);
+  }
 }
 
 renderTypeButtons();
