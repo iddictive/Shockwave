@@ -62,6 +62,8 @@ const dom = {
   camBtns: [...document.querySelectorAll('[data-cam]')],
   btnReplay: document.getElementById('btn-replay'),
   btnPause: document.getElementById('btn-pause'),
+  btnMobileAim: document.getElementById('btn-mobile-aim'),
+  btnParams: document.getElementById('btn-params'),
   btnCpp: document.getElementById('btn-cpp'),
   btnReset: document.getElementById('btn-reset'),
   btnCollapse: document.getElementById('btn-collapse'),
@@ -72,6 +74,8 @@ const dom = {
   toast: document.getElementById('copy-toast'),
   ctrlSpeed: document.getElementById('ctrl-speed'),
   valSpeed: document.getElementById('val-speed'),
+  ctrlMobSpeed: document.getElementById('ctrl-mobile-speed'),
+  valMobSpeed: document.getElementById('val-mobile-speed'),
   ctrlTier: document.getElementById('ctrl-tier'),
   valTier: document.getElementById('val-tier'),
   rowTier: document.getElementById('row-tier'),
@@ -103,6 +107,9 @@ const dom = {
   hudWfront: document.getElementById('hud-wfront'),
   hudHeight: document.getElementById('hud-height'),
   hudShock: document.getElementById('hud-shock'),
+  mobileLiveHud: document.getElementById('mobile-live-hud'),
+  mobHudPhase: document.getElementById('mob-hud-phase'),
+  mobHudMetrics: document.getElementById('mob-hud-metrics'),
   chartWave: document.getElementById('chart-wave'),
   chartEnv: document.getElementById('chart-env'),
   chartWaveMax: document.getElementById('chart-wave-max'),
@@ -865,7 +872,7 @@ function computeOverviewGoal() {
   const fovRad = (camera.fov * Math.PI) / 180;
   const fitDist = Math.max(
     (size.y * 0.66) / Math.tan(fovRad * 0.5),
-    (Math.hypot(size.x, size.z) * 0.48) / (Math.tan(fovRad * 0.5) * Math.max(0.7, camera.aspect))
+    (Math.hypot(size.x, size.z) * 0.48) / (Math.tan(fovRad * 0.5) * Math.max(0.35, camera.aspect))
   );
 
   const goalT = new THREE.Vector3(center.x * 0.25 + origin.x * 0.75, origin.y + topH * 0.38, center.z * 0.25 + origin.z * 0.75);
@@ -883,18 +890,19 @@ function frameCamera(snap = false) {
   const isNuc = state.typeId === 'nuclear';
   let desiredPos, desiredLook;
 
+  const aspectPad = 1 / Math.max(0.45, Math.min(1.0, camera.aspect));
   if (state.camMode === 'overview') {
     const g = computeOverviewGoal();
     desiredPos = g.goalP;
     desiredLook = g.goalT;
   } else if (state.camMode === 'follow') {
     const focus = primaryBlast ? primaryBlast.plumeFocusPoint() : origin.clone().add(new THREE.Vector3(0, isNuc ? 90 : 25, 0));
-    const span = isNuc ? 240 + state.tier * 18 : Math.max(58, state.radius * 3.4);
+    const span = (isNuc ? 240 + state.tier * 18 : Math.max(58, state.radius * 3.4)) * aspectPad;
     desiredLook = focus;
     desiredPos = focus.clone().add(new THREE.Vector3(span * 0.78, span * 0.12, span * 1.05));
     desiredPos.y = Math.max(14, desiredPos.y);
   } else {
-    const span = isNuc ? 210 : Math.max(54, state.radius * 3.0);
+    const span = (isNuc ? 210 : Math.max(54, state.radius * 3.0)) * aspectPad;
     desiredLook = origin.clone().add(new THREE.Vector3(0, isNuc ? 18 : 6, 0));
     desiredPos = origin.clone().add(new THREE.Vector3(span * 1.05, isNuc ? 18 : 9, span * 1.25));
   }
@@ -1073,6 +1081,8 @@ function drawCharts() {
   }
 }
 
+let lastMobHudMetrics = '0.0s · Wave 0m · 0.00 m';
+
 function updateTelemetry() {
   const spec = EXPLOSION_SPECS[state.typeId];
   const age = primaryBlast ? primaryBlast.age : 0;
@@ -1115,6 +1125,11 @@ function updateTelemetry() {
     dom.hudHeight.textContent = `${activeH.toFixed(2)} m`;
     dom.hudShock.textContent = shockR > 0 ? `${shockR.toFixed(0)} m` : '0 m';
   }
+  dom.mobHudPhase.textContent = phase;
+  lastMobHudMetrics = `${age.toFixed(1)}s · Wave ${maxFront.toFixed(0)}m · ${dom.hudHeight.textContent}`;
+  dom.mobHudMetrics.textContent = state.manualTrigger
+    ? `Tap sea/cliff · ${age.toFixed(1)}s · ${maxFront.toFixed(0)}m`
+    : lastMobHudMetrics;
   drawCharts();
 }
 
@@ -1130,10 +1145,37 @@ const SHORT_ROLES = {
   nuclear: '15 kt mushroom + 14 m sea wave',
 };
 
+const isMobileViewport = () => window.matchMedia('(max-width: 900px)').matches;
+
+function setMobileParamsOpen(open) {
+  dom.inspector.classList.toggle('mobile-open', open);
+  document.body.classList.toggle('mobile-sheet-open', open);
+  dom.btnParams.classList.toggle('active', open);
+  dom.btnParams.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
+function syncCollapseLabel() {
+  if (isMobileViewport()) {
+    dom.btnCollapse.textContent = '✕ Done';
+    dom.btnCollapse.title = 'Close parameters';
+  } else {
+    dom.btnCollapse.textContent = dom.inspector.classList.contains('collapsed') ? '+' : '−';
+    dom.btnCollapse.title = 'Collapse / Expand';
+  }
+}
+
 function positionTypeMenu() {
   const rect = dom.pickerBtn.getBoundingClientRect();
-  dom.typePortalMenu.style.top = `${Math.round(rect.bottom + 8)}px`;
-  dom.typePortalMenu.style.left = `${Math.round(rect.left)}px`;
+  const pad = 12;
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  const menuW = Math.min(340, vw - pad * 2);
+  dom.typePortalMenu.style.width = `${menuW}px`;
+  const left = Math.max(pad, Math.min(rect.left, vw - menuW - pad));
+  const top = Math.round(rect.bottom + 8);
+  dom.typePortalMenu.style.top = `${top}px`;
+  dom.typePortalMenu.style.left = `${Math.round(left)}px`;
+  dom.typePortalMenu.style.maxHeight = `${Math.max(160, vh - top - pad)}px`;
 }
 
 function closeTypeMenu() {
@@ -1178,6 +1220,7 @@ dom.pickerBtn.addEventListener('click', (e) => {
   e.stopPropagation();
   const willOpen = dom.typePortalMenu.hidden;
   if (willOpen) {
+    setMobileParamsOpen(false);
     positionTypeMenu();
     dom.typePortalMenu.hidden = false;
     dom.pickerBtn.setAttribute('aria-expanded', 'true');
@@ -1193,9 +1236,6 @@ document.addEventListener('pointerdown', (e) => {
 window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !dom.typePortalMenu.hidden) closeTypeMenu();
 });
-window.addEventListener('resize', () => {
-  if (!dom.typePortalMenu.hidden) positionTypeMenu();
-});
 
 function updatePauseBtn() {
   dom.btnPause.textContent = state.paused ? '▶' : '⏸';
@@ -1206,7 +1246,9 @@ function updateAimCursorState() {
   const aiming = state.manualTrigger || shiftHeld;
   dom.viewport.classList.toggle('aiming', aiming);
   dom.btnManual.classList.toggle('active', state.manualTrigger);
+  dom.btnMobileAim.classList.toggle('active', state.manualTrigger);
   dom.fireLabel.textContent = state.manualTrigger ? 'Click-to-Detonate: On' : 'Click-to-Detonate: Off';
+  dom.mobHudMetrics.textContent = state.manualTrigger ? 'Tap sea or cliff to strike' : lastMobHudMetrics;
   if (!aiming) {
     aimReticle.visible = false;
     aimPreviewLine.visible = false;
@@ -1251,6 +1293,8 @@ function syncUI() {
   dom.valWind.textContent = `${state.windSpeed} m/s`;
   dom.ctrlSpeed.value = state.speed.toFixed(1);
   dom.valSpeed.textContent = `${state.speed.toFixed(1)}×`;
+  dom.ctrlMobSpeed.value = state.speed.toFixed(1);
+  dom.valMobSpeed.textContent = `${state.speed.toFixed(1)}×`;
 
   dom.ctrlWaves.checked = state.showWaves;
   dom.ctrlApproach.checked = state.showApproach;
@@ -1358,12 +1402,24 @@ for (const b of dom.camBtns) {
 }
 dom.btnReplay.addEventListener('click', resetPrimaryBlast);
 dom.btnPause.addEventListener('click', () => { state.paused = !state.paused; updatePauseBtn(); });
-dom.btnCollapse.addEventListener('click', () => {
-  const collapsed = dom.inspector.classList.toggle('collapsed');
-  dom.btnCollapse.textContent = collapsed ? '+' : '−';
+dom.btnParams.addEventListener('click', (e) => {
+  e.stopPropagation();
+  closeTypeMenu();
+  setMobileParamsOpen(!dom.inspector.classList.contains('mobile-open'));
 });
+dom.btnCollapse.addEventListener('click', () => {
+  if (isMobileViewport()) {
+    setMobileParamsOpen(false);
+    return;
+  }
+  dom.inspector.classList.toggle('collapsed');
+  syncCollapseLabel();
+});
+syncCollapseLabel();
 dom.btnReset.addEventListener('click', () => { Object.assign(state, DEFAULT_PARAMS); syncUI(); resetPrimaryBlast(); });
 dom.btnCpp.addEventListener('click', () => {
+  closeTypeMenu();
+  setMobileParamsOpen(false);
   openCppModal();
 });
 dom.btnCppClose.addEventListener('click', closeCppModal);
@@ -1381,8 +1437,14 @@ dom.btnManual.addEventListener('click', () => {
   state.manualTrigger = !state.manualTrigger;
   updateAimCursorState();
 });
+dom.btnMobileAim.addEventListener('click', () => {
+  state.manualTrigger = !state.manualTrigger;
+  setMobileParamsOpen(false);
+  updateAimCursorState();
+});
 
 dom.ctrlSpeed.addEventListener('input', () => { state.speed = Number(dom.ctrlSpeed.value); syncUI(); });
+dom.ctrlMobSpeed.addEventListener('input', () => { state.speed = Number(dom.ctrlMobSpeed.value); syncUI(); });
 dom.ctrlTier.addEventListener('input', () => { state.tier = Number(dom.ctrlTier.value); syncUI(); });
 dom.ctrlWscale.addEventListener('input', () => { state.waveScale = Number(dom.ctrlWscale.value); syncUI(); });
 dom.ctrlRadius.addEventListener('input', () => { state.radius = Number(dom.ctrlRadius.value); syncUI(); });
@@ -1457,7 +1519,7 @@ window.addEventListener('blur', () => { shiftHeld = false; updateAimCursorState(
 renderer.domElement.addEventListener('pointerdown', (e) => { downPos = { x: e.clientX, y: e.clientY }; });
 renderer.domElement.addEventListener('pointerup', (e) => {
   const move = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
-  if (move > 6 || (!state.manualTrigger && !e.shiftKey)) return;
+  if (move > 10 || (!state.manualTrigger && !e.shiftKey)) return;
   const hit = pickAimSurface(e.clientX, e.clientY);
   if (!hit) return;
   launchInboundStrike(hit.point, hit.surface, false);
@@ -1465,13 +1527,18 @@ renderer.domElement.addEventListener('pointerup', (e) => {
 });
 
 window.addEventListener('resize', () => {
+  if (!isMobileViewport()) setMobileParamsOpen(false);
+  syncCollapseLabel();
+  if (!dom.typePortalMenu.hidden) positionTypeMenu();
   const w = dom.viewport.clientWidth, h = dom.viewport.clientHeight;
-  camera.aspect = w / h;
-  camera.updateProjectionMatrix();
-  renderer.setSize(w, h);
-  sceneRT.dispose();
-  sceneRT = createSceneTarget();
-  blitMat.uniforms.uSceneTex.value = sceneRT.texture;
+  if (w > 0 && h > 0) {
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    renderer.setSize(w, h);
+    sceneRT.dispose();
+    sceneRT = createSceneTarget();
+    blitMat.uniforms.uSceneTex.value = sceneRT.texture;
+  }
 });
 
 // ============================================================================

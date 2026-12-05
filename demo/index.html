@@ -2,9 +2,9 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>Shockwave — Interactive 3D Blast &amp; Wave Sandbox</title>
-  <link rel="stylesheet" href="./style.css?v=6" />
+  <link rel="stylesheet" href="./style.css?v=9" />
   <script type="importmap">
     {
       "imports": {
@@ -36,6 +36,12 @@
       </a>
     </header>
 
+    <!-- Mobile Live Telemetry Pill (<= 900px) -->
+    <div id="mobile-live-hud" class="mobile-only mobile-live-hud glass" aria-live="polite">
+      <span id="mob-hud-phase" class="phase-pill">INBOUND</span>
+      <span id="mob-hud-metrics" class="mob-hud-metrics">0.00 s · 0.0 m</span>
+    </div>
+
     <!-- Top-Right: Smart Camera & Actions -->
     <div class="floating-top-right">
       <div class="glass seg-group" role="group" aria-label="Camera mode">
@@ -46,7 +52,9 @@
       <div class="glass action-group">
         <button id="btn-replay" class="icon-btn primary" title="Launch Warhead &amp; Detonate">↻ Detonate</button>
         <button id="btn-pause" class="icon-btn" title="Pause / Resume">⏸</button>
-        <label class="speed-pill" title="Simulation Time Scale">
+        <button id="btn-mobile-aim" class="icon-btn mobile-only" title="Tap-to-Detonate">⌖ Aim</button>
+        <button id="btn-params" class="icon-btn mobile-only" aria-expanded="false" aria-controls="inspector" title="Parameters">⚙ Params</button>
+        <label class="speed-pill desktop-only" title="Simulation Time Scale">
           <span id="val-speed">1.0×</span>
           <input id="ctrl-speed" type="range" min="0.1" max="3.0" step="0.1" value="1.0" />
         </label>
@@ -122,6 +130,16 @@
             <label class="toggle-tile">
               <input id="ctrl-wire" type="checkbox" />
               <span class="toggle-ui"><span>Wireframe</span><span class="toggle-switch" aria-hidden="true"></span></span>
+            </label>
+          </div>
+        </div>
+
+        <div class="control-group mobile-only" id="mobile-speed-group">
+          <div class="group-label">Playback</div>
+          <div class="slider-grid">
+            <label class="slider-row">
+              <div class="slider-meta"><span>Time Scale</span><output id="val-mobile-speed">1.0×</output></div>
+              <input id="ctrl-mobile-speed" type="range" min="0.1" max="3.0" step="0.1" value="1.0" />
             </label>
           </div>
         </div>
@@ -208,6 +226,6 @@
     <div id="copy-toast" class="portal-toast glass" hidden>Copied C++20 snippet</div>
   </div>
 
-  <script type="module" src="./app.js?v=6"></script>
+  <script type="module" src="./app.js?v=8"></script>
 </body>
 </html>
