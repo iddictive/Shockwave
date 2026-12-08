@@ -1353,6 +1353,10 @@ public:
                             compactSmoke ? 2.05f :
                             isThermo ? 2.95f : 2.55f;
 
+        const float viewZ = view.columns[0].z * u.centerRadius.x + view.columns[1].z * u.centerRadius.y +
+                            view.columns[2].z * u.centerRadius.z + view.columns[3].z;
+        if (viewZ + radius * highY < 0.05f && viewZ + radius * bound < 0.05f) return true;
+
         for (float x : {-bound, bound}) for (float y : {lowY, highY}) for (float z : {-bound, bound}) {
             auto clip = simd_mul(vp, simd_make_float4(u.centerRadius.xyz + simd_make_float3(x, y, z) * radius, 1.f));
             if (clip.w <= 1e-5f || (reverseZ ? clip.z >= clip.w : clip.z <= 0.f)) { nearPlane = true; continue; }
