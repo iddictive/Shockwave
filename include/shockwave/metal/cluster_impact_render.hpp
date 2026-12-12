@@ -96,10 +96,18 @@ float ciNoise(float3 p, texture3d<float> noise) {
     return noise.sample(lattice, (cell + f + 0.5f) * (1.f / 64.f)).r;
 }
 
+float ciDetail(float3 p, texture3d<float> noise) {
+    return ciNoise(p * 2.13f + float3(11.3f, 5.7f, 17.9f), noise);
+}
+
 float ciFbm2(float3 p, texture3d<float> noise) {
     float a = ciNoise(p, noise);
-    float b = ciNoise(p * 2.13f + float3(11.3f, 5.7f, 17.9f), noise);
+    float b = ciDetail(p, noise);
     return a * 0.65f + b * 0.35f;
+}
+
+float3 ciCloudOffset(float seed) {
+    return fract(seed * float3(0.137f, 0.293f, 0.541f)) * 17.3f;
 }
 
 // Screen-static Interleaved Gradient Noise (zero temporal flicker, eliminates raymarch slice rings).
@@ -323,7 +331,8 @@ float4 ciSurfaceShockAccent(float3 origin, float3 ray, float stop, float age,
     float width = (thermo ? 0.11f : 0.075f) + 0.085f * front;
     float edge = (rHoriz - front) / width;
     if (abs(edge) > 2.8f) return sphere;
-    float breakUp = 0.55f + 0.65f * ciNoise(float3(p.xz * (7.5f / max(scale, 0.55f)), age * 3.5f), noise);
+    float3 drift = float3(p.xz * (7.5f / max(scale, 0.55f)), age * 3.5f) + ciCloudOffset(seed);
+    float breakUp = 0.24f + 1.22f * smoothstep(0.22f, 0.78f, ciNoise(drift, noise));
     float azim = 0.72f + 0.28f * (p.x * ca + p.z * sa) / max(rHoriz, 0.05f);
     float env = smoothstep(0.008f, 0.045f, age) * (1.f - smoothstep(0.11f, maxAge, age));
     float strength = (thermo ? 0.26f : 0.14f) * exp(-edge * edge) * breakUp * saturate(azim) * env;
@@ -368,7 +377,7 @@ float4 ciSurfaceUnified(constant ClusterImpactUniforms& u, float3 origin, float3
     const float flameScale = clamp((flameCapBase + flameCapSlope * max(0.f, renderRadius - 12.f)) / max(renderRadius, 1e-4f), flameFloor, 1.0f);
 
     const float mirror = fract(seed * 0.371f) > 0.5f ? 1.f : -1.f;
-    const float3 noiseOffset = float3(fract(seed * 0.137f), fract(seed * 0.293f), fract(seed * 0.541f)) * 17.3f;
+    const float3 noiseOffset = ciCloudOffset(seed);
     float3 axis = float3(ca, 0.f, sa), side = float3(-sa, 0.f, ca) * mirror;
     const float open = smoothstep(0.014f, isIncendiary ? 0.95f : isThermo ? 0.85f : isCluster ? 0.38f : 0.50f, age);
     const float lift = smoothstep(0.08f, smokeEnd * 0.88f, age) * heightScale;
@@ -495,7 +504,10 @@ float4 ciSurfaceUnified(constant ClusterImpactUniforms& u, float3 origin, float3
     float trans = 1.f;
     float3 result = 0.f;
     const float initialStep = hitsFire ? min(baseStep, fireStep) : baseStep;
-    float tCursor = n + ign * initialStep * (hitsFire ? 0.50f : 0.70f);
+    // Keep the smaller billows visible after the flames go out. Fade their
+    // octave by footprint, never by an abrupt age switch.
+    const float detail = max(1.f - smoothstep(1.8f, 2.4f, age), smoothstep(0.02f, 0.09f, projected));
+    float tCursor = n + ign * initialStep * (hitsFire ? 0.50f : 0.16f);
     for (uint i = 0u; i < 28u && tCursor < f && trans > 0.05f; ++i) {
         float step = (hitsFire && tCursor + baseStep > fireSpan.x && tCursor < fireSpan.y)
             ? min(baseStep, fireStep)
@@ -523,8 +535,9 @@ float4 ciSurfaceUnified(constant ClusterImpactUniforms& u, float3 origin, float3
 
         float3 world = float3(dot(p, axis), p.y, dot(p, side));
         float3 sampleCoord = world * float3(5.2f, 4.4f, 5.2f) - float3(0.025f, 0.14f, 0.02f) * age + noiseOffset;
-        float fbm = (age < 2.2f) ? ciFbm2(sampleCoord, noise) : ciNoise(sampleCoord, noise);
-        float rough = fbm - 0.50f;
+        float coarse = ciNoise(sampleCoord, noise) - 0.50f;
+        float fine = detail > 0.f ? ciDetail(sampleCoord, noise) - 0.50f : 0.f;
+        float rough = mix(coarse, fine, detail * 0.35f);
         float density = 0.f, flame = 0.f;
         float3 flameTone = 0.f, ashTone = 0.f;
 
@@ -570,7 +583,11 @@ float4 ciSurfaceUnified(constant ClusterImpactUniforms& u, float3 origin, float3
         }
 
         if (ashDist < 1.52f && ashLife > 0.001f) {
-            float curl = fireActive ? (ciNoise(world * 12.8f + float3(0.3f, -age * 1.15f, 0.7f) + noiseOffset, noise) - 0.50f) : 0.f;
+            float curl = fine * detail;
+            if (fireActive) {
+                float eddy = ciNoise(world * 12.8f + float3(0.3f, -age * 1.15f, 0.7f) + noiseOffset, noise) - 0.50f;
+                curl = mix(curl, eddy, smoothstep(.002f, .18f, lightLife));
+            }
             float lit = 0.f, total = 0.f;
             float edgeErode = (1.f - ashDissipate) * 0.34f;
             for (uint j = 0u; j < ashCount; ++j) {
@@ -586,7 +603,7 @@ float4 ciSurfaceUnified(constant ClusterImpactUniforms& u, float3 origin, float3
             float sootScale = isIncendiary ? 3.55f : isThermo ? 3.25f : isCluster ? 2.15f : 3.05f;
             float soot = shape * ashLife * smoothstep(0.018f, 0.115f, p.y);
             float selfShadow = exp(-max(0.f, 0.85f - p.y) * 0.42f);
-            float relief = smoothstep(0.04f, 0.92f, (lit / max(total, 0.001f)) * (0.48f + 0.52f * selfShadow));
+            float relief = smoothstep(0.04f, 0.92f, (lit / max(total, 0.001f)) * (0.48f + 0.52f * selfShadow) + .42f * curl);
             ashTone = mix(dark, sky, relief) * u.smoke.rgb;
             float scatterGain = isIncendiary ? 0.56f : isThermo ? 0.42f : isCluster ? 0.24f : 0.30f;
             ashTone += float3(1.0f, 0.38f, 0.07f) * scatterGain * lightLife * (1.f - smoothstep(0.08f, 0.68f, p.y)) * (0.45f + 0.45f * relief);
@@ -640,7 +657,7 @@ float4 ciAirBody(constant ClusterImpactUniforms& u, float3 origin, float3 ray, f
     const float flameScale = clamp(flameCap / max(renderRadius, 1e-4f), 0.42f, 1.0f);
 
     const float mirror = fract(seed * 0.371f) > 0.5f ? 1.f : -1.f;
-    const float3 noiseOffset = float3(fract(seed * 0.137f), fract(seed * 0.293f), fract(seed * 0.541f)) * 17.3f;
+    const float3 noiseOffset = ciCloudOffset(seed);
     float3 b1, b2;
     ciBasisFromAxis(incomingAxis, b1, b2);
     float3 r1 = b1 * ca + b2 * sa;
@@ -758,7 +775,7 @@ float4 ciAirBody(constant ClusterImpactUniforms& u, float3 origin, float3 ray, f
                 }
 
                 if (ashDist < 1.5f && ashLife > 0.001f) {
-                    float curl = ciNoise(localAxis * 12.2f - radialFlow * 1.1f, noise) - 0.50f;
+                    float curl = ciNoise(localAxis * 12.2f - radialFlow * 1.1f + noiseOffset, noise) - 0.50f;
                     float lit = 0.f, total = 0.f;
                     float edgeErode = (1.f - ashDissipate) * 0.34f;
                     for (uint j = 0u; j < 5u; ++j) {
@@ -928,7 +945,8 @@ float4 ciCumulativeJet(constant ClusterImpactUniforms& u, float3 origin, float3 
                 float front = 0.08f + age * 2.85f;
                 float ring = exp(-pow((rPlane - front) / (0.038f + 0.07f * front), 2.f));
                 float env = smoothstep(0.004f, 0.032f, age) * (1.f - smoothstep(0.09f, 0.28f, age));
-                float strength = 0.22f * ring * env;
+                float mist = ciNoise(hitP * (7.5f / max(jetScale, 0.35f)) + ciCloudOffset(seed), noise);
+                float strength = 0.22f * ring * env * (.42f + 1.16f * mist);
                 float4 collar = float4(float3(1.15f, 0.92f, 0.65f) * strength, strength);
                 jetCol = jetCol + collar * (1.f - jetCol.a);
             }
@@ -971,9 +989,9 @@ float4 ciCumulativeJet(constant ClusterImpactUniforms& u, float3 origin, float3 
                 for (uint j = 0u; j < 5u; ++j) ashDist = min(ashDist, ciFrontDist(p, ash[j]));
                 if (ashDist > 1.5f) continue;
 
-                float fbm = ciFbm2(p * (4.8f / max(jetScale, 0.35f)) - ventDir * (age * 1.4f), noise);
+                float fbm = ciFbm2(p * (4.8f / max(jetScale, 0.35f)) - ventDir * (age * 1.4f) + ciCloudOffset(seed), noise);
                 float rough = fbm - 0.50f;
-                float curl = ciNoise(p * (11.f / max(jetScale, 0.35f)) - ventDir * (age * 1.1f), noise) - 0.5f;
+                float curl = ciNoise(p * (11.f / max(jetScale, 0.35f)) - ventDir * (age * 1.1f) + ciCloudOffset(seed), noise) - 0.5f;
                 float lit = 0.f, total = 0.f;
                 for (uint j = 0u; j < 5u; ++j) {
                     float3 local = (p - ash[j].o) * ash[j].inv;
