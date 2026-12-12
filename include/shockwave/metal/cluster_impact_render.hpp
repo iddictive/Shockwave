@@ -599,12 +599,17 @@ float4 ciSurfaceUnified(float3 origin, float3 ray, float3 safe, float stop, floa
                        (isThermo ? float3(3.4f, 4.4f, 3.4f) : float3(5.0f, 6.5f, 5.0f));
             init = (1.f - smoothstep(0.12f, 1.f, dot(o, o))) * pulse;
         }
-        float ext = density + flame * 2.80f + init * 6.8f;
+        const float ext = density + flame * 2.80f + init * 6.8f;
         if (ext <= 0.001f) continue;
         float3 flashCol = isIncendiary ? float3(1.6f, 1.38f, 0.92f) : isThermo ? float3(1.85f, 1.55f, 1.15f) : float3(1.20f, 0.92f, 0.56f);
         float3 radiance = ashTone + flameTone * flame * 2.90f + flashCol * init * 7.0f;
-        const float depthFade = smoothstep(0.f, max(0.28f, segLen * 2.0f), stop - (tCursor - segLen * 0.5f));
-        const float alpha = (1.f - exp(-ext * segLen)) * depthFade;
+        // The interval already ends at scene depth. Fading a second time
+        // across 28% of the volume let every ripple cut a stripe in the
+        // foreground plume. Soften just the contact at the waterline.
+        const float feather = water ? max(0.012f, segLen * 0.65f) : max(0.28f, segLen * 2.0f);
+        const float depthFade = smoothstep(0.f, feather, stop - (tCursor - segLen * 0.5f));
+        const float opticalDepth = water ? ext + 2.1f * flame + 4.f * init : ext;
+        const float alpha = (1.f - exp(-opticalDepth * segLen)) * depthFade;
         result += trans * alpha * radiance / ext;
         trans *= 1.f - alpha;
     }
