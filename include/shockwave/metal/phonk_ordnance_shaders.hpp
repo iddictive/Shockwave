@@ -206,7 +206,7 @@ float2 phonkPressureSphere(float3 origin,float3 ray,float radius) {
 struct PhonkPressureSample {float4 haze,bend;};
 PhonkPressureSample phonkPressureVolume(float3 origin,float3 ray,float stop,float front,float width,float age,
                           float4 variation,float smokeSurface,float stemFloor,bool fast,
-                          float4 blockerStops,texture3d<float> noise) {
+                          float4 blockerStops,float3 light,texture3d<float> noise) {
     bool onWaterPlane=smokeSurface>.5f&&smokeSurface<1.5f;
     float3 domeCenter=float3(0,onWaterPlane?stemFloor:0.f,0);
     float3 domeOrigin=origin-domeCenter;
@@ -230,7 +230,6 @@ PhonkPressureSample phonkPressureVolume(float3 origin,float3 ray,float stop,floa
     float2 ranges[2]={float2(near,min(far,inner.x)),float2(max(near,inner.y),far)};
     if(inner.x>inner.y){ranges[0]=float2(near,far);ranges[1]=float2(far,far);}
     float transmission=1.f;float3 color=0;float4 bend=0;
-    const float3 light=normalize(float3(-.48f,.81f,-.32f));
     const uint shellSteps=fast?3u:5u;
     for(uint section=0;section<2;section++) {
         float step=max(0.f,ranges[section].y-ranges[section].x)/float(shellSteps);
@@ -332,7 +331,7 @@ fragment float4 phonk_nuclear_fs(float4 pixel [[position]],constant PhonkNuclear
         float fade=smoothstep(0.f,.10f,u.params.x)*pressureDisperse*pressureDisperse;
         float4 ground=0;
         if (u.params.x<life)
-            ground=phonkPressureVolume(origin,ray,stop/radius,u.params.y,u.eye.w,u.params.x,variation,u.depthConvention.y,stemFloor,true,blockerStops,noise).haze
+            ground=phonkPressureVolume(origin,ray,stop/radius,u.params.y,u.eye.w,u.params.x,variation,u.depthConvention.y,stemFloor,true,blockerStops,u.toLight.xyz,noise).haze
                 *fade*(.30f+.70f*exp(-u.params.x*.65f));
         float3 inverse=1.f/select(ray,float3(1.e-7f),abs(ray)<1.e-7f);
         float3 first=(float3(-1.65f,boxMinY,-1.65f)-origin)*inverse;
@@ -374,7 +373,7 @@ fragment float4 phonk_nuclear_fs(float4 pixel [[position]],constant PhonkNuclear
     float pressureDisperse=1.f-smoothstep(u.params.z*.28f,u.params.z*.96f,u.params.x);
     float fade=smoothstep(0.f,.10f,u.params.x)*pressureDisperse*pressureDisperse;
     if(u.params.x<u.params.z) {
-        pressure=phonkPressureVolume(origin,ray,stop/radius,u.params.y,u.eye.w,u.params.x,variation,u.depthConvention.y,stemFloor,false,blockerStops,noise);
+        pressure=phonkPressureVolume(origin,ray,stop/radius,u.params.y,u.eye.w,u.params.x,variation,u.depthConvention.y,stemFloor,false,blockerStops,u.toLight.xyz,noise);
         ground=pressure.haze*fade*(.30f+.70f*exp(-u.params.x*.65f));
         pressure.bend.w/=max(1.e-5f,pressure.haze.a);
         pressure.bend.xyz*=fade;
