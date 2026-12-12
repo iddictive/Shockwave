@@ -86,8 +86,12 @@ int main()
         const auto proj = perspective(float(W) / float(H));
         const simd_float4 vp = {0.f, 0.f, float(W), float(H)};
 
-        // Clear color & depth, then encode a Nuclear fireball + shock dome
-        {
+        // Original fireball, then identical smoke in daylight, darkness and dense fog.
+        double brightness[4]{};
+        for (int scene = 0; scene < 4; ++scene) {
+            storm_metal::SmokeLighting air{};
+            if (scene == 2) air.incident = {.1f, .1f, .1f};
+            if (scene == 3) air.extinction = .03f;
             id<MTLCommandBuffer> cmd = [queue commandBuffer];
             auto pass = [MTLRenderPassDescriptor renderPassDescriptor];
             pass.colorAttachments[0].texture = color;
@@ -102,14 +106,17 @@ int main()
 
             const float center[3] = {0.f, 0.f, 0.f};
             const bool ok = nuclear.encode(device, cmd, color, depth, view, proj, {0, 0, 0}, vp,
-                                           center, 220.f, 0.95f, 13.f, 290.f, 8.f, false, 0u, 0.f);
+                                           center, 220.f, scene ? 3.5f : 0.95f, 13.f, 290.f, 8.f, false, scene ? 1u : 0u, 0.f, air);
             assert(ok);
             [cmd commit];
             [cmd waitUntilCompleted];
             assert(cmd.status == MTLCommandBufferStatusCompleted);
             const double luma = meanLuma(color);
-            assert(luma > 16.0); // Clear background alone is ~13
+            brightness[scene] = luma;
         }
+        assert(brightness[0] > 16.0);
+        printf("Smoke: day %.3f night %.3f fog %.3f\n", brightness[1], brightness[2], brightness[3]);
+        assert(brightness[1] > brightness[2] && brightness[2] > brightness[3]);
 
         // Encode conventional HE, Cluster, Incendiary, Thermobaric, and FocusedJet on Sea/Land/Air
         const struct {

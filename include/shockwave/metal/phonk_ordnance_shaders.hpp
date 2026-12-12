@@ -9,7 +9,7 @@ inline float shipFireHash(float3 p){p=fract(p*.1031f);p+=dot(p,p.yzx+33.33f);ret
 inline constexpr const char *phonkNuclearMSL = R"MSL(
 struct PhonkNuclearUniforms {
     float4x4 inverseViewProjection,viewProjection;
-    float4 eye,sourceRadius,params,viewport,depthConvention;
+    float4 eye,sourceRadius,params,viewport,depthConvention,smoke,toLight;
 };
 vertex float4 phonk_nuclear_vs(uint index [[vertex_id]]) {
     constexpr float2 corners[3]={float2(-1,-1),float2(3,-1),float2(-1,3)};
@@ -339,7 +339,8 @@ fragment float4 phonk_nuclear_fs(float4 pixel [[position]],constant PhonkNuclear
         float3 last=(float3(1.65f,3.1f,1.65f)-origin)*inverse;
         float near=max(0.f,max(max(min(first,last).x,min(first,last).y),min(first,last).z));
         float far=min(stop/radius,min(min(max(first,last).x,max(first,last).y),max(first,last).z));
-        if (far<=near || u.params.x>=9.f) return ground;
+        ground.rgb*=u.smoke.rgb;
+        if (far<=near || u.params.x>=9.f) return ground*u.smoke.w;
         constexpr uint steps=14;
         float step=(far-near)/float(steps),transmission=1.f;float3 color=0;
         for(uint i=0;i<steps;i++) {
@@ -359,12 +360,12 @@ fragment float4 phonk_nuclear_fs(float4 pixel [[position]],constant PhonkNuclear
                 float3 shadowTint=u.depthConvention.y>.5f&&u.depthConvention.y<1.5f?float3(.48f,.53f,.59f):float3(.22f,.23f,.25f);
                 float3 soot=mix(shadowTint*0.65f,palette*float3(1.03f,.98f,.92f),sun);
                 float3 emission=mix(float3(1.6f,.18f,.014f),float3(3.6f,2.0f,.55f),fire);
-                color+=transmission*opacity*(soot+emission*pow(min(field.y,1.9f),1.45f)*1.55f);
+                color+=transmission*opacity*(soot*u.smoke.rgb+emission*pow(min(field.y,1.9f),1.45f)*1.55f);
                 transmission*=1.f-opacity;
                 if(transmission<.015f)break;
             }
         }
-        return float4(color+ground.rgb*transmission,1.f-transmission*(1.f-ground.a));
+        return float4(color+ground.rgb*transmission,1.f-transmission*(1.f-ground.a))*u.smoke.w;
     }
     // sourceRadius is camera-rebased: it must never seed a blast's identity.
     float seed=shipFireHash(u.params.w*float3(.13f,.71f,.37f));
@@ -379,13 +380,14 @@ fragment float4 phonk_nuclear_fs(float4 pixel [[position]],constant PhonkNuclear
         pressure.bend.xyz*=fade;
     }
     float age=u.params.x;
-    float refractStrength=smoothstep(.002f,.022f,pressure.haze.a*fade)*u.depthConvention.w;
+    ground.rgb*=u.smoke.rgb;
+    float refractStrength=smoothstep(.002f,.022f,pressure.haze.a*fade)*u.depthConvention.w*u.smoke.w;
     float3 inverse=1.f/select(ray,float3(1.e-7f),abs(ray)<1.e-7f);
     float3 first=(float3(-1.65f,boxMinY,-1.65f)-origin)*inverse;
     float3 last=(float3(1.65f,3.1f,1.65f)-origin)*inverse;
     float near=max(0.f,max(max(min(first,last).x,min(first,last).y),min(first,last).z));
     float far=min(stop/radius,min(min(max(first,last).x,max(first,last).y),max(first,last).z));
-    if(far<=near || age>=9.f)return phonkPressureComposite(ground,
+    if(far<=near || age>=9.f)return phonkPressureComposite(ground*u.smoke.w,
         refractStrength>.001f?pressure.bend:float4(0),refractStrength,pixel.xy,ray,u,depth,scene);
     constexpr uint steps=20;
     float step=(far-near)/float(steps),transmission=1.f;
@@ -396,7 +398,7 @@ fragment float4 phonk_nuclear_fs(float4 pixel [[position]],constant PhonkNuclear
         float2 field=phonkNuclearField(point,u.params.x,variation,u.depthConvention.y,stemFloor,noise);
         float opacity=1.f-exp(-field.x*step*3.8f);
         if(opacity>.0005f) {
-            float3 light=float3(-.48f,.81f,-.32f);
+            float3 light=u.toLight.xyz;
             float shadow=transmission>.05f?(phonkNuclearField(point+light*.22f,u.params.x,variation,u.depthConvention.y,stemFloor,noise).x*.26f
                 +phonkNuclearField(point+light*.62f,u.params.x,variation,u.depthConvention.y,stemFloor,noise).x*.44f):0.f;
             float direct=exp(-shadow*1.95f);
@@ -417,13 +419,13 @@ fragment float4 phonk_nuclear_fs(float4 pixel [[position]],constant PhonkNuclear
             soot=mix(shadowTint*ambient*.92f,soot,saturate(ambient*.55f+direct*.85f));
             float fire=smoothstep(.04f,.65f,field.y);
             float3 emission=mix(float3(1.6f,.18f,.014f),float3(3.6f,2.0f,.55f),fire);
-            color+=transmission*opacity*(soot+emission*pow(min(field.y,1.9f),1.45f)*1.55f);
+            color+=transmission*opacity*(soot*u.smoke.rgb+emission*pow(min(field.y,1.9f),1.45f)*1.55f);
             transmission*=1.f-opacity;
             if(transmission<.015f)break;
         }
     }
     float4 volume=float4(color+ground.rgb*transmission,1.f-transmission*(1.f-ground.a));
-    return phonkPressureComposite(volume,
+    return phonkPressureComposite(volume*u.smoke.w,
         refractStrength>.001f?pressure.bend:float4(0),refractStrength,pixel.xy,ray,u,depth,scene);
 }
 )MSL";
