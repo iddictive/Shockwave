@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 #include "phonk_ordnance_shaders.hpp"
+#include "smoke_lighting.hpp"
 #include "phonk_nuclear_smoke_data.hpp"
 
 namespace storm_metal
@@ -15,9 +16,9 @@ namespace storm_metal
 struct PhonkNuclearUniforms
 {
     simd_float4x4 inverseViewProjection, viewProjection;
-    simd_float4 eye, sourceRadius, params, viewport, depthConvention;
+    simd_float4 eye, sourceRadius, params, viewport, depthConvention, smoke, toLight;
 };
-static_assert(sizeof(PhonkNuclearUniforms) == 208);
+static_assert(sizeof(PhonkNuclearUniforms) == 240);
 class PhonkNuclearRenderer
 {
     id<MTLLibrary> library = nil;
@@ -103,7 +104,7 @@ class PhonkNuclearRenderer
     bool encode(id<MTLDevice> device,id<MTLCommandBuffer> command,id<MTLTexture> target,id<MTLTexture> depth,
                 const simd_float4x4 &view,const simd_float4x4 &projection,simd_float3 worldOrigin,
                 simd_float4 viewport,const float *center,float radius,float age,float seed,float pressureFront,float pressureLife,
-                bool light=false,unsigned smokeSurface=0,float stemFloor=0.f)
+                bool light=false,unsigned smokeSurface=0,float stemFloor=0.f,SmokeLighting lighting={})
     {
         if (!device || !command || !target || !depth || !center || target.sampleCount != 1 ||
             depth.sampleCount != 1 || target.width != depth.width || target.height != depth.height ||
@@ -121,6 +122,8 @@ class PhonkNuclearRenderer
         // One metre-based band owner feeds both the material and raster crop.
         uniform.eye.w = (8.f+std::min(age,8.f)*2.5f)/radius;
         uniform.sourceRadius = simd_make_float4(simd_make_float3(center[0],center[1],center[2])+worldOrigin,radius);
+        uniform.smoke=lighting.transport(uniform.eye.xyz,uniform.sourceRadius.xyz);
+        uniform.toLight=simd_make_float4(lighting.toLight,0.f);
         // Refractive screen distortion fades smoothly to zero by 1.8s so skipping the
         // scene blit afterward never pops the visual wave; condensation lives out cleanly.
         constexpr float refractLife = 1.80f;
