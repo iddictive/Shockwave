@@ -10,7 +10,7 @@
 class SeaImpactWaves
 {
     static constexpr std::size_t capacity = 8;
-    static constexpr float lifetime = 9.f, speed = 13.f, width = 18.f, height = 1.85f;
+    static constexpr float lifetime = 6.f, speed = 11.f, width = 10.f, height = 0.95f;
     struct Wave { float x = 0.f, z = 0.f, age = 0.f, scale = 1.f, spatialScale = 1.f; };
     std::array<Wave, capacity> waves{};
     std::size_t count = 0;
@@ -51,7 +51,7 @@ class SeaImpactWaves
         if (!std::isfinite(x) || !std::isfinite(z) || !std::isfinite(blastRadius) || blastRadius <= 0.f) return;
         // The 18 m conventional blast is the reference; cap large impacts
         // below the nuclear crest while retaining continuous yield variation.
-        const float scale = std::clamp(std::sqrt(blastRadius / 18.f), .5f, 4.5f);
+        const float scale = std::clamp(std::sqrt(blastRadius / 18.f), .18f, 3.2f);
         for (std::size_t i = 0; i < count; ++i) {
             const float dx = x - waves[i].x, dz = z - waves[i].z;
             if (waves[i].age < .5f && dx * dx + dz * dz < 100.f) {
@@ -96,7 +96,8 @@ class SeaImpactWaves
             const float distance = std::sqrt(distance2);
             const float q = (distance - front) / waveWidth;
             const float p = 1.f - q * q;
-            const float amplitude = height * wave.scale * Smooth(wave.age / .35f) * Smooth((lifetime - wave.age) / 3.0f);
+            const float radialFalloff = 1.f / std::sqrt(1.f + distance / std::max(4.f, waveWidth));
+            const float amplitude = height * wave.scale * radialFalloff * Smooth(wave.age / .35f) * Smooth((lifetime - wave.age) / 2.2f);
             const float t = std::min(distance / waveWidth, 1.f);
             const float ramp = Smooth(t);
             const float rampSlope = 6.f * t * (1.f - t) / waveWidth;
