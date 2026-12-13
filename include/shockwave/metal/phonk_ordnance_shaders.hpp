@@ -348,10 +348,13 @@ fragment float4 phonk_nuclear_fs(float4 pixel [[position]],constant PhonkNuclear
         if (far<=near || u.params.x>=9.f) return ground*u.smoke.w;
         constexpr uint steps=14;
         float step=(far-near)/float(steps),transmission=1.f;float3 color=0;
+        float jitter=fract(sin(dot(pixel.xy,float2(12.9898f,78.233f)))*43758.5453f);
         for(uint i=0;i<steps;i++) {
-            float3 point=origin+ray*(near+(float(i)+.5f)*step);
+            float distance=near+(float(i)+jitter)*step;
+            float3 point=origin+ray*distance;
             float3 field=phonkNuclearField(point,u.params.x,variation,u.depthConvention.y,stemFloor,noise);
-            float opacity=1.f-exp(-field.x*step*3.8f);
+            float depthFade=smoothstep(0.f,max(step*1.6f,.07f),stop/radius-distance);
+            float opacity=(1.f-exp(-field.x*step*3.8f))*depthFade;
             if(opacity>.0005f) {
                 float fire=smoothstep(.04f,.65f,field.y);
                 float sun=saturate(.35f+.58f*saturate((point.y-stemFloor)*.42f)
@@ -398,11 +401,13 @@ fragment float4 phonk_nuclear_fs(float4 pixel [[position]],constant PhonkNuclear
     constexpr uint steps=20;
     float step=(far-near)/float(steps),transmission=1.f;
     float3 color=0;
+    float jitter=fract(sin(dot(pixel.xy,float2(12.9898f,78.233f)))*43758.5453f);
     for(uint i=0;i<steps;i++) {
-        float distance=near+(float(i)+.5f)*step;
+        float distance=near+(float(i)+jitter)*step;
         float3 point=origin+ray*distance;
         float3 field=phonkNuclearField(point,u.params.x,variation,u.depthConvention.y,stemFloor,noise);
-        float opacity=1.f-exp(-field.x*step*3.8f);
+        float depthFade=smoothstep(0.f,max(step*1.6f,.07f),stop/radius-distance);
+        float opacity=(1.f-exp(-field.x*step*3.8f))*depthFade;
         if(opacity>.0005f) {
             float3 light=u.toLight.xyz;
             float shadow=transmission>.05f?(phonkNuclearField(point+light*.22f,u.params.x,variation,u.depthConvention.y,stemFloor,noise).x*.26f
