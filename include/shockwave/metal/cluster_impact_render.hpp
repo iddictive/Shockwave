@@ -879,36 +879,39 @@ float4 ciCumulativeJet(constant ClusterImpactUniforms& u, float3 origin, float3 
                 tCursor += segLen;
                 float3 p = origin + ray * t;
                 float s = dot(p, incomingAxis) / jetScale;
-                if (s < -1.70f || s > 1.15f) continue;
+                if (s < -0.42f || s > 1.92f) continue;
 
                 float px = dot(p, uAxis) / jetScale;
                 float py = dot(p, vAxis) / jetScale;
                 float rPerp = length(float2(px, py));
 
-                float outReach = mix(0.35f, 1.58f, jetPunch) * (1.f - 0.30f * smoothstep(0.25f, 0.62f, age));
-                float inReach = mix(0.25f, 1.06f, jetPunch) * (1.f - 0.35f * smoothstep(0.25f, 0.62f, age));
-                float sNorm = s < 0.f ? (-s / max(outReach, 0.1f)) : (s / max(inReach, 0.1f));
+                // Shaped-charge cumulative jet punches sharply FORWARD (+s along incomingAxis);
+                // keep backward blowback (-s) strictly to a tight entry breach collar.
+                float outReach = mix(0.08f, 0.28f, jetPunch) * (1.f - 0.35f * smoothstep(0.20f, 0.55f, age));
+                float inReach = mix(0.42f, 1.85f, jetPunch) * (1.f - 0.28f * smoothstep(0.25f, 0.62f, age));
+                float sNorm = s < 0.f ? (-s / max(outReach, 0.05f)) : (s / max(inReach, 0.1f));
                 float axialMask = 1.f - smoothstep(0.68f, 1.04f, sNorm);
+                float dirWeight = s < 0.f ? 0.55f : 1.0f;
 
-                float pinch = mix(0.078f, 0.015f, smoothstep(0.0f, 0.95f, sNorm)) * (0.45f + 0.55f * jetLife);
+                float pinch = mix(0.072f, 0.014f, smoothstep(0.0f, 0.95f, sNorm)) * (0.45f + 0.55f * jetLife);
                 float flowCoord = s * 5.2f - age * 30.f;
                 float streak = ciFbm2(float3(px * 15.f, py * 15.f, flowCoord), noise);
                 float machDiamonds = 0.60f + 0.40f * cos(s * 26.f - age * 52.f);
 
                 float radial = rPerp / max(pinch * (0.85f + 0.35f * streak), 0.005f);
-                float coreLance = exp(-radial * radial * 5.5f) * axialMask * jetLife;
-                float outerSheath = exp(-radial * radial * 1.65f) * axialMask * jetLife * (0.55f + 0.55f * streak);
+                float coreLance = exp(-radial * radial * 5.5f) * axialMask * jetLife * dirWeight;
+                float outerSheath = exp(-radial * radial * 1.65f) * axialMask * jetLife * (0.55f + 0.55f * streak) * dirWeight;
 
                 float spall = 0.f;
-                if (spallLife > 0.002f && s < 0.10f && s > -0.68f) {
-                    float backDist = max(0.f, -s + 0.04f);
-                    float coneR = 0.065f + backDist * 0.95f;
-                    float coneThickness = 0.085f + backDist * 0.25f;
+                if (spallLife > 0.002f && s < 0.06f && s > -0.36f) {
+                    float backDist = max(0.f, -s + 0.03f);
+                    float coneR = 0.055f + backDist * 0.90f;
+                    float coneThickness = 0.070f + backDist * 0.22f;
                     float radialSpall = abs(rPerp - coneR * 0.62f) / coneThickness;
                     float spallNoise = ciFbm2(float3(px * 9.f, py * 9.f, s * 8.f + age * 14.f), noise);
                     float spallShape = exp(-radialSpall * radialSpall * 2.2f) *
-                                       smoothstep(-0.68f, -0.18f, s) * (1.f - smoothstep(0.02f, 0.10f, s));
-                    spall = spallShape * smoothstep(0.28f, 0.72f, spallNoise) * spallLife * 1.45f;
+                                       smoothstep(-0.36f, -0.10f, s) * (1.f - smoothstep(0.01f, 0.06f, s));
+                    spall = spallShape * smoothstep(0.28f, 0.72f, spallNoise) * spallLife * 1.15f;
                 }
 
                 float focal = 0.f;
