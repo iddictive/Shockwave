@@ -8,22 +8,27 @@ import {
   SeaNuclearWave,
   SurfaceKind,
   WarheadWire,
-  accumulateAndClampNuclearWaves,
   clamp,
   evaluateNuclearState,
   evaluateSeaNuclearWave,
+  evaluateSeaSurfaceAt,
   sampleWaveCrossSection,
   smoothstep,
   tandemMain,
   tandemPrecursor,
 } from './explosion_math.js';
 import {
+  CLIFF_SURF_FS,
+  CLIFF_SURF_VS,
   FULLSCREEN_BLIT_FS,
   FULLSCREEN_BLIT_VS,
+  HDR_COPY_FS,
   IMPACT_VOLUME_FS,
   NUCLEAR_VOLUME_FS,
   OCEAN_FS,
   OCEAN_VS,
+  SHIP_WAKE_FS,
+  SHIP_WAKE_VS,
   SKY_FS,
   SKY_VS,
   VOLUME_PROXY_VS,
@@ -130,7 +135,7 @@ const dom = {
 };
 
 // ============================================================================
-// WebGL2 Renderer + Depth-Aware Render Target + 3D Noise Lattice
+// WebGL2 Renderer + Linear HDR RenderTargets + Smooth 3D Cauliflower Noise
 // ============================================================================
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -140,7 +145,7 @@ renderer.autoClear = false;
 dom.viewport.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(48, dom.viewport.clientWidth / dom.viewport.clientHeight, 0.5, 4800);
+const camera = new THREE.PerspectiveCamera(46, dom.viewport.clientWidth / dom.viewport.clientHeight, 0.5, 4800);
 camera.position.set(110, 56, 145);
 
 const controls = new OrbitControls(camera, renderer.domElement);
@@ -160,7 +165,7 @@ controls.addEventListener('start', () => {
   camGoalTarget = null;
 });
 
-function createSceneTarget() {
+function createRenderTarget(withDepth) {
   const sz = new THREE.Vector2();
   renderer.getDrawingBufferSize(sz);
   const pw = Math.max(2, Math.floor(sz.x));
@@ -173,30 +178,138 @@ function createSceneTarget() {
     type: canHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
     format: THREE.RGBAFormat,
     samples: 0,
+    depthBuffer: withDepth,
   });
-  const depthTex = new THREE.DepthTexture(pw, ph, THREE.UnsignedIntType);
-  depthTex.format = THREE.DepthFormat;
-  depthTex.minFilter = THREE.NearestFilter;
-  depthTex.magFilter = THREE.NearestFilter;
-  rt.depthTexture = depthTex;
+  if (withDepth) {
+    const depthTex = new THREE.DepthTexture(pw, ph, THREE.UnsignedIntType);
+    depthTex.format = THREE.DepthFormat;
+    depthTex.minFilter = THREE.NearestFilter;
+    depthTex.magFilter = THREE.NearestFilter;
+    rt.depthTexture = depthTex;
+  }
   return rt;
 }
 
-let sceneRT = createSceneTarget();
+let sceneRT = createRenderTarget(true);
+let hdrRT = createRenderTarget(false);
 
-// Immutable 64^3 xorshift scalar lattice matching PhonkNuclearRenderer & ClusterImpactRenderer
+// Smooth periodic 4-channel 3D volume noise (48^3 RGBA):
+// R = smooth periodic value noise (domain warping / vapor wisps)
+// G = periodic inverted-Worley cauliflower billow noise (crisp rounded smoke knuckles!)
+// B = higher-frequency periodic value noise (fine turbulent tears)
+// A = periodic Worley edge ridge noise
 function build3DNoiseTexture() {
-  const side = 64;
-  const data = new Uint8Array(side * side * side);
-  let s = 0x6d2b79f5 >>> 0;
-  for (let i = 0; i < data.length; i++) {
-    s = (s ^ (s << 13)) >>> 0;
-    s = (s ^ (s >>> 17)) >>> 0;
-    s = (s ^ (s << 5)) >>> 0;
-    data[i] = (s >>> 24) & 0xff;
+  const side = 48;
+  const data = new Uint8Array(side * side * side * 4);
+
+  function hash3(ix, iy, iz, seed) {
+    let h = (Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(iz, 2147483647) + Math.imul(seed, 1442695041)) | 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177) | 0;
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
   }
+
+  function tileValue3(u, v, w, freq, seed) {
+    const px = u * freq, py = v * freq, pz = w * freq;
+    const ix = Math.floor(px), iy = Math.floor(py), iz = Math.floor(pz);
+    let fx = px - ix, fy = py - iy, fz = pz - iz;
+    fx = fx * fx * (3 - 2 * fx);
+    fy = fy * fy * (3 - 2 * fy);
+    fz = fz * fz * (3 - 2 * fz);
+    const x0 = ((ix % freq) + freq) % freq, x1 = (x0 + 1) % freq;
+    const y0 = ((iy % freq) + freq) % freq, y1 = (y0 + 1) % freq;
+    const z0 = ((iz % freq) + freq) % freq, z1 = (z0 + 1) % freq;
+    const c000 = hash3(x0, y0, z0, seed), c100 = hash3(x1, y0, z0, seed);
+    const c010 = hash3(x0, y1, z0, seed), c110 = hash3(x1, y1, z0, seed);
+    const c001 = hash3(x0, y0, z1, seed), c101 = hash3(x1, y0, z1, seed);
+    const c011 = hash3(x0, y1, z1, seed), c111 = hash3(x1, y1, z1, seed);
+    const x00 = c000 + (c100 - c000) * fx, x10 = c010 + (c110 - c010) * fx;
+    const x01 = c001 + (c101 - c001) * fx, x11 = c011 + (c111 - c011) * fx;
+    return (x00 + (x10 - x00) * fy) * (1 - fz) + (x01 + (x11 - x01) * fy) * fz;
+  }
+
+  function makeWorley3Sites(freq, seed) {
+    const total = freq * freq * freq;
+    const sx = new Float32Array(total);
+    const sy = new Float32Array(total);
+    const sz = new Float32Array(total);
+    for (let z = 0; z < freq; z++) {
+      for (let y = 0; y < freq; y++) {
+        for (let x = 0; x < freq; x++) {
+          const i = (z * freq + y) * freq + x;
+          sx[i] = 0.12 + 0.76 * hash3(x, y, z, seed);
+          sy[i] = 0.12 + 0.76 * hash3(x, y, z, seed + 17);
+          sz[i] = 0.12 + 0.76 * hash3(x, y, z, seed + 37);
+        }
+      }
+    }
+    return { freq, sx, sy, sz };
+  }
+
+  function sampleWorley3(u, v, w, sites) {
+    const f = sites.freq;
+    const px = u * f, py = v * f, pz = w * f;
+    const ix = Math.floor(px), iy = Math.floor(py), iz = Math.floor(pz);
+    let d1 = 99.0;
+    let d2 = 99.0;
+    for (let oz = -1; oz <= 1; oz++) {
+      const cz = ((iz + oz) % f + f) % f;
+      for (let oy = -1; oy <= 1; oy++) {
+        const cy = ((iy + oy) % f + f) % f;
+        for (let ox = -1; ox <= 1; ox++) {
+          const cx = ((ix + ox) % f + f) % f;
+          const idx = (cz * f + cy) * f + cx;
+          const dx = (ix + ox + sites.sx[idx]) - px;
+          const dy = (iy + oy + sites.sy[idx]) - py;
+          const dz = (iz + oz + sites.sz[idx]) - pz;
+          const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+          if (d < d1) {
+            d2 = d1;
+            d1 = d;
+          } else if (d < d2) {
+            d2 = d;
+          }
+        }
+      }
+    }
+    return { billow: clamp(1.0 - d1 * 0.92, 0, 1), ridge: clamp((d2 - d1) * 1.45, 0, 1) };
+  }
+
+  const wSites1 = makeWorley3Sites(4, 101);
+  const wSites2 = makeWorley3Sites(8, 211);
+
+  let p = 0;
+  for (let z = 0; z < side; z++) {
+    const w = z / side;
+    for (let y = 0; y < side; y++) {
+      const v = y / side;
+      for (let x = 0; x < side; x++) {
+        const u = x / side;
+        const rVal = clamp(
+          tileValue3(u, v, w, 4, 11) * 0.56 +
+          tileValue3(u, v, w, 8, 23) * 0.30 +
+          tileValue3(u, v, w, 16, 41) * 0.14,
+          0, 1
+        );
+        const w1 = sampleWorley3(u, v, w, wSites1);
+        const w2 = sampleWorley3(u, v, w, wSites2);
+        // Rounded puffy cauliflower billows blended with subtle high-freq bumps
+        const gVal = clamp(w1.billow * 0.62 + w2.billow * 0.38, 0, 1);
+        const bVal = clamp(
+          tileValue3(u, v, w, 10, 53) * 0.58 +
+          tileValue3(u, v, w, 20, 79) * 0.42,
+          0, 1
+        );
+        const aVal = clamp(w1.ridge * 0.65 + w2.ridge * 0.35, 0, 1);
+        data[p++] = Math.round(rVal * 255);
+        data[p++] = Math.round(gVal * 255);
+        data[p++] = Math.round(bVal * 255);
+        data[p++] = Math.round(aVal * 255);
+      }
+    }
+  }
+
   const tex = new THREE.Data3DTexture(data, side, side, side);
-  tex.format = THREE.RedFormat;
+  tex.format = THREE.RGBAFormat;
   tex.type = THREE.UnsignedByteType;
   tex.minFilter = THREE.LinearFilter;
   tex.magFilter = THREE.LinearFilter;
@@ -211,7 +324,6 @@ function build3DNoiseTexture() {
 const noise3DTex = build3DNoiseTexture();
 
 // Procedural seamless cellular/lacy ocean foam texture (periodic toroidal Worley web + FBM)
-// Consumed by Corsairs GLSL3 antiTilingSampleNatural + seaTsunamiFoam + seaNuclearFoam
 function buildSeamlessFoamTexture() {
   const size = 256;
   const data = new Uint8Array(size * size * 4);
@@ -237,12 +349,9 @@ function buildSeamlessFoamTexture() {
 
   function worleyWeb(u, v, sites) {
     const f = sites.freq;
-    const px = u * f;
-    const py = v * f;
-    const ix = Math.floor(px);
-    const iy = Math.floor(py);
-    let d1 = 999;
-    let d2 = 999;
+    const px = u * f, py = v * f;
+    const ix = Math.floor(px), iy = Math.floor(py);
+    let d1 = 999, d2 = 999;
     for (let oy = -1; oy <= 1; oy++) {
       const cy = ((iy + oy) % f + f) % f;
       for (let ox = -1; ox <= 1; ox++) {
@@ -251,36 +360,24 @@ function buildSeamlessFoamTexture() {
         const rx = (sites.sx[idx] - cx) + (ix + ox) - px;
         const ry = (sites.sy[idx] - cy) + (iy + oy) - py;
         const d = Math.hypot(rx, ry);
-        if (d < d1) {
-          d2 = d1;
-          d1 = d;
-        } else if (d < d2) {
-          d2 = d;
-        }
+        if (d < d1) { d2 = d1; d1 = d; }
+        else if (d < d2) { d2 = d; }
       }
     }
-    // Thin bright lacy filament walls along Voronoi cell edges
     const edge = d2 - d1;
     return Math.exp(-edge * edge * 36.0);
   }
 
   function tileValueNoise(u, v, freq, seed) {
-    const px = u * freq;
-    const py = v * freq;
-    const ix = Math.floor(px);
-    const iy = Math.floor(py);
-    let fx = px - ix;
-    let fy = py - iy;
+    const px = u * freq, py = v * freq;
+    const ix = Math.floor(px), iy = Math.floor(py);
+    let fx = px - ix, fy = py - iy;
     fx = fx * fx * (3 - 2 * fx);
     fy = fy * fy * (3 - 2 * fy);
-    const x0 = ((ix % freq) + freq) % freq;
-    const x1 = (x0 + 1) % freq;
-    const y0 = ((iy % freq) + freq) % freq;
-    const y1 = (y0 + 1) % freq;
-    const a = hash2(x0, y0, seed);
-    const b = hash2(x1, y0, seed);
-    const c = hash2(x0, y1, seed);
-    const d = hash2(x1, y1, seed);
+    const x0 = ((ix % freq) + freq) % freq, x1 = (x0 + 1) % freq;
+    const y0 = ((iy % freq) + freq) % freq, y1 = (y0 + 1) % freq;
+    const a = hash2(x0, y0, seed), b = hash2(x1, y0, seed);
+    const c = hash2(x0, y1, seed), d = hash2(x1, y1, seed);
     return (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy;
   }
 
@@ -292,26 +389,19 @@ function buildSeamlessFoamTexture() {
     const v = y / size;
     for (let x = 0; x < size; x++) {
       const u = x / size;
-      // Gentle periodic domain warp so foam webs curl organically
       const wx = u + (tileValueNoise(u, v, 5, 401) - 0.5) * 0.08 + (tileValueNoise(u, v, 10, 419) - 0.5) * 0.035;
       const wy = v + (tileValueNoise(u, v, 5, 431) - 0.5) * 0.08 + (tileValueNoise(u, v, 10, 449) - 0.5) * 0.035;
       const wu = ((wx % 1) + 1) % 1;
       const wv = ((wy % 1) + 1) % 1;
-
       const w1 = worleyWeb(wu, wv, s1);
       const w2 = worleyWeb(wu, wv, s2);
       const w3 = worleyWeb(wu, wv, s3);
       const clumping = tileValueNoise(u, v, 4, 503) * 0.55 + tileValueNoise(u, v, 8, 521) * 0.30 + tileValueNoise(u, v, 16, 541) * 0.15;
-
-      // Combine multi-scale lacy cellular webs with wispy aerated clumps
       const lace = w1 * 0.48 + w2 * 0.34 + w3 * 0.24;
       const foam = clamp((lace * (0.40 + 0.72 * clumping) + Math.max(0, clumping - 0.62) * 0.42) * 0.98, 0, 1);
       const val = Math.round(foam * 255);
       const p = (y * size + x) * 4;
-      data[p] = val;
-      data[p + 1] = val;
-      data[p + 2] = val;
-      data[p + 3] = 255;
+      data[p] = val; data[p + 1] = val; data[p + 2] = val; data[p + 3] = 255;
     }
   }
 
@@ -327,17 +417,195 @@ function buildSeamlessFoamTexture() {
 }
 const foamTex = buildSeamlessFoamTexture();
 
-// Post-blit + Volumetric fullscreen scene
+// Procedural weathered naval steel PBR textures (albedo/panel seams/grime + bump)
+function buildNavalSteelTextures() {
+  const size = 256;
+  const colCanvas = document.createElement('canvas');
+  colCanvas.width = size; colCanvas.height = size;
+  const ctx = colCanvas.getContext('2d');
+  ctx.fillStyle = '#b4c2d0';
+  ctx.fillRect(0, 0, size, size);
+
+  const bmpCanvas = document.createElement('canvas');
+  bmpCanvas.width = size; bmpCanvas.height = size;
+  const bCtx = bmpCanvas.getContext('2d');
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, size, size);
+
+  // Subtle welded armor plate grid (low-contrast naval steel, never blocky camo!)
+  for (let y = 0; y < size; y += 32) {
+    for (let x = 0; x < size; x += 64) {
+      const shade = Math.round(192 + Math.sin(x * 0.13 + y * 0.27) * 5 + Math.cos(x * 0.05 - y * 0.17) * 4);
+      ctx.fillStyle = `rgb(${shade - 4}, ${shade}, ${shade + 5})`;
+      ctx.fillRect(x, y, 64, 32);
+      ctx.strokeStyle = 'rgba(72, 84, 98, 0.22)';
+      ctx.lineWidth = 1.0;
+      ctx.strokeRect(x + 0.5, y + 0.5, 63, 31);
+
+      bCtx.strokeStyle = '#686868';
+      bCtx.lineWidth = 1.0;
+      bCtx.strokeRect(x + 0.5, y + 0.5, 63, 31);
+    }
+  }
+  // Vertical salt/rust weathering streaks
+  for (let i = 0; i < 65; i++) {
+    const sx = ((i * 73) % size);
+    const sy = ((i * 41) % size);
+    const h = 18 + (i % 5) * 14;
+    ctx.fillStyle = i % 3 === 0 ? 'rgba(130, 82, 54, 0.24)' : 'rgba(235, 244, 255, 0.14)';
+    ctx.fillRect(sx, sy, 2, h);
+  }
+
+  const map = new THREE.CanvasTexture(colCanvas);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(2, 1);
+  map.colorSpace = THREE.SRGBColorSpace;
+  const bumpMap = new THREE.CanvasTexture(bmpCanvas);
+  bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
+  bumpMap.repeat.set(2, 1);
+  return { map, bumpMap };
+}
+
+function buildHelideckTexture() {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size; canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#252d36';
+  ctx.fillRect(0, 0, size, size);
+
+  // Non-skid subtle speckles
+  for (let i = 0; i < 600; i++) {
+    const x = (i * 97) % size;
+    const y = (i * 53 + Math.floor(i / 4) * 11) % size;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.03)' : 'rgba(0,0,0,0.08)';
+    ctx.fillRect(x, y, 2, 2);
+  }
+
+  // Yellow outer deck border lines
+  ctx.strokeStyle = 'rgba(234, 179, 8, 0.85)';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(18, 18, size - 36, size - 36);
+
+  // White landing circle
+  ctx.strokeStyle = 'rgba(226, 232, 240, 0.9)';
+  ctx.lineWidth = 8;
+  ctx.beginPath();
+  ctx.arc(size / 2, size / 2, 76, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Crisp H stencil
+  ctx.fillStyle = 'rgba(241, 245, 249, 0.92)';
+  ctx.fillRect(92, 78, 16, 100);
+  ctx.fillRect(148, 78, 16, 100);
+  ctx.fillRect(92, 120, 72, 16);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function buildVlsDeckTexture() {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size; canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#33404e';
+  ctx.fillRect(0, 0, size, size);
+  const cols = 8, rows = 4;
+  const pad = 12;
+  const cw = (size - pad * 2) / cols;
+  const ch = (size - pad * 2) / rows;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      ctx.fillStyle = (r + c) % 2 === 0 ? '#42505f' : '#3d4a58';
+      ctx.fillRect(pad + c * cw + 2, pad + r * ch + 2, cw - 4, ch - 4);
+      ctx.strokeStyle = '#182028';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(pad + c * cw + 2, pad + r * ch + 2, cw - 4, ch - 4);
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function buildBasaltTexture() {
+  const size = 256;
+  const cCanvas = document.createElement('canvas');
+  cCanvas.width = size; cCanvas.height = size;
+  const ctx = cCanvas.getContext('2d');
+  ctx.fillStyle = '#1e2329';
+  ctx.fillRect(0, 0, size, size);
+
+  const bCanvas = document.createElement('canvas');
+  bCanvas.width = size; bCanvas.height = size;
+  const bCtx = bCanvas.getContext('2d');
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, size, size);
+
+  // Organic dark volcanic rock strata (subtle mottled horizontal bedding, zero plaid grid!)
+  for (let y = 0; y < size; y += 2) {
+    const t = Math.sin(y * 0.11) * 0.5 + Math.cos(y * 0.29) * 0.35 + Math.sin(y * 0.63) * 0.15;
+    const v = Math.round(178 + t * 28);
+    ctx.fillStyle = `rgba(${v - 4}, ${v}, ${v + 6}, 0.85)`;
+    ctx.fillRect(0, y, size, 2);
+    const bv = Math.round(128 + t * 44);
+    bCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
+    bCtx.fillRect(0, y, size, 2);
+  }
+  // Irregular weathered vertical fissures with mineral grain speckles
+  for (let i = 0; i < 24; i++) {
+    const bx = ((i * 53 + (i % 3) * 17) % size);
+    ctx.strokeStyle = `rgba(38, 44, 52, ${(0.18 + (i % 4) * 0.06).toFixed(2)})`;
+    ctx.lineWidth = 0.8 + (i % 3) * 0.5;
+    ctx.beginPath();
+    ctx.moveTo(bx, 0);
+    for (let y = 32; y <= size; y += 32) {
+      ctx.lineTo(bx + Math.sin(y * 0.05 + i * 2.1) * 7.5, y);
+    }
+    ctx.stroke();
+  }
+  for (let i = 0; i < 900; i++) {
+    const sx = (i * 97) % size;
+    const sy = (i * 61 + Math.floor(i / 5) * 13) % size;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(20, 24, 30, 0.18)' : 'rgba(220, 228, 236, 0.10)';
+    ctx.fillRect(sx, sy, 2, 2);
+  }
+
+  const map = new THREE.CanvasTexture(cCanvas);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(3, 3);
+  map.colorSpace = THREE.SRGBColorSpace;
+  const bumpMap = new THREE.CanvasTexture(bCanvas);
+  bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
+  bumpMap.repeat.set(3, 3);
+  return { map, bumpMap };
+}
+
+// Post-blit + Linear HDR copy + Volumetric fullscreen scene
 const volumeScene = new THREE.Scene();
 const orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 const quadGeo = new THREE.PlaneGeometry(2, 2);
+
+const hdrCopyMat = new THREE.ShaderMaterial({
+  glslVersion: THREE.GLSL3,
+  vertexShader: FULLSCREEN_BLIT_VS,
+  fragmentShader: HDR_COPY_FS,
+  uniforms: { uSceneTex: { value: sceneRT.texture } },
+  depthTest: false,
+  depthWrite: false,
+});
+const hdrCopyMesh = new THREE.Mesh(quadGeo, hdrCopyMat);
+hdrCopyMesh.frustumCulled = false;
 
 const blitMat = new THREE.ShaderMaterial({
   glslVersion: THREE.GLSL3,
   vertexShader: FULLSCREEN_BLIT_VS,
   fragmentShader: FULLSCREEN_BLIT_FS,
   uniforms: {
-    uSceneTex: { value: sceneRT.texture },
+    uSceneTex: { value: hdrRT.texture },
+    uTexelSize: { value: new THREE.Vector2(1 / 1280, 1 / 720) },
     uExposure: { value: 1.05 },
   },
   depthTest: false,
@@ -347,23 +615,55 @@ const blitMesh = new THREE.Mesh(quadGeo, blitMat);
 blitMesh.frustumCulled = false;
 
 // ============================================================================
-// Lighting & Moody Storm-Cloud Sky Dome (matches Corsairs real-blast/scene.png)
+// Lighting & Brooding Storm-Cloud Sky Dome
 // ============================================================================
 const STORM_SUN_DIR = new THREE.Vector3(0.68, 0.38, -0.62).normalize();
-const STORM_FOG_DENSITY = 0.00118;
+const STORM_FOG_DENSITY = 0.00112;
 
-const hemiLight = new THREE.HemisphereLight('#b2cce6', '#182838', 1.35);
+const hemiLight = new THREE.HemisphereLight('#bfd6ec', '#1a2d40', 1.65);
 scene.add(hemiLight);
 
-const sunLight = new THREE.DirectionalLight('#e2eefc', 1.95);
+const sunLight = new THREE.DirectionalLight('#e6f0fc', 2.45);
 sunLight.position.copy(STORM_SUN_DIR).multiplyScalar(380);
 scene.add(sunLight);
 
-const fillLight = new THREE.DirectionalLight('#6b8fae', 0.85);
-fillLight.position.set(-180, 90, 220);
+const fillLight = new THREE.DirectionalLight('#7ea2c4', 1.35);
+fillLight.position.set(-180, 110, 220);
 scene.add(fillLight);
 
-const blastPointLight = new THREE.PointLight('#ff962e', 0, 1400, 1.25);
+// Procedural storm-sky PMREM environment map so naval steel & wet basalt cliffs catch silver storm reflections
+function buildStormEnvMap() {
+  const envScene = new THREE.Scene();
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 128;
+  const ctx = c.getContext('2d');
+  const grad = ctx.createLinearGradient(0, 0, 0, 128);
+  grad.addColorStop(0.0, '#1a2838');
+  grad.addColorStop(0.32, '#4a6278');
+  grad.addColorStop(0.50, '#8ba8c4');
+  grad.addColorStop(0.58, '#284258');
+  grad.addColorStop(1.0, '#0a1420');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 256, 128);
+  // Bright storm break patch for metallic glints
+  const rg = ctx.createRadialGradient(180, 48, 4, 180, 48, 48);
+  rg.addColorStop(0, 'rgba(220,238,255,0.95)');
+  rg.addColorStop(1, 'rgba(130,170,210,0.0)');
+  ctx.fillStyle = rg;
+  ctx.fillRect(0, 0, 256, 128);
+  const equirect = new THREE.CanvasTexture(c);
+  equirect.mapping = THREE.EquirectangularReflectionMapping;
+  equirect.colorSpace = THREE.SRGBColorSpace;
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envRT = pmrem.fromEquirectangular(equirect);
+  equirect.dispose();
+  pmrem.dispose();
+  return envRT.texture;
+}
+scene.environment = buildStormEnvMap();
+scene.environmentIntensity = 0.85;
+
+const blastPointLight = new THREE.PointLight('#ff962e', 0, 1450, 1.2);
 blastPointLight.position.set(0, 28, 0);
 scene.add(blastPointLight);
 
@@ -372,7 +672,7 @@ const sharedSkyBlastUniforms = {
   uEye: { value: new THREE.Vector3() },
   uSunDir: { value: STORM_SUN_DIR },
   uBlastPos: { value: new THREE.Vector3(0, 0, 0) },
-  uBlastColor: { value: new THREE.Color(1.0, 0.52, 0.12) },
+  uBlastColor: { value: new THREE.Color(1.0, 0.46, 0.08) },
   uBlastIntensity: { value: 0 },
 };
 
@@ -396,7 +696,7 @@ const skyDome = new THREE.Mesh(skyGeo, skyMat);
 scene.add(skyDome);
 
 // ============================================================================
-// Displaced 3D Ocean Mesh (GLSL3 Corsairs Ocean Shader + Warped Horizon Skirt)
+// Displaced 3D Gerstner Storm Ocean Mesh (horizontal x,z + vertical y + steepness)
 // ============================================================================
 const SEA_SEG = 240;
 const seaGeo = new THREE.PlaneGeometry(2, 2, SEA_SEG, SEA_SEG);
@@ -407,7 +707,8 @@ const seaRestX = new Float32Array(seaPos.count);
 const seaRestZ = new Float32Array(seaPos.count);
 const seaFoam = new Float32Array(seaPos.count);
 const seaWaveLoad = new Float32Array(seaPos.count);
-// Smooth non-linear coordinate warp: dense ~3.2m grid across inner ±340m, seamless skirt to ±2550m!
+const seaSteepness = new Float32Array(seaPos.count);
+
 function warpSeaCoord(u) {
   const s = u < 0 ? -1 : 1;
   const a = Math.abs(u);
@@ -422,8 +723,10 @@ for (let i = 0; i < seaPos.count; i++) {
 }
 const seaFoamAttr = new THREE.BufferAttribute(seaFoam, 1);
 const seaLoadAttr = new THREE.BufferAttribute(seaWaveLoad, 1);
+const seaSteepAttr = new THREE.BufferAttribute(seaSteepness, 1);
 seaGeo.setAttribute('aFoam', seaFoamAttr);
 seaGeo.setAttribute('aWaveLoad', seaLoadAttr);
+seaGeo.setAttribute('aSteepness', seaSteepAttr);
 
 const seaMat = new THREE.ShaderMaterial({
   glslVersion: THREE.GLSL3,
@@ -458,11 +761,115 @@ seaWireMesh.visible = false;
 seaWireMesh.renderOrder = 1;
 scene.add(seaWireMesh);
 
-// Coastal Volcanic Headland (sculpted terrain mesh replacing blocky cylinders)
+// ============================================================================
+// Rugged Faceted Dark Volcanic Basalt Sea-Stack Cliffs + Breaking Whitewater Surf Ring
+// ============================================================================
+function buildSurfRing(innerR, outerR, segs = 48, irregFn = null) {
+  const geo = new THREE.BufferGeometry();
+  const verts = [];
+  const uvs = [];
+  const indices = [];
+  for (let i = 0; i <= segs; i++) {
+    const u = i / segs;
+    const ang = u * Math.PI * 2;
+    const scale = irregFn ? irregFn(ang) : 1.0;
+    const r0 = innerR * scale;
+    const r1 = outerR * scale;
+    verts.push(Math.cos(ang) * r0, 0, Math.sin(ang) * r0);
+    uvs.push(u, 0);
+    verts.push(Math.cos(ang) * r1, 0, Math.sin(ang) * r1);
+    uvs.push(u, 1);
+    if (i < segs) {
+      const a = i * 2, b = a + 1, c = a + 2, d = a + 3;
+      indices.push(a, b, c, b, d, c);
+    }
+  }
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  return geo;
+}
+
+const surfMat = new THREE.ShaderMaterial({
+  glslVersion: THREE.GLSL3,
+  vertexShader: CLIFF_SURF_VS,
+  fragmentShader: CLIFF_SURF_FS,
+  transparent: true,
+  depthWrite: false,
+  side: THREE.DoubleSide,
+  uniforms: {
+    uTime: sharedSkyBlastUniforms.uTime,
+    uFoamTex: { value: foamTex },
+    uBlastColor: sharedSkyBlastUniforms.uBlastColor,
+    uBlastIntensity: sharedSkyBlastUniforms.uBlastIntensity,
+    uBlastPos: sharedSkyBlastUniforms.uBlastPos,
+  },
+});
+
+function buildBasaltPeak(radius, height, seed, strataTex) {
+  const geo = new THREE.CylinderGeometry(radius * 0.14, radius, height, 18, 12, false);
+  const pos = geo.attributes.position;
+  const cols = new Float32Array(pos.count * 3);
+  const c = new THREE.Color();
+
+  for (let i = 0; i < pos.count; i++) {
+    let x = pos.getX(i);
+    let y = pos.getY(i);
+    let z = pos.getZ(i);
+    const hNorm = clamp((y + height * 0.5) / height, 0, 1);
+    const ang = Math.atan2(z, x);
+
+    // Sharp faceted columnar basalt crag shaping + stepped strata ledges
+    const facet = 0.72 + 0.28 * (1.0 - Math.abs(Math.sin(ang * 4.0 + seed))) + 0.18 * Math.cos(ang * 7.0 - seed * 1.3);
+    const ledge = 1.0 - 0.12 * Math.pow(Math.sin(hNorm * 14.0 + seed), 4.0);
+    const shear = Math.sin(hNorm * 3.1 + seed) * radius * 0.12 * hNorm;
+    const taper = Math.pow(1.0 - hNorm * 0.86, 0.78);
+    const rScale = facet * ledge * (hNorm > 0.92 ? 0.55 : 1.0);
+    x = x * rScale + shear;
+    z = z * rScale - shear * 0.45;
+    if (hNorm > 0.02) {
+      y += (Math.sin(ang * 5.0 + seed) * 1.8 + Math.cos(ang * 3.0 - seed) * 2.2) * hNorm * 1.35 * (0.3 + 0.7 * taper);
+    } else {
+      y = -height * 0.5 - 12.0; // anchor deep under deep blast troughs
+    }
+    pos.setXYZ(i, x, y, z);
+
+    // Dark glistening wet basalt waterline -> weathered slate-charcoal cliff faces
+    if (hNorm < 0.22) {
+      c.setRGB(0.08, 0.098, 0.118);
+    } else if (hNorm < 0.78) {
+      const band = 0.048 * Math.sin(hNorm * 22.0 + seed);
+      c.setRGB(0.17 + band, 0.185 + band, 0.21 + band);
+    } else {
+      c.setRGB(0.24, 0.26, 0.27);
+    }
+    cols[i * 3] = c.r; cols[i * 3 + 1] = c.g; cols[i * 3 + 2] = c.b;
+  }
+
+  geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+  const nonIndexed = geo.toNonIndexed();
+  nonIndexed.computeVertexNormals();
+  geo.dispose();
+
+  const mat = new THREE.MeshStandardMaterial({
+    vertexColors: true,
+    map: strataTex.map,
+    bumpMap: strataTex.bumpMap,
+    bumpScale: 0.65,
+    roughness: 0.82,
+    metalness: 0.12,
+    flatShading: true,
+  });
+  return new THREE.Mesh(nonIndexed, mat);
+}
+
 function buildCliffIsland() {
   const group = new THREE.Group();
-  const size = 165;
-  const segs = 72;
+  const basaltTex = buildBasaltTexture();
+
+  // Main jagged volcanic basalt headland built from sculpted faceted ridge terrain
+  const size = 148;
+  const segs = 56;
   const geo = new THREE.PlaneGeometry(size, size, segs, segs);
   geo.rotateX(-Math.PI / 2);
 
@@ -473,120 +880,387 @@ function buildCliffIsland() {
   for (let i = 0; i < pos.count; i++) {
     const x = pos.getX(i);
     const z = pos.getZ(i);
-    const r = Math.hypot(x * 0.92, z * 1.12);
+    const r = Math.hypot(x * 0.88, z * 1.15);
     const ang = Math.atan2(z, x);
 
-    const wx = x + Math.sin(z * 0.09) * 8.0;
-    const wz = z + Math.cos(x * 0.08) * 8.0;
-    const ridge1 = 1.0 - Math.abs(Math.sin(wx * 0.055 + wz * 0.032));
-    const ridge2 = 1.0 - Math.abs(Math.cos(wx * 0.11 - wz * 0.085));
-    const slopeNoise = Math.sin(ang * 4.0 + 0.7) * 5.2 + Math.cos(ang * 7.0 - 0.9) * 2.8;
+    const r1 = 1.0 - Math.abs(Math.sin(x * 0.068 + z * 0.041 + 0.5));
+    const r2 = 1.0 - Math.abs(Math.cos(x * 0.135 - z * 0.098 - 0.8));
+    const r3 = 1.0 - Math.abs(Math.sin(x * 0.24 + z * 0.21 + 1.4));
+    const crag = Math.pow(r1, 2.1) * 14.5 + Math.pow(r2, 2.2) * 8.4 + Math.pow(r3, 1.8) * 3.2;
 
-    const radialMask = clamp(1.0 - smoothstep(14, 72, r + slopeNoise * 0.85), 0, 1);
-    const crag = Math.pow(ridge1, 1.5) * 9.5 + Math.pow(ridge2, 1.8) * 5.2;
-
-    const plateauMask = 1.0 - smoothstep(9, 25, r);
-    // Drop submerged cliff apron well below deep nuclear wave craters (-22m) so no corner pokes out
-    const skirtDrop = smoothstep(54, 80, r) * 20.0;
-    const rawH = -4.2 - skirtDrop + (24.0 + crag) * Math.pow(radialMask, 1.25);
-    const y = rawH * (1.0 - plateauMask * 0.68) + 21.5 * (plateauMask * 0.68);
+    const asym = 1.0 + 0.22 * Math.sin(ang * 3.0 + 0.4) + 0.16 * Math.cos(ang * 5.0 - 0.9);
+    const mask = clamp(1.0 - smoothstep(10, 56 * asym, r), 0, 1);
+    const plateauSteep = Math.pow(mask, 0.72); // sheer dark volcanic cliff walls!
+    const strataStep = Math.floor(crag / 3.8) * 0.65;
+    const skirtDrop = smoothstep(46, 68, r) * 26.0;
+    const y = -8.0 - skirtDrop + (24.0 + crag + strataStep) * plateauSteep;
     pos.setY(i, y);
 
-    if (y < 1.2) {
-      c.setRGB(0.08, 0.11, 0.15); // wet dark basalt shoreline
-    } else if (y < 11.5) {
-      c.setRGB(0.17 + 0.04 * (y / 11.5), 0.19 + 0.03 * (y / 11.5), 0.22);
+    if (y < 3.0) {
+      c.setRGB(0.08, 0.10, 0.12); // wet dark basalt waterline apron
+    } else if (y < 16.0) {
+      const band = 0.05 * Math.sin(y * 1.65);
+      c.setRGB(0.20 + band, 0.22 + band, 0.25 + band);
     } else {
-      const t = clamp((y - 11.5) / 16.0, 0, 1);
-      c.setRGB(0.24 + 0.10 * t, 0.26 + 0.08 * t, 0.25 + 0.04 * t); // weathered coastal scrub / basalt
+      const t = clamp((y - 16.0) / 18.0, 0, 1);
+      c.setRGB(0.26 + 0.08 * t, 0.28 + 0.08 * t, 0.30 + 0.06 * t);
     }
-    cols[i * 3] = c.r;
-    cols[i * 3 + 1] = c.g;
-    cols[i * 3 + 2] = c.b;
+    cols[i * 3] = c.r; cols[i * 3 + 1] = c.g; cols[i * 3 + 2] = c.b;
   }
 
   geo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-  geo.computeVertexNormals();
+  const facetedGeo = geo.toNonIndexed();
+  facetedGeo.computeVertexNormals();
+  geo.dispose();
 
   const cliffMesh = new THREE.Mesh(
-    geo,
+    facetedGeo,
     new THREE.MeshStandardMaterial({
       vertexColors: true,
-      roughness: 0.91,
-      metalness: 0.06,
-      flatShading: false,
+      map: basaltTex.map,
+      bumpMap: basaltTex.bumpMap,
+      bumpScale: 0.78,
+      roughness: 0.78,
+      metalness: 0.10,
+      flatShading: true,
     })
   );
   group.add(cliffMesh);
 
+  // Two dramatic detached sharp basalt sea-stack spires rising straight from the surf
+  const stack1 = buildBasaltPeak(13.5, 34, 1.7, basaltTex);
+  stack1.position.set(44, 9.0, 18);
+  group.add(stack1);
+
+  const stack2 = buildBasaltPeak(9.5, 25, 4.3, basaltTex);
+  stack2.position.set(56, 5.5, -14);
+  group.add(stack2);
+
+  // Animated breaking whitewater surf rings hugging headland and sea-stack bases
+  const mainSurf = new THREE.Mesh(
+    buildSurfRing(28, 56, 64, (a) => 1.0 + 0.18 * Math.sin(a * 3.0 + 0.4) + 0.12 * Math.cos(a * 5.0 - 0.9)),
+    surfMat
+  );
+  mainSurf.position.y = 0.45;
+  group.add(mainSurf);
+
+  const stackSurf1 = new THREE.Mesh(buildSurfRing(9.5, 21, 32), surfMat);
+  stackSurf1.position.set(44, 0.45, 18);
+  group.add(stackSurf1);
+
+  const stackSurf2 = new THREE.Mesh(buildSurfRing(6.8, 16, 28), surfMat);
+  stackSurf2.position.set(56, 0.45, -14);
+  group.add(stackSurf2);
+
+  // Target landing ring (hidden unless Land surface mode is active!)
   const deckMesh = new THREE.Mesh(
     new THREE.RingGeometry(5.2, 6.8, 36).rotateX(-Math.PI / 2),
     new THREE.MeshBasicMaterial({ color: '#fb923c', transparent: true, opacity: 0.55, depthWrite: false, side: THREE.DoubleSide })
   );
-  deckMesh.position.y = 22.0;
+  deckMesh.position.y = 26.5;
+  deckMesh.visible = false;
   group.add(deckMesh);
 
   group.position.set(-116, 0, -58);
-  return { group, cliffMesh, deckMesh };
+  return { group, cliffMesh, deckMesh, mainSurf, stackSurf1, stackSurf2 };
 }
 const cliff = buildCliffIsland();
 scene.add(cliff.group);
 
-// Reference Guided-Missile Destroyer Silhouette (115 m scale anchor that rides ocean wave elevation & slope)
+// ============================================================================
+// Detailed Multi-Deck Guided-Missile Destroyer (Arleigh Burke / DDG silhouette)
+// ============================================================================
 function buildReferenceVessel() {
   const g = new THREE.Group();
-  const hullMat = new THREE.MeshStandardMaterial({ color: '#47576a', roughness: 0.56, metalness: 0.30 });
-  const trimMat = new THREE.MeshStandardMaterial({ color: '#5c6e82', roughness: 0.50, metalness: 0.36 });
+  const steelTex = buildNavalSteelTextures();
+  const heliTex = buildHelideckTexture();
+  const vlsTex = buildVlsDeckTexture();
 
-  // Tapered raked hull via ExtrudeGeometry in XZ + extruded vertically
-  const shape = new THREE.Shape();
-  shape.moveTo(0, 31);        // sharp bow
-  shape.lineTo(5.6, 15);
-  shape.lineTo(6.2, -24);
-  shape.lineTo(4.4, -30);     // transom stern
-  shape.lineTo(-4.4, -30);
-  shape.lineTo(-6.2, -24);
-  shape.lineTo(-5.6, 15);
-  shape.closePath();
+  const hullMat = new THREE.MeshStandardMaterial({
+    color: '#4e5f72',
+    map: steelTex.map,
+    bumpMap: steelTex.bumpMap,
+    bumpScale: 0.14,
+    roughness: 0.58,
+    metalness: 0.24,
+  });
+  const superMat = new THREE.MeshStandardMaterial({
+    color: '#5f7185',
+    map: steelTex.map,
+    bumpMap: steelTex.bumpMap,
+    bumpScale: 0.10,
+    roughness: 0.54,
+    metalness: 0.22,
+  });
+  const darkMetal = new THREE.MeshStandardMaterial({
+    color: '#2b3542',
+    roughness: 0.45,
+    metalness: 0.45,
+  });
+  const deckMat = new THREE.MeshStandardMaterial({
+    color: '#3c4856',
+    roughness: 0.80,
+    metalness: 0.14,
+  });
+  const bootMat = new THREE.MeshStandardMaterial({
+    color: '#5c2320', // dark red-oxide waterline anti-fouling stripe
+    roughness: 0.65,
+    metalness: 0.15,
+  });
+  const radarMat = new THREE.MeshStandardMaterial({
+    color: '#7e8fa3',
+    roughness: 0.42,
+    metalness: 0.46,
+  });
+  const glassMat = new THREE.MeshStandardMaterial({
+    color: '#0c141d',
+    emissive: '#ffb86c',
+    emissiveIntensity: 0.45,
+    roughness: 0.12,
+    metalness: 0.85,
+  });
 
-  const hullGeo = new THREE.ExtrudeGeometry(shape, { depth: 4.4, bevelEnabled: true, bevelThickness: 0.5, bevelSize: 0.4, bevelSegments: 2 });
+  // 1) Multi-station raked hull with flared bow & raised sheer line
+  const hullShape = new THREE.Shape();
+  hullShape.moveTo(0, 34.5);     // sharp raked bow tip
+  hullShape.lineTo(3.4, 24.5);
+  hullShape.lineTo(5.6, 13.5);
+  hullShape.lineTo(6.3, 1.0);
+  hullShape.lineTo(6.1, -18.0);
+  hullShape.lineTo(5.2, -29.5);
+  hullShape.lineTo(4.4, -31.5);  // transom stern
+  hullShape.lineTo(-4.4, -31.5);
+  hullShape.lineTo(-5.2, -29.5);
+  hullShape.lineTo(-6.1, -18.0);
+  hullShape.lineTo(-6.3, 1.0);
+  hullShape.lineTo(-5.6, 13.5);
+  hullShape.lineTo(-3.4, 24.5);
+  hullShape.closePath();
+
+  const hullGeo = new THREE.ExtrudeGeometry(hullShape, {
+    depth: 5.0,
+    bevelEnabled: true,
+    bevelThickness: 0.55,
+    bevelSize: 0.35,
+    bevelSegments: 2,
+  });
   hullGeo.rotateX(-Math.PI / 2);
+  // Apply bow flare + raised sheer line directly on hull vertices
+  const hp = hullGeo.attributes.position;
+  for (let i = 0; i < hp.count; i++) {
+    const x = hp.getX(i);
+    const y = hp.getY(i);
+    const z = hp.getZ(i);
+    const bowT = clamp((z - 6.0) / 28.0, 0, 1);
+    const heightT = clamp(y / 5.0, 0, 1);
+    // Flared raked bow outward at top + sheer lift toward stem
+    const flare = 1.0 + bowT * heightT * 0.24;
+    const rakeZ = bowT * heightT * 3.8;
+    const sheerY = bowT * bowT * heightT * 1.95;
+    hp.setXYZ(i, x * flare, y + sheerY - 1.2, z + rakeZ);
+  }
+  hullGeo.computeVertexNormals();
   const hull = new THREE.Mesh(hullGeo, hullMat);
-  hull.position.y = -0.8;
   g.add(hull);
 
-  // Foredeck stealth turret & VLS block
-  const vls = new THREE.Mesh(new THREE.BoxGeometry(5.2, 1.0, 7.5), trimMat);
-  vls.position.set(0, 4.1, 14.5);
+  // Dark red-oxide boot-topping waterline band
+  const bootGeo = new THREE.ExtrudeGeometry(hullShape, { depth: 1.5, bevelEnabled: false });
+  bootGeo.rotateX(-Math.PI / 2);
+  const boot = new THREE.Mesh(bootGeo, bootMat);
+  boot.position.y = -1.65;
+  boot.scale.set(1.015, 1.0, 1.005);
+  g.add(boot);
+
+  // Weather deck dark non-skid overlay
+  const deckGeo = new THREE.ExtrudeGeometry(hullShape, { depth: 0.16, bevelEnabled: false });
+  deckGeo.rotateX(-Math.PI / 2);
+  const dp = deckGeo.attributes.position;
+  for (let i = 0; i < dp.count; i++) {
+    const x = dp.getX(i), y = dp.getY(i), z = dp.getZ(i);
+    const bowT = clamp((z - 6.0) / 28.0, 0, 1);
+    dp.setXYZ(i, x * (0.94 + bowT * 0.16), y + bowT * bowT * 1.95 + 3.92, z + bowT * 3.6);
+  }
+  deckGeo.computeVertexNormals();
+  g.add(new THREE.Mesh(deckGeo, deckMat));
+
+  // 2) Forward 5-inch Mk 45 Stealth Deck Turret + Barrel
+  const turretGroup = new THREE.Group();
+  const turretBase = new THREE.Mesh(new THREE.CylinderGeometry(1.55, 2.0, 1.7, 6), superMat);
+  turretBase.rotation.y = Math.PI / 6;
+  turretGroup.add(turretBase);
+  const gunMantlet = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.9, 1.8), darkMetal);
+  gunMantlet.position.set(0, 0.35, 1.05);
+  turretGroup.add(gunMantlet);
+  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.16, 5.2, 8), darkMetal);
+  barrel.rotation.x = Math.PI * 0.44;
+  barrel.position.set(0, 0.85, 3.2);
+  turretGroup.add(barrel);
+  turretGroup.position.set(0, 5.15, 21.8);
+  g.add(turretGroup);
+
+  // 3) Forward VLS Hatch Cell Grid (Mk 41)
+  const vls = new THREE.Mesh(
+    new THREE.BoxGeometry(5.6, 0.48, 6.2),
+    new THREE.MeshStandardMaterial({ map: vlsTex, roughness: 0.65, metalness: 0.32 })
+  );
+  vls.position.set(0, 4.45, 14.5);
   g.add(vls);
 
-  // Main angled bridge superstructure
-  const deckHouse = new THREE.Mesh(new THREE.BoxGeometry(7.8, 4.4, 18.0), hullMat);
-  deckHouse.position.set(0, 5.8, 0.5);
-  g.add(deckHouse);
+  // 4) Multi-Tier Stepped Bridge Superstructure + Wings
+  const lowerHouse = new THREE.Mesh(new THREE.BoxGeometry(8.6, 3.4, 21.0), superMat);
+  lowerHouse.position.set(0, 5.65, -1.5);
+  g.add(lowerHouse);
 
-  const bridge = new THREE.Mesh(new THREE.BoxGeometry(6.4, 3.2, 8.5), trimMat);
-  bridge.position.set(0, 9.2, 3.5);
+  // Aft twin helicopter hangar bay doors
+  const hangarDoorL = new THREE.Mesh(new THREE.BoxGeometry(2.8, 2.4, 0.25), darkMetal);
+  hangarDoorL.position.set(-1.95, 5.2, -12.05);
+  const hangarDoorR = hangarDoorL.clone();
+  hangarDoorR.position.x = 1.95;
+  g.add(hangarDoorL, hangarDoorR);
+
+  // Forward angled citadel deckhouse
+  const midHouse = new THREE.Mesh(new THREE.BoxGeometry(7.2, 2.8, 12.2), superMat);
+  midHouse.position.set(0, 8.6, 3.2);
+  g.add(midHouse);
+
+  // Phased-array flat octagonal SPY-1 radar panels on angled bridge faces
+  const panelGeo = new THREE.CylinderGeometry(1.15, 1.15, 0.16, 8);
+  panelGeo.rotateX(Math.PI * 0.5);
+  const pFrontL = new THREE.Mesh(panelGeo, radarMat);
+  pFrontL.position.set(-2.35, 8.7, 9.35);
+  pFrontL.rotation.y = -0.32;
+  const pFrontR = pFrontL.clone();
+  pFrontR.position.x = 2.35;
+  pFrontR.rotation.y = 0.32;
+  g.add(pFrontL, pFrontR);
+
+  // Bridge pilot house + panoramic windows + bridge wings
+  const bridge = new THREE.Mesh(new THREE.BoxGeometry(6.2, 2.3, 5.6), superMat);
+  bridge.position.set(0, 11.05, 5.2);
   g.add(bridge);
+  const bridgeWings = new THREE.Mesh(new THREE.BoxGeometry(9.8, 0.9, 2.4), superMat);
+  bridgeWings.position.set(0, 10.65, 5.8);
+  g.add(bridgeWings);
+  const bridgeWindows = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.65, 0.22), glassMat);
+  bridgeWindows.position.set(0, 11.25, 8.05);
+  g.add(bridgeWindows);
+  const wingWinL = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.55, 1.8), glassMat);
+  wingWinL.position.set(-3.12, 11.25, 5.8);
+  const wingWinR = wingWinL.clone();
+  wingWinR.position.x = 3.12;
+  g.add(wingWinL, wingWinR);
 
-  // Stealth phased-array mast
-  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 1.4, 9.5, 4), trimMat);
-  mast.rotation.y = Math.PI * 0.25;
-  mast.position.set(0, 14.8, 1.5);
-  g.add(mast);
+  // 5) Twin Angled Stealth Radar Masts + Radomes + Yardarms + Whips
+  const mainMast = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 1.35, 9.6, 4), superMat);
+  mainMast.rotation.y = Math.PI * 0.25;
+  mainMast.rotation.x = -0.14;
+  mainMast.position.set(0, 16.0, 2.2);
+  g.add(mainMast);
 
-  // Aft hangar + funnel
-  const funnel = new THREE.Mesh(new THREE.BoxGeometry(3.8, 3.6, 5.4), trimMat);
-  funnel.position.set(0, 9.2, -5.8);
-  g.add(funnel);
+  const yardarm = new THREE.Mesh(new THREE.BoxGeometry(5.4, 0.22, 0.35), darkMetal);
+  yardarm.position.set(0, 16.8, 1.9);
+  g.add(yardarm);
 
-  // Helipad circle on stern
+  const aftMast = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.85, 6.4, 4), superMat);
+  aftMast.rotation.y = Math.PI * 0.25;
+  aftMast.rotation.x = -0.10;
+  aftMast.position.set(0, 12.6, -4.4);
+  g.add(aftMast);
+
+  // Satcom radome spheres
+  const radomeGeo = new THREE.SphereGeometry(0.75, 12, 10);
+  const rDome1 = new THREE.Mesh(radomeGeo, new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.35, metalness: 0.1 }));
+  rDome1.position.set(-2.2, 10.6, -1.8);
+  const rDome2 = rDome1.clone();
+  rDome2.position.set(2.2, 10.6, -1.8);
+  g.add(rDome1, rDome2);
+
+  // Vertical communications whips
+  const whipGeo = new THREE.CylinderGeometry(0.03, 0.05, 5.2, 6);
+  const whipL = new THREE.Mesh(whipGeo, darkMetal);
+  whipL.position.set(-3.1, 14.5, 5.4);
+  const whipR = whipL.clone();
+  whipR.position.x = 3.1;
+  const mastTip = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.06, 4.0, 6), darkMetal);
+  mastTip.position.set(0, 22.4, 1.4);
+  g.add(whipL, whipR, mastTip);
+
+  // 6) Twin Angled Exhaust Funnels with dark soot caps + midships launcher canisters
+  const funnelGeo = new THREE.BoxGeometry(3.5, 4.1, 4.8);
+  const fwdFunnel = new THREE.Mesh(funnelGeo, superMat);
+  fwdFunnel.rotation.x = -0.16;
+  fwdFunnel.position.set(0, 10.6, -0.8);
+  const fwdCap = new THREE.Mesh(new THREE.BoxGeometry(3.1, 0.55, 4.2), darkMetal);
+  fwdCap.rotation.x = -0.16;
+  fwdCap.position.set(0, 12.75, -1.15);
+
+  const aftFunnel = new THREE.Mesh(new THREE.BoxGeometry(3.4, 3.8, 5.2), superMat);
+  aftFunnel.rotation.x = -0.16;
+  aftFunnel.position.set(0, 9.2, -7.8);
+  const aftCap = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.55, 4.6), darkMetal);
+  aftCap.rotation.x = -0.16;
+  aftCap.position.set(0, 11.2, -8.1);
+  g.add(fwdFunnel, fwdCap, aftFunnel, aftCap);
+
+  // Midships torpedo/Harpoon launch tubes
+  const launcher = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.1, 2.8), darkMetal);
+  launcher.position.set(0, 4.6, -11.4);
+  launcher.rotation.y = 0.6;
+  const ciws = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.72, 1.8, 10), radarMat);
+  ciws.position.set(0, 8.2, -11.2);
+  g.add(launcher, ciws);
+
+  // 7) Aft Helideck with H/Circle Stencil Markings
   const heliPad = new THREE.Mesh(
-    new THREE.RingGeometry(2.8, 3.3, 24).rotateX(-Math.PI / 2),
-    new THREE.MeshBasicMaterial({ color: '#94a3b8', transparent: true, opacity: 0.6, side: THREE.DoubleSide })
+    new THREE.PlaneGeometry(8.6, 10.6).rotateX(-Math.PI / 2),
+    new THREE.MeshStandardMaterial({ map: heliTex, roughness: 0.78, metalness: 0.14 })
   );
-  heliPad.position.set(0, 3.65, -21.5);
+  heliPad.position.set(0, 4.18, -22.2);
   g.add(heliPad);
+
+  // 8) Subtle warm nav / masthead lights
+  const portLight = new THREE.Mesh(new THREE.SphereGeometry(0.28, 8, 8), new THREE.MeshBasicMaterial({ color: '#ef4444' }));
+  portLight.position.set(-4.95, 11.1, 5.9);
+  const stbdLight = new THREE.Mesh(new THREE.SphereGeometry(0.28, 8, 8), new THREE.MeshBasicMaterial({ color: '#22c55e' }));
+  stbdLight.position.set(4.95, 11.1, 5.9);
+  const mastLight = new THREE.Mesh(new THREE.SphereGeometry(0.26, 8, 8), new THREE.MeshBasicMaterial({ color: '#fef08a' }));
+  mastLight.position.set(0, 20.8, 1.6);
+  const aftLight = new THREE.Mesh(new THREE.SphereGeometry(0.22, 8, 8), new THREE.MeshBasicMaterial({ color: '#fde68a' }));
+  aftLight.position.set(0, 4.6, -31.2);
+  g.add(portLight, stbdLight, mastLight, aftLight);
+
+  // 9) Continuous Waterline Foam Collar hugging the hull contour
+  const collarMat = new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    vertexShader: SHIP_WAKE_VS,
+    fragmentShader: SHIP_WAKE_FS,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    uniforms: {
+      uTime: sharedSkyBlastUniforms.uTime,
+      uFoamTex: { value: foamTex },
+      uBlastColor: sharedSkyBlastUniforms.uBlastColor,
+      uBlastIntensity: sharedSkyBlastUniforms.uBlastIntensity,
+      uBlastPos: sharedSkyBlastUniforms.uBlastPos,
+    },
+  });
+  const collarGeo = buildSurfRing(1.0, 1.0, 44);
+  // Reshape circular collar tightly around destroyer hull beam/length
+  const cp = collarGeo.attributes.position;
+  for (let i = 0; i < cp.count; i++) {
+    const isOuter = i % 2 === 1;
+    const u = (i / 2) / 44;
+    const ang = u * Math.PI * 2;
+    const bx = Math.sin(ang) * (isOuter ? 10.6 : 5.4);
+    const bz = Math.cos(ang) * (isOuter ? 41.5 : 32.5);
+    // Taper sharply at bow (+Z)
+    const bowTaper = bz > 8 ? 1.0 - smoothstep(8, 41, bz) * (isOuter ? 0.55 : 0.85) : 1.0;
+    cp.setXYZ(i, bx * bowTaper, 0.35, bz);
+  }
+  collarGeo.computeVertexNormals();
+  const collarMesh = new THREE.Mesh(collarGeo, collarMat);
+  g.add(collarMesh);
 
   g.position.set(82, 0, -28);
   g.rotation.y = 0.62;
@@ -595,7 +1269,7 @@ function buildReferenceVessel() {
 const shipTarget = buildReferenceVessel();
 scene.add(shipTarget);
 
-// Tactical Target Aim Reticle + Approach Preview Line (matches Apogee ergonomics)
+// Tactical Target Aim Reticle + Approach Preview Line
 function buildAimReticle() {
   const g = new THREE.Group();
   const outer = new THREE.Mesh(
@@ -714,15 +1388,13 @@ class VolumetricBlast {
     this.volumeMesh = new THREE.Mesh(quadGeo, this.shaderMat);
     this.volumeMesh.frustumCulled = false;
 
-    // Optional sparks streak lines in 3D opaque/forward scene
     this.sparksData = null;
     this.sparkGeo = null;
     this.sparkMesh = null;
     if (!isNuc && (this.typeId === 'incendiary' || this.typeId === 'focused' || this.typeId === 'thermobaric' || this.typeId === 'cluster')) {
-      this.buildSparks(this.typeId === 'incendiary' ? 32 : this.typeId === 'focused' ? 28 : 20, this.typeId === 'focused');
+      this.buildSparks(this.typeId === 'incendiary' ? 34 : this.typeId === 'focused' ? 42 : 24, this.typeId === 'focused');
     }
 
-    // Submunition child blasts for Cluster mode
     this.subQueue = [];
     if (this.typeId === 'cluster') {
       for (let i = 0; i < this.subCount; i++) {
@@ -745,12 +1417,12 @@ class VolumetricBlast {
     for (let i = 0; i < count; i++) {
       const a = seedRand(this.seed + i * 3.1) * Math.PI * 2;
       const b = seedRand(this.seed + i * 7.7);
-      const speedScale = (this.typeId === 'incendiary' ? 0.9 : jetMode ? 1.8 : 1.05) * this.renderRadius;
-      const speed = (0.55 + 1.15 * seedRand(this.seed + i * 5.3)) * speedScale;
+      const speedScale = (this.typeId === 'incendiary' ? 0.9 : jetMode ? 2.1 : 1.05) * this.renderRadius;
+      const speed = (0.55 + 1.25 * seedRand(this.seed + i * 5.3)) * speedScale;
       let dir;
       if (jetMode) {
-        const sp = 0.42 * (1 - b * 0.65);
-        dir = ejectDir.clone().add(new THREE.Vector3(Math.cos(a) * sp, Math.sin(a) * sp * 0.4, Math.sin(a) * sp)).normalize();
+        const sp = 0.52 * (1 - b * 0.45);
+        dir = ejectDir.clone().add(new THREE.Vector3(Math.cos(a) * sp, 0.28 + Math.sin(a) * sp * 0.35, Math.sin(a) * sp)).normalize();
       } else {
         const up = this.surface === SurfaceKind.Air ? b * 2 - 1 : 0.24 + 0.76 * b;
         const h = Math.sqrt(Math.max(0, 1 - up * up));
@@ -760,17 +1432,17 @@ class VolumetricBlast {
         vx: dir.x * speed,
         vy: dir.y * speed,
         vz: dir.z * speed,
-        delay: seedRand(this.seed + i * 1.9) * 0.05,
-        lifetime: this.typeId === 'incendiary' ? 0.75 + 0.9 * b : 0.35 + 0.5 * b,
-        drag: this.typeId === 'incendiary' ? 0.9 : 1.5,
+        delay: seedRand(this.seed + i * 1.9) * 0.04,
+        lifetime: this.typeId === 'incendiary' ? 0.75 + 0.9 * b : jetMode ? 0.55 + 0.65 * b : 0.35 + 0.5 * b,
+        drag: this.typeId === 'incendiary' ? 0.9 : 1.4,
       });
     }
     this.sparkGeo = new THREE.BufferGeometry();
     this.sparkGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     const mat = new THREE.LineBasicMaterial({
-      color: jetMode ? '#bae6fd' : '#fdba74',
+      color: jetMode ? '#e0f2fe' : '#fdba74',
       transparent: true,
-      opacity: 0.90,
+      opacity: 0.95,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     });
@@ -808,7 +1480,7 @@ class VolumetricBlast {
       const px = sp.vx * travel;
       const pz = sp.vz * travel;
       const dec = Math.exp(-sp.drag * t);
-      const streak = 0.045;
+      const streak = this.typeId === 'focused' ? 0.068 : 0.045;
       pos.setXYZ(i * 2, px - sp.vx * dec * streak, py - (sp.vy * dec + grav * t) * streak, pz - sp.vz * dec * streak);
       pos.setXYZ(i * 2 + 1, px, py, pz);
     }
@@ -824,14 +1496,13 @@ class VolumetricBlast {
       return;
     }
 
-    // Trigger staggered Cluster sub-impacts cleanly
     if (this.typeId === 'cluster') {
       for (const s of this.subQueue) {
         if (!s.triggered && this.age >= s.delay) {
           s.triggered = true;
           const pt = this.center.clone().add(s.offset);
           if (this.surface === SurfaceKind.Sea && state.showWaves) {
-            impactWaves.start(pt.x, pt.z, this.radius);
+            impactWaves.start(pt.x, pt.z, this.radius, 1.0);
           }
           spawnDetonationImmediate(pt, this.surface, 'he', this.radius * 0.55, false);
         }
@@ -851,7 +1522,6 @@ class VolumetricBlast {
       u.uPressureFront.value = ns.pressureFrontM * 0.42;
       u.uSceneTex.value = sceneRT.texture;
     } else if (this.typeId === 'focused') {
-      // Two-stage tandem phase timing matching phonk_warhead.hpp
       const pre = tandemPrecursor(this.age);
       const main = tandemMain(this.age);
       if (pre.visible) {
@@ -864,7 +1534,8 @@ class VolumetricBlast {
         u.uRadius.value = this.renderRadius;
       } else {
         u.uWarhead.value = WarheadWire.TandemJet;
-        u.uAge.value = 0.0;
+        u.uAge.value = 0.05;
+        u.uRadius.value = this.renderRadius;
       }
     } else {
       u.uAge.value = this.age;
@@ -893,7 +1564,7 @@ class VolumetricBlast {
 }
 
 function targetCenterForSurface(surface) {
-  if (surface === SurfaceKind.Land) return new THREE.Vector3(-116, 22, -58);
+  if (surface === SurfaceKind.Land) return new THREE.Vector3(-116, 26, -58);
   if (surface === SurfaceKind.Air) return new THREE.Vector3(0, state.typeId === 'nuclear' ? 88 : 44, 0);
   return new THREE.Vector3(0, 0, 0);
 }
@@ -909,7 +1580,6 @@ function makeIncomingDir() {
 
 function spawnDetonationImmediate(point, surface, typeIdOverride = null, radiusOverride = null, setPrimary = true) {
   const typeId = typeIdOverride || state.typeId;
-  const spec = EXPLOSION_SPECS[typeId];
   const radius = radiusOverride !== null
     ? radiusOverride
     : (typeId === 'nuclear' ? evaluateNuclearState(state.tier, 0, surface).radiusM : state.radius);
@@ -941,7 +1611,8 @@ function spawnDetonationImmediate(point, surface, typeIdOverride = null, radiusO
       }
       nuclearWaves.push(new SeaNuclearWave(point.x, point.z, state.waveScale));
     } else if (typeId !== 'cluster') {
-      impactWaves.start(point.x, point.z, radius);
+      const strength = typeId === 'focused' ? 2.15 : typeId === 'thermobaric' ? 1.55 : 1.0;
+      impactWaves.start(point.x, point.z, radius, strength);
     }
   }
 }
@@ -997,7 +1668,7 @@ function resetPrimaryBlast() {
 }
 
 // ============================================================================
-// Smart Auto-Camera (Box3 Fit + Plume Follow + Wave Slice + Interruptible)
+// Smart Auto-Camera
 // ============================================================================
 function computeOverviewGoal() {
   const origin = primaryBlast ? primaryBlast.center : targetCenterForSurface(state.surface);
@@ -1013,7 +1684,7 @@ function computeOverviewGoal() {
   box.expandByPoint(new THREE.Vector3(origin.x - spanR, Math.max(0, origin.y), origin.z - spanR));
   box.expandByPoint(new THREE.Vector3(origin.x + spanR, origin.y + topH, origin.z + spanR));
   if (state.surface === SurfaceKind.Land && state.showCliff) {
-    box.expandByPoint(cliff.group.position.clone().add(new THREE.Vector3(0, 24, 0)));
+    box.expandByPoint(cliff.group.position.clone().add(new THREE.Vector3(0, 28, 0)));
   }
 
   const center = new THREE.Vector3();
@@ -1072,98 +1743,50 @@ function frameCamera(snap = false) {
 }
 
 // ============================================================================
-// Sea Vertex Displacement & Foam Shading
+// Sea Vertex Displacement (Gerstner + Breaking Blast Surge) & Ship Buoyancy
 // ============================================================================
-const tmpNuc = { height: 0, slopeX: 0, slopeZ: 0, foam: 0, load: 0 };
-
 function updateSeaMesh(timeSec) {
   const useWaves = state.showWaves;
-  const hasNuc = nuclearWaves.length > 0;
-  const hasImp = impactWaves.active();
-  const windScale = clamp(state.windSpeed / 12.0, 0.25, 2.2);
+  const wind = state.windSpeed;
 
   for (let i = 0; i < seaPos.count; i++) {
-    const x = seaRestX[i], z = seaRestZ[i];
-    // Multi-wave storm swell displacement damped smoothly far from origin
-    const farDist = Math.abs(x) + Math.abs(z);
-    const swellFade = farDist < 700 ? 1.0 : Math.max(0.0, 1.0 - (farDist - 700) / 1400);
-    let h = (0.34 * Math.sin(0.048 * x + timeSec * 1.05) * Math.cos(0.041 * z - timeSec * 0.85) +
-             0.18 * Math.sin(0.095 * (x - z * 0.82) + timeSec * 1.55)) * windScale * swellFade;
-    let foam = 0, load = 0;
-
-    if (useWaves && (hasNuc || hasImp)) {
-      if (hasNuc) {
-        tmpNuc.height = 0; tmpNuc.slopeX = 0; tmpNuc.slopeZ = 0; tmpNuc.foam = 0; tmpNuc.load = 0;
-        for (let k = 0; k < nuclearWaves.length; k++) {
-          const s = evaluateSeaNuclearWave(nuclearWaves[k], x, z);
-          tmpNuc.height += s.height;
-          tmpNuc.slopeX += s.slopeX;
-          tmpNuc.slopeZ += s.slopeZ;
-          if (s.foam > tmpNuc.foam) tmpNuc.foam = s.foam;
-          if (s.load > tmpNuc.load) tmpNuc.load = s.load;
-        }
-        accumulateAndClampNuclearWaves(tmpNuc);
-        h += tmpNuc.height;
-        foam = tmpNuc.foam;
-        load = tmpNuc.load;
-      }
-      if (hasImp) {
-        const imp = impactWaves.evaluate(x, z);
-        h += imp.height;
-        if (imp.height > 0.14) {
-          foam = Math.max(foam, clamp((imp.height - 0.14) / 0.85, 0, 0.92));
-          load = Math.max(load, clamp(imp.height / 1.4, 0, 0.85));
-        }
-      }
-    }
-
-    seaPos.setY(i, h);
-    seaFoam[i] = clamp(foam, 0, 1);
-    seaWaveLoad[i] = clamp(load, 0, 1);
+    const rx = seaRestX[i], rz = seaRestZ[i];
+    const s = evaluateSeaSurfaceAt(rx, rz, timeSec, wind, nuclearWaves, impactWaves, useWaves);
+    seaPos.setXYZ(i, rx + s.dx, s.dy, rz + s.dz);
+    seaFoam[i] = s.foam;
+    seaWaveLoad[i] = s.load;
+    seaSteepness[i] = s.steepness;
   }
 
   seaPos.needsUpdate = true;
   seaFoamAttr.needsUpdate = true;
   seaLoadAttr.needsUpdate = true;
+  seaSteepAttr.needsUpdate = true;
   seaGeo.computeVertexNormals();
   seaWireMesh.visible = state.showWire;
 
-  // Keep sky/ocean uniforms synced with camera & wind
   sharedSkyBlastUniforms.uTime.value = timeSec;
   sharedSkyBlastUniforms.uEye.value.copy(camera.position);
-  seaMat.uniforms.uWindSpeed.value = state.windSpeed;
+  seaMat.uniforms.uWindSpeed.value = wind;
 
-  // Float & pitch the reference destroyer on actual wave displacement & slopes
+  // 4-point physical buoyancy sampling (bow, stern, port, starboard) so destroyer pitches/rolls naturally!
   const sx = shipTarget.position.x, sz = shipTarget.position.z;
-  let shipH = (0.34 * Math.sin(0.048 * sx + timeSec * 1.05) * Math.cos(0.041 * sz - timeSec * 0.85) +
-               0.18 * Math.sin(0.095 * (sx - sz * 0.82) + timeSec * 1.55)) * windScale;
-  let sxSlope = 0, szSlope = 0;
-  if (useWaves && (hasNuc || hasImp)) {
-    if (hasNuc) {
-      tmpNuc.height = 0; tmpNuc.slopeX = 0; tmpNuc.slopeZ = 0; tmpNuc.foam = 0; tmpNuc.load = 0;
-      for (let k = 0; k < nuclearWaves.length; k++) {
-        const s = evaluateSeaNuclearWave(nuclearWaves[k], sx, sz);
-        tmpNuc.height += s.height;
-        tmpNuc.slopeX += s.slopeX;
-        tmpNuc.slopeZ += s.slopeZ;
-      }
-      accumulateAndClampNuclearWaves(tmpNuc);
-      shipH += tmpNuc.height;
-      sxSlope += tmpNuc.slopeX;
-      szSlope += tmpNuc.slopeZ;
-    }
-    if (hasImp) {
-      const imp = impactWaves.evaluate(sx, sz);
-      shipH += imp.height;
-      sxSlope += imp.slopeX;
-      szSlope += imp.slopeZ;
-    }
-  }
-  shipTarget.position.y = shipH;
-  const heading = 0.62;
-  const fwdSlope = Math.sin(heading) * sxSlope + Math.cos(heading) * szSlope;
-  const rightSlope = Math.cos(heading) * sxSlope - Math.sin(heading) * szSlope;
-  shipTarget.rotation.set(clamp(-fwdSlope * 0.65, -0.35, 0.35), heading, clamp(rightSlope * 0.75, -0.35, 0.35));
+  const heading = shipTarget.userData.heading ?? 0.62;
+  const fx = Math.sin(heading), fz = Math.cos(heading);
+  const rx = Math.cos(heading), rz = -Math.sin(heading);
+
+  const bowPt = evaluateSeaSurfaceAt(sx + fx * 22, sz + fz * 22, timeSec, wind, nuclearWaves, impactWaves, useWaves);
+  const sternPt = evaluateSeaSurfaceAt(sx - fx * 22, sz - fz * 22, timeSec, wind, nuclearWaves, impactWaves, useWaves);
+  const portPt = evaluateSeaSurfaceAt(sx - rx * 6, sz - rz * 6, timeSec, wind, nuclearWaves, impactWaves, useWaves);
+  const stbdPt = evaluateSeaSurfaceAt(sx + rx * 6, sz + rz * 6, timeSec, wind, nuclearWaves, impactWaves, useWaves);
+
+  const avgH = (bowPt.dy + sternPt.dy + portPt.dy + stbdPt.dy) * 0.25;
+  const pitch = clamp(-Math.atan2(bowPt.dy - sternPt.dy, 44.0) * 0.92, -0.34, 0.34);
+  const roll = clamp(Math.atan2(portPt.dy - stbdPt.dy, 12.0) * 0.68, -0.32, 0.32);
+
+  shipTarget.position.y = avgH - 0.15;
+  shipTarget.rotation.order = 'YXZ';
+  shipTarget.rotation.set(pitch, heading, roll);
 }
 
 // ============================================================================
@@ -1281,7 +1904,7 @@ function updateTelemetry() {
     dom.hudShock.textContent = shockR > 0 ? `${shockR.toFixed(0)} m` : '0 m';
   }
   dom.mobHudPhase.textContent = phase;
-  lastMobHudMetrics = `${age.toFixed(1)}s · Wave ${maxFront.toFixed(0)}m · ${dom.hudHeight.textContent}`;
+  lastMobHudMetrics = `${age.toFixed(1)}s Wave ${maxFront.toFixed(0)}m ${dom.hudHeight.textContent}`;
   dom.mobHudMetrics.textContent = state.manualTrigger
     ? `Tap sea/cliff · ${age.toFixed(1)}s · ${maxFront.toFixed(0)}m`
     : lastMobHudMetrics;
@@ -1457,6 +2080,7 @@ function syncUI() {
   dom.ctrlShock.checked = state.showShock;
   dom.ctrlCliff.checked = state.showCliff;
   cliff.group.visible = state.showCliff || state.surface === SurfaceKind.Land;
+  cliff.deckMesh.visible = state.surface === SurfaceKind.Land;
   shipTarget.visible = true;
 
   dom.specLife.textContent = `${spec.lifetimeSec.toFixed(1)} s`;
@@ -1502,7 +2126,7 @@ async function copyTextReliable(text) {
 function openCppModal() {
   const spec = EXPLOSION_SPECS[state.typeId];
   const surfLabel = ['Sea', 'Land', 'Midair'][state.surface] || 'Sea';
-  dom.cppTitle.textContent = `C++20 Integration · ${spec.name} (${surfLabel})`;
+  dom.cppTitle.textContent = `C++20 Integration ${spec.name} (${surfLabel})`;
   dom.cppCode.textContent = buildCppSnippet();
   dom.cppBackdrop.hidden = false;
 }
@@ -1597,7 +2221,6 @@ dom.btnMobileAim.addEventListener('click', () => {
   setMobileParamsOpen(false);
   updateAimCursorState();
 });
-
 dom.ctrlSpeed.addEventListener('input', () => { state.speed = Number(dom.ctrlSpeed.value); syncUI(); });
 dom.ctrlMobSpeed.addEventListener('input', () => { state.speed = Number(dom.ctrlMobSpeed.value); syncUI(); });
 dom.ctrlTier.addEventListener('input', () => { state.tier = Number(dom.ctrlTier.value); syncUI(); });
@@ -1649,7 +2272,7 @@ renderer.domElement.addEventListener('pointermove', (e) => {
   if (!hit) {
     aimReticle.visible = false;
     aimPreviewLine.visible = false;
-    dom.aimReadout.textContent = 'Move cursor over water or coastal cliff · Click to strike';
+    dom.aimReadout.textContent = 'Move cursor over water or coastal cliff Click to strike';
     return;
   }
   const isNuc = state.typeId === 'nuclear';
@@ -1664,7 +2287,7 @@ renderer.domElement.addEventListener('pointermove', (e) => {
   aimPreviewLine.visible = true;
 
   const surfLabel = hit.surface === SurfaceKind.Land ? 'Land Cliff' : 'Sea';
-  dom.aimReadout.textContent = `${surfLabel} (${hit.point.x.toFixed(0)}, ${hit.point.z.toFixed(0)}) m · R ${Math.round(ringR)} m · Click to Detonate`;
+  dom.aimReadout.textContent = `${surfLabel} (${hit.point.x.toFixed(0)}, ${hit.point.z.toFixed(0)}) m R ${Math.round(ringR)} m Click to Detonate`;
 });
 
 window.addEventListener('keydown', (e) => { if (e.key === 'Shift') { shiftHeld = true; updateAimCursorState(); } });
@@ -1691,13 +2314,16 @@ window.addEventListener('resize', () => {
     camera.updateProjectionMatrix();
     renderer.setSize(w, h);
     sceneRT.dispose();
-    sceneRT = createSceneTarget();
-    blitMat.uniforms.uSceneTex.value = sceneRT.texture;
+    hdrRT.dispose();
+    sceneRT = createRenderTarget(true);
+    hdrRT = createRenderTarget(false);
+    hdrCopyMat.uniforms.uSceneTex.value = sceneRT.texture;
+    blitMat.uniforms.uSceneTex.value = hdrRT.texture;
   }
 });
 
 // ============================================================================
-// Main Frame Loop (Depth-Aware RenderTarget -> Blit -> Volumetric Raymarch)
+// Main Frame Loop (4-Pass True Linear HDR + Bloom + Single ACES Filmic)
 // ============================================================================
 let lastTs = performance.now();
 const tmpInvVP = new THREE.Matrix4();
@@ -1707,7 +2333,6 @@ let externalCaptureMode = false;
 function stepAndRender(rawDt, dt) {
   simClock += dt;
 
-  // Smart auto-camera update unless user manually took over
   if (!userInteracting) {
     if (state.camMode === 'follow' && primaryBlast && !primaryBlast.expired) {
       const focus = primaryBlast.plumeFocusPoint();
@@ -1727,7 +2352,6 @@ function stepAndRender(rawDt, dt) {
   }
   controls.update();
 
-  // Advance inbound warhead tracers
   if (dt > 0) {
     for (let i = inboundWarheads.length - 1; i >= 0; i--) {
       const w = inboundWarheads[i];
@@ -1767,23 +2391,23 @@ function stepAndRender(rawDt, dt) {
       if (primaryBlast === b) primaryBlast = activeBlasts[i - 1] || null;
       activeBlasts.splice(i, 1);
     } else if (b === primaryBlast) {
-      const fadeIn = smoothstep(0.0, 0.08, b.age);
-      const fadeOut = 1 - smoothstep(b.spec.flameEndSec * 0.25, b.spec.flameEndSec * 1.15, b.age);
+      const fadeIn = smoothstep(0.0, 0.06, b.age);
+      const fadeOut = 1 - smoothstep(b.spec.flameEndSec * 0.25, b.spec.flameEndSec * 1.25, b.age);
       const fade = fadeIn * fadeOut;
       const isNuc = b.typeId === 'nuclear';
       const isFocused = b.typeId === 'focused';
-      brightLight = Math.max(brightLight, fade * (isNuc ? 10.5 : isFocused ? 7.0 : 5.5));
-      oceanBlastIntensity = Math.max(oceanBlastIntensity, fade * (isNuc ? 2.65 : isFocused ? 1.85 : 1.75));
+      brightLight = Math.max(brightLight, fade * (isNuc ? 13.5 : isFocused ? 10.5 : 8.5));
       oceanBlastRadius = b.renderRadius;
       sharedSkyBlastUniforms.uBlastPos.value.copy(b.center);
       if (isFocused) {
-        sharedSkyBlastUniforms.uBlastColor.value.setRGB(0.65, 0.80, 1.0);
-        blastPointLight.color.set('#bae6fd');
+        sharedSkyBlastUniforms.uBlastColor.value.setRGB(0.35, 0.78, 1.0);
+        blastPointLight.color.set('#7dd3fc');
+        oceanBlastIntensity = Math.max(oceanBlastIntensity, fade * 2.45);
       } else {
         sharedSkyBlastUniforms.uBlastColor.value.setRGB(1.0, 0.44, 0.06);
         blastPointLight.color.set('#ff8f22');
+        oceanBlastIntensity = Math.max(oceanBlastIntensity, fade * (isNuc ? 2.55 : 2.05));
       }
-      oceanBlastIntensity = Math.max(oceanBlastIntensity, fade * (isNuc ? 2.15 : isFocused ? 1.55 : 1.65));
       blastPointLight.position.copy(b.center).add(new THREE.Vector3(0, b.renderRadius * 0.48, 0));
     }
   }
@@ -1798,19 +2422,19 @@ function stepAndRender(rawDt, dt) {
   updateSeaMesh(simClock);
   updateTelemetry();
 
-  // Pass 1: Render opaque ocean / cliff / ship / sky / sparks into Depth-backed RenderTarget
+  // Pass 1: Opaque sky/ocean/cliffs/surf/destroyer/wake/sparks -> sceneRT (Linear HDR + Depth)
   renderer.setRenderTarget(sceneRT);
   renderer.clear();
   renderer.render(scene, camera);
 
-  // Pass 2: Blit scene onto screen
-  renderer.setRenderTarget(null);
+  // Pass 2: Copy Linear HDR scene -> hdrRT (no tonemapping yet!)
+  renderer.setRenderTarget(hdrRT);
   renderer.clear();
   volumeScene.children.length = 0;
-  volumeScene.add(blitMesh);
+  volumeScene.add(hdrCopyMesh);
   renderer.render(volumeScene, orthoCam);
 
-  // Pass 3: Sort & composite active volumetric raymarched blasts back-to-front with real DepthTexture occlusion
+  // Pass 3: Composite premultiplied Linear HDR volumetric blasts into hdrRT with real DepthTexture soft occlusion
   if (activeBlasts.length > 0) {
     const sorted = [...activeBlasts].sort(
       (a, b) => camera.position.distanceToSquared(b.center) - camera.position.distanceToSquared(a.center)
@@ -1819,6 +2443,14 @@ function stepAndRender(rawDt, dt) {
     for (const b of sorted) volumeScene.add(b.volumeMesh);
     renderer.render(volumeScene, orthoCam);
   }
+
+  // Pass 4: Selective bright-core bloom + SINGLE ACES Filmic + subtle vignette + sRGB -> screen
+  blitMat.uniforms.uTexelSize.value.set(1 / Math.max(1, tmpViewport.x), 1 / Math.max(1, tmpViewport.y));
+  renderer.setRenderTarget(null);
+  renderer.clear();
+  volumeScene.children.length = 0;
+  volumeScene.add(blitMesh);
+  renderer.render(volumeScene, orthoCam);
 }
 
 function animate(now) {
@@ -1830,7 +2462,7 @@ function animate(now) {
   stepAndRender(rawDt, dt);
 }
 
-// Deterministic capture helper for frame-exact screenshots & 30fps video recording
+// Deterministic capture helper for frame-exact screenshots
 window.__shockwave = {
   setCaptureMode(enabled) {
     externalCaptureMode = !!enabled;
@@ -1863,6 +2495,11 @@ window.__shockwave = {
     if (opts.clear !== false) this.clearAll();
     spawnDetonationImmediate(new THREE.Vector3(x, y, z), surface, typeId, radius, true);
   },
+  setShipPose(x, z, heading) {
+    shipTarget.position.x = x;
+    shipTarget.position.z = z;
+    if (typeof heading === 'number') shipTarget.userData.heading = heading;
+  },
   setCamera(pos, target) {
     userInteracting = true;
     camGoalPos = null;
@@ -1879,7 +2516,6 @@ window.__shockwave = {
     }
     const sub = dt / steps;
     for (let i = 0; i < steps - 1; i++) {
-      // Advance physics without redundant intermediate GPU renders
       simClock += sub;
       for (let j = nuclearWaves.length - 1; j >= 0; j--) {
         nuclearWaves[j].advance(sub);
