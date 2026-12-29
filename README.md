@@ -128,3 +128,7 @@ If you ship a game or simulator with this library, include attribution in your c
 Explosion VFX & blast wave module by iddictive
 https://github.com/iddictive/Shockwave
 ```
+
+### Third-Party Demo Assets
+
+- Reference destroyer model in `demo/assets/models/warship-destroyer.glb`: *"1:1 Low poly US NAVY DDG-51 USS Arleigh Burke."* by [Yi Tsung Lee](https://sketchfab.com/WTigerTw) ([Sketchfab](https://sketchfab.com/3d-models/11-low-poly-us-navy-ddg-51-uss-arleigh-burke-17be09c31c6047e4a5969b68c29eba03)), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (normalized to bow `+Z` / waterline `Y = 0` with cutout railing mask and repacked buffers). See [NOTICE](NOTICE) for full third-party credits.

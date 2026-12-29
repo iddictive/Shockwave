@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import {
   EXPLOSION_SPECS,
   IMPACT_WAVE_CONSTANTS,
@@ -999,9 +1000,17 @@ const cliff = buildCliffIsland();
 scene.add(cliff.group);
 
 // ============================================================================
-// Detailed Multi-Deck Guided-Missile Destroyer (Arleigh Burke / DDG silhouette)
+// Real Military Warship: US Navy DDG-51 USS Arleigh Burke (.glb, CC-BY 4.0)
+// Normalized 1:1 metric scale (153.77m LOA, bow +Z, waterline Y=0), scaled to
+// 86.1m (0.56×) for dramatic framing beside the 220m nuclear blast wave train.
+// Procedural fallback renders only if GLB fetch is unavailable (e.g. file://).
 // ============================================================================
-function buildReferenceVessel() {
+const SHIP_GLB_URL = './assets/models/warship-destroyer.glb';
+const SHIP_GLB_SCALE = 0.56;
+const SHIP_HALF_LEN = 42.0;
+const SHIP_HALF_BEAM = 6.4;
+
+function buildFallbackVesselHull() {
   const g = new THREE.Group();
   const steelTex = buildNavalSteelTextures();
   const heliTex = buildHelideckTexture();
@@ -1034,7 +1043,7 @@ function buildReferenceVessel() {
     metalness: 0.14,
   });
   const bootMat = new THREE.MeshStandardMaterial({
-    color: '#5c2320', // dark red-oxide waterline anti-fouling stripe
+    color: '#5c2320',
     roughness: 0.65,
     metalness: 0.15,
   });
@@ -1051,15 +1060,14 @@ function buildReferenceVessel() {
     metalness: 0.85,
   });
 
-  // 1) Multi-station raked hull with flared bow & raised sheer line
   const hullShape = new THREE.Shape();
-  hullShape.moveTo(0, 34.5);     // sharp raked bow tip
+  hullShape.moveTo(0, 34.5);
   hullShape.lineTo(3.4, 24.5);
   hullShape.lineTo(5.6, 13.5);
   hullShape.lineTo(6.3, 1.0);
   hullShape.lineTo(6.1, -18.0);
   hullShape.lineTo(5.2, -29.5);
-  hullShape.lineTo(4.4, -31.5);  // transom stern
+  hullShape.lineTo(4.4, -31.5);
   hullShape.lineTo(-4.4, -31.5);
   hullShape.lineTo(-5.2, -29.5);
   hullShape.lineTo(-6.1, -18.0);
@@ -1069,32 +1077,19 @@ function buildReferenceVessel() {
   hullShape.closePath();
 
   const hullGeo = new THREE.ExtrudeGeometry(hullShape, {
-    depth: 5.0,
-    bevelEnabled: true,
-    bevelThickness: 0.55,
-    bevelSize: 0.35,
-    bevelSegments: 2,
+    depth: 5.0, bevelEnabled: true, bevelThickness: 0.55, bevelSize: 0.35, bevelSegments: 2,
   });
   hullGeo.rotateX(-Math.PI / 2);
-  // Apply bow flare + raised sheer line directly on hull vertices
   const hp = hullGeo.attributes.position;
   for (let i = 0; i < hp.count; i++) {
-    const x = hp.getX(i);
-    const y = hp.getY(i);
-    const z = hp.getZ(i);
+    const x = hp.getX(i), y = hp.getY(i), z = hp.getZ(i);
     const bowT = clamp((z - 6.0) / 28.0, 0, 1);
     const heightT = clamp(y / 5.0, 0, 1);
-    // Flared raked bow outward at top + sheer lift toward stem
-    const flare = 1.0 + bowT * heightT * 0.24;
-    const rakeZ = bowT * heightT * 3.8;
-    const sheerY = bowT * bowT * heightT * 1.95;
-    hp.setXYZ(i, x * flare, y + sheerY - 1.2, z + rakeZ);
+    hp.setXYZ(i, x * (1.0 + bowT * heightT * 0.24), y + bowT * bowT * heightT * 1.95 - 1.2, z + bowT * heightT * 3.8);
   }
   hullGeo.computeVertexNormals();
-  const hull = new THREE.Mesh(hullGeo, hullMat);
-  g.add(hull);
+  g.add(new THREE.Mesh(hullGeo, hullMat));
 
-  // Dark red-oxide boot-topping waterline band
   const bootGeo = new THREE.ExtrudeGeometry(hullShape, { depth: 1.5, bevelEnabled: false });
   bootGeo.rotateX(-Math.PI / 2);
   const boot = new THREE.Mesh(bootGeo, bootMat);
@@ -1102,7 +1097,6 @@ function buildReferenceVessel() {
   boot.scale.set(1.015, 1.0, 1.005);
   g.add(boot);
 
-  // Weather deck dark non-skid overlay
   const deckGeo = new THREE.ExtrudeGeometry(hullShape, { depth: 0.16, bevelEnabled: false });
   deckGeo.rotateX(-Math.PI / 2);
   const dp = deckGeo.attributes.position;
@@ -1114,153 +1108,68 @@ function buildReferenceVessel() {
   deckGeo.computeVertexNormals();
   g.add(new THREE.Mesh(deckGeo, deckMat));
 
-  // 2) Forward 5-inch Mk 45 Stealth Deck Turret + Barrel
-  const turretGroup = new THREE.Group();
-  const turretBase = new THREE.Mesh(new THREE.CylinderGeometry(1.55, 2.0, 1.7, 6), superMat);
-  turretBase.rotation.y = Math.PI / 6;
-  turretGroup.add(turretBase);
-  const gunMantlet = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.9, 1.8), darkMetal);
-  gunMantlet.position.set(0, 0.35, 1.05);
-  turretGroup.add(gunMantlet);
-  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.16, 5.2, 8), darkMetal);
-  barrel.rotation.x = Math.PI * 0.44;
-  barrel.position.set(0, 0.85, 3.2);
-  turretGroup.add(barrel);
-  turretGroup.position.set(0, 5.15, 21.8);
-  g.add(turretGroup);
-
-  // 3) Forward VLS Hatch Cell Grid (Mk 41)
+  const lowerHouse = new THREE.Mesh(new THREE.BoxGeometry(8.6, 3.4, 21.0), superMat);
+  lowerHouse.position.set(0, 5.65, -1.5);
+  const midHouse = new THREE.Mesh(new THREE.BoxGeometry(7.2, 2.8, 12.2), superMat);
+  midHouse.position.set(0, 8.6, 3.2);
+  const bridge = new THREE.Mesh(new THREE.BoxGeometry(6.2, 2.3, 5.6), superMat);
+  bridge.position.set(0, 11.05, 5.2);
+  const bridgeWindows = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.65, 0.22), glassMat);
+  bridgeWindows.position.set(0, 11.25, 8.05);
+  const mainMast = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 1.35, 9.6, 4), superMat);
+  mainMast.rotation.set(-0.14, Math.PI * 0.25, 0);
+  mainMast.position.set(0, 16.0, 2.2);
   const vls = new THREE.Mesh(
     new THREE.BoxGeometry(5.6, 0.48, 6.2),
     new THREE.MeshStandardMaterial({ map: vlsTex, roughness: 0.65, metalness: 0.32 })
   );
   vls.position.set(0, 4.45, 14.5);
-  g.add(vls);
-
-  // 4) Multi-Tier Stepped Bridge Superstructure + Wings
-  const lowerHouse = new THREE.Mesh(new THREE.BoxGeometry(8.6, 3.4, 21.0), superMat);
-  lowerHouse.position.set(0, 5.65, -1.5);
-  g.add(lowerHouse);
-
-  // Aft twin helicopter hangar bay doors
-  const hangarDoorL = new THREE.Mesh(new THREE.BoxGeometry(2.8, 2.4, 0.25), darkMetal);
-  hangarDoorL.position.set(-1.95, 5.2, -12.05);
-  const hangarDoorR = hangarDoorL.clone();
-  hangarDoorR.position.x = 1.95;
-  g.add(hangarDoorL, hangarDoorR);
-
-  // Forward angled citadel deckhouse
-  const midHouse = new THREE.Mesh(new THREE.BoxGeometry(7.2, 2.8, 12.2), superMat);
-  midHouse.position.set(0, 8.6, 3.2);
-  g.add(midHouse);
-
-  // Phased-array flat octagonal SPY-1 radar panels on angled bridge faces
-  const panelGeo = new THREE.CylinderGeometry(1.15, 1.15, 0.16, 8);
-  panelGeo.rotateX(Math.PI * 0.5);
-  const pFrontL = new THREE.Mesh(panelGeo, radarMat);
-  pFrontL.position.set(-2.35, 8.7, 9.35);
-  pFrontL.rotation.y = -0.32;
-  const pFrontR = pFrontL.clone();
-  pFrontR.position.x = 2.35;
-  pFrontR.rotation.y = 0.32;
-  g.add(pFrontL, pFrontR);
-
-  // Bridge pilot house + panoramic windows + bridge wings
-  const bridge = new THREE.Mesh(new THREE.BoxGeometry(6.2, 2.3, 5.6), superMat);
-  bridge.position.set(0, 11.05, 5.2);
-  g.add(bridge);
-  const bridgeWings = new THREE.Mesh(new THREE.BoxGeometry(9.8, 0.9, 2.4), superMat);
-  bridgeWings.position.set(0, 10.65, 5.8);
-  g.add(bridgeWings);
-  const bridgeWindows = new THREE.Mesh(new THREE.BoxGeometry(5.6, 0.65, 0.22), glassMat);
-  bridgeWindows.position.set(0, 11.25, 8.05);
-  g.add(bridgeWindows);
-  const wingWinL = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.55, 1.8), glassMat);
-  wingWinL.position.set(-3.12, 11.25, 5.8);
-  const wingWinR = wingWinL.clone();
-  wingWinR.position.x = 3.12;
-  g.add(wingWinL, wingWinR);
-
-  // 5) Twin Angled Stealth Radar Masts + Radomes + Yardarms + Whips
-  const mainMast = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 1.35, 9.6, 4), superMat);
-  mainMast.rotation.y = Math.PI * 0.25;
-  mainMast.rotation.x = -0.14;
-  mainMast.position.set(0, 16.0, 2.2);
-  g.add(mainMast);
-
-  const yardarm = new THREE.Mesh(new THREE.BoxGeometry(5.4, 0.22, 0.35), darkMetal);
-  yardarm.position.set(0, 16.8, 1.9);
-  g.add(yardarm);
-
-  const aftMast = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.85, 6.4, 4), superMat);
-  aftMast.rotation.y = Math.PI * 0.25;
-  aftMast.rotation.x = -0.10;
-  aftMast.position.set(0, 12.6, -4.4);
-  g.add(aftMast);
-
-  // Satcom radome spheres
-  const radomeGeo = new THREE.SphereGeometry(0.75, 12, 10);
-  const rDome1 = new THREE.Mesh(radomeGeo, new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.35, metalness: 0.1 }));
-  rDome1.position.set(-2.2, 10.6, -1.8);
-  const rDome2 = rDome1.clone();
-  rDome2.position.set(2.2, 10.6, -1.8);
-  g.add(rDome1, rDome2);
-
-  // Vertical communications whips
-  const whipGeo = new THREE.CylinderGeometry(0.03, 0.05, 5.2, 6);
-  const whipL = new THREE.Mesh(whipGeo, darkMetal);
-  whipL.position.set(-3.1, 14.5, 5.4);
-  const whipR = whipL.clone();
-  whipR.position.x = 3.1;
-  const mastTip = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.06, 4.0, 6), darkMetal);
-  mastTip.position.set(0, 22.4, 1.4);
-  g.add(whipL, whipR, mastTip);
-
-  // 6) Twin Angled Exhaust Funnels with dark soot caps + midships launcher canisters
-  const funnelGeo = new THREE.BoxGeometry(3.5, 4.1, 4.8);
-  const fwdFunnel = new THREE.Mesh(funnelGeo, superMat);
-  fwdFunnel.rotation.x = -0.16;
-  fwdFunnel.position.set(0, 10.6, -0.8);
-  const fwdCap = new THREE.Mesh(new THREE.BoxGeometry(3.1, 0.55, 4.2), darkMetal);
-  fwdCap.rotation.x = -0.16;
-  fwdCap.position.set(0, 12.75, -1.15);
-
-  const aftFunnel = new THREE.Mesh(new THREE.BoxGeometry(3.4, 3.8, 5.2), superMat);
-  aftFunnel.rotation.x = -0.16;
-  aftFunnel.position.set(0, 9.2, -7.8);
-  const aftCap = new THREE.Mesh(new THREE.BoxGeometry(3.0, 0.55, 4.6), darkMetal);
-  aftCap.rotation.x = -0.16;
-  aftCap.position.set(0, 11.2, -8.1);
-  g.add(fwdFunnel, fwdCap, aftFunnel, aftCap);
-
-  // Midships torpedo/Harpoon launch tubes
-  const launcher = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.1, 2.8), darkMetal);
-  launcher.position.set(0, 4.6, -11.4);
-  launcher.rotation.y = 0.6;
-  const ciws = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.72, 1.8, 10), radarMat);
-  ciws.position.set(0, 8.2, -11.2);
-  g.add(launcher, ciws);
-
-  // 7) Aft Helideck with H/Circle Stencil Markings
   const heliPad = new THREE.Mesh(
     new THREE.PlaneGeometry(8.6, 10.6).rotateX(-Math.PI / 2),
     new THREE.MeshStandardMaterial({ map: heliTex, roughness: 0.78, metalness: 0.14 })
   );
   heliPad.position.set(0, 4.18, -22.2);
-  g.add(heliPad);
+  const ciws = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.72, 1.8, 10), radarMat);
+  ciws.position.set(0, 8.2, -11.2);
+  const turret = new THREE.Mesh(new THREE.CylinderGeometry(1.55, 2.0, 1.7, 6), superMat);
+  turret.position.set(0, 5.15, 21.8);
+  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.16, 5.2, 8), darkMetal);
+  barrel.rotation.x = Math.PI * 0.44;
+  barrel.position.set(0, 6.0, 25.0);
+  g.add(lowerHouse, midHouse, bridge, bridgeWindows, mainMast, vls, heliPad, ciws, turret, barrel);
+  g.scale.setScalar(1.22);
+  return g;
+}
 
-  // 8) Subtle warm nav / masthead lights
-  const portLight = new THREE.Mesh(new THREE.SphereGeometry(0.28, 8, 8), new THREE.MeshBasicMaterial({ color: '#ef4444' }));
-  portLight.position.set(-4.95, 11.1, 5.9);
-  const stbdLight = new THREE.Mesh(new THREE.SphereGeometry(0.28, 8, 8), new THREE.MeshBasicMaterial({ color: '#22c55e' }));
-  stbdLight.position.set(4.95, 11.1, 5.9);
-  const mastLight = new THREE.Mesh(new THREE.SphereGeometry(0.26, 8, 8), new THREE.MeshBasicMaterial({ color: '#fef08a' }));
-  mastLight.position.set(0, 20.8, 1.6);
-  const aftLight = new THREE.Mesh(new THREE.SphereGeometry(0.22, 8, 8), new THREE.MeshBasicMaterial({ color: '#fde68a' }));
-  aftLight.position.set(0, 4.6, -31.2);
-  g.add(portLight, stbdLight, mastLight, aftLight);
+let shipModelLoaded = false;
+let resolveShipReady = () => {};
+const shipReadyPromise = new Promise((resolve) => {
+  resolveShipReady = resolve;
+});
 
-  // 9) Continuous Waterline Foam Collar hugging the hull contour
+function buildReferenceVessel() {
+  const g = new THREE.Group();
+  const hullSlot = new THREE.Group();
+  g.add(hullSlot);
+
+  // Temporary lightweight procedural fallback until real DDG-51 GLB resolves
+  const fallback = buildFallbackVesselHull();
+  hullSlot.add(fallback);
+
+  // Subtle warm nav / masthead lights seated directly on scaled DDG-51 bridge wings, masthead & transom
+  const navGroup = new THREE.Group();
+  const portLight = new THREE.Mesh(new THREE.SphereGeometry(0.18, 8, 8), new THREE.MeshBasicMaterial({ color: '#ef4444' }));
+  portLight.position.set(-5.2, 10.55, 12.1);
+  const stbdLight = new THREE.Mesh(new THREE.SphereGeometry(0.18, 8, 8), new THREE.MeshBasicMaterial({ color: '#22c55e' }));
+  stbdLight.position.set(5.2, 10.55, 12.1);
+  const mastLight = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 8), new THREE.MeshBasicMaterial({ color: '#fef08a' }));
+  mastLight.position.set(0, 24.62, 6.96);
+  const aftLight = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 8), new THREE.MeshBasicMaterial({ color: '#fde68a' }));
+  aftLight.position.set(0, 4.9, -42.5);
+  navGroup.add(portLight, stbdLight, mastLight, aftLight);
+  g.add(navGroup);
+
+  // Continuous Waterline Foam Collar hugging the scaled 86.1m × 11.4m DDG-51 hull contour
   const collarMat = new THREE.ShaderMaterial({
     glslVersion: THREE.GLSL3,
     vertexShader: SHIP_WAKE_VS,
@@ -1276,22 +1185,54 @@ function buildReferenceVessel() {
       uBlastPos: sharedSkyBlastUniforms.uBlastPos,
     },
   });
-  const collarGeo = buildSurfRing(1.0, 1.0, 44);
-  // Reshape circular collar tightly around destroyer hull beam/length
+  const collarGeo = buildSurfRing(1.0, 1.0, 48);
   const cp = collarGeo.attributes.position;
   for (let i = 0; i < cp.count; i++) {
     const isOuter = i % 2 === 1;
-    const u = (i / 2) / 44;
+    const u = (i / 2) / 48;
     const ang = u * Math.PI * 2;
-    const bx = Math.sin(ang) * (isOuter ? 10.6 : 5.4);
-    const bz = Math.cos(ang) * (isOuter ? 41.5 : 32.5);
-    // Taper sharply at bow (+Z)
-    const bowTaper = bz > 8 ? 1.0 - smoothstep(8, 41, bz) * (isOuter ? 0.55 : 0.85) : 1.0;
-    cp.setXYZ(i, bx * bowTaper, 0.35, bz);
+    const bx = Math.sin(ang) * (isOuter ? 11.8 : 5.6);
+    const bz = Math.cos(ang) * (isOuter ? 50.5 : 41.2);
+    const bowTaper = bz > 10 ? 1.0 - smoothstep(10, 50, bz) * (isOuter ? 0.58 : 0.88) : 1.0;
+    cp.setXYZ(i, bx * bowTaper, 0.32, bz);
   }
   collarGeo.computeVertexNormals();
   const collarMesh = new THREE.Mesh(collarGeo, collarMat);
   g.add(collarMesh);
+
+  // Load real USS Arleigh Burke DDG-51 GLB and swap cleanly into hullSlot
+  const gltfLoader = new GLTFLoader();
+  gltfLoader.load(
+    SHIP_GLB_URL,
+    (gltf) => {
+      const model = gltf.scene;
+      model.scale.setScalar(SHIP_GLB_SCALE);
+      model.traverse((obj) => {
+        if (!obj.isMesh) return;
+        obj.frustumCulled = true;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const mat of mats) {
+          if (!mat) continue;
+          mat.envMapIntensity = 0.95;
+          mat.depthWrite = true;
+          if (mat.alphaTest > 0) mat.transparent = false;
+          mat.needsUpdate = true;
+        }
+      });
+      hullSlot.remove(fallback);
+      fallback.traverse((o) => {
+        if (o.geometry) o.geometry.dispose();
+      });
+      hullSlot.add(model);
+      shipModelLoaded = true;
+      resolveShipReady(true);
+    },
+    undefined,
+    (err) => {
+      console.warn('Shockwave: DDG-51 GLB load fallback active:', err);
+      resolveShipReady(false);
+    }
+  );
 
   g.position.set(82, 0, -28);
   g.rotation.y = 0.62;
@@ -1412,8 +1353,8 @@ function getShipWakeSource() {
     x: shipTarget.position.x,
     z: shipTarget.position.z,
     headingRad: shipTarget.userData.heading ?? 0.62,
-    halfLength: 32.0,
-    halfBeam: 6.2,
+    halfLength: SHIP_HALF_LEN,
+    halfBeam: SHIP_HALF_BEAM,
     speedMps: 9.5,
   };
 }
@@ -2012,35 +1953,36 @@ function updateSeaMesh(timeSec) {
   seaMat.uniforms.uRainPhase.value = (timeSec * 1.15) % 1.0;
   seaMat.uniforms.uMarineAerosol.value = weatherEngine.aerosol();
 
-  // 4-point physical buoyancy sampling (bow, stern, port, starboard) so destroyer pitches/rolls naturally!
+  // 5-point physical buoyancy sampling (center, bow, stern, port, starboard) so DDG-51 rides crests deeply without lifting keel clear
   const sx = shipTarget.position.x, sz = shipTarget.position.z;
   const heading = shipTarget.userData.heading ?? 0.62;
   const fx = Math.sin(heading), fz = Math.cos(heading);
   const rx = Math.cos(heading), rz = -Math.sin(heading);
 
-  const bowPt = evaluateSeaSurfaceAt(sx + fx * 22, sz + fz * 22, timeSec, wind, nuclearWaves, impactWaves, useWaves, null, splashSystem, pressureFront);
-  const sternPt = evaluateSeaSurfaceAt(sx - fx * 22, sz - fz * 22, timeSec, wind, nuclearWaves, impactWaves, useWaves, null, splashSystem, pressureFront);
-  const portPt = evaluateSeaSurfaceAt(sx - rx * 6, sz - rz * 6, timeSec, wind, nuclearWaves, impactWaves, useWaves, null, splashSystem, pressureFront);
-  const stbdPt = evaluateSeaSurfaceAt(sx + rx * 6, sz + rz * 6, timeSec, wind, nuclearWaves, impactWaves, useWaves, null, splashSystem, pressureFront);
+  const midPt = evaluateSeaSurfaceAt(sx, sz, timeSec, wind, nuclearWaves, impactWaves, useWaves, null, splashSystem, pressureFront);
+  const bowPt = evaluateSeaSurfaceAt(sx + fx * 30, sz + fz * 30, timeSec, wind, nuclearWaves, impactWaves, useWaves, null, splashSystem, pressureFront);
+  const sternPt = evaluateSeaSurfaceAt(sx - fx * 30, sz - fz * 30, timeSec, wind, nuclearWaves, impactWaves, useWaves, null, splashSystem, pressureFront);
+  const portPt = evaluateSeaSurfaceAt(sx - rx * 6.0, sz - rz * 6.0, timeSec, wind, nuclearWaves, impactWaves, useWaves, null, splashSystem, pressureFront);
+  const stbdPt = evaluateSeaSurfaceAt(sx + rx * 6.0, sz + rz * 6.0, timeSec, wind, nuclearWaves, impactWaves, useWaves, null, splashSystem, pressureFront);
 
-  const avgH = (bowPt.dy + sternPt.dy + portPt.dy + stbdPt.dy) * 0.25;
-  const pitch = clamp(-Math.atan2(bowPt.dy - sternPt.dy, 44.0) * 0.92, -0.34, 0.34);
-  const roll = clamp(Math.atan2(portPt.dy - stbdPt.dy, 12.0) * 0.68, -0.32, 0.32);
+  const avgH = (midPt.dy * 2.0 + bowPt.dy + sternPt.dy + portPt.dy + stbdPt.dy) / 6.0;
+  const pitch = clamp(-Math.atan2(bowPt.dy - sternPt.dy, 60.0) * 0.88, -0.30, 0.30);
+  const roll = clamp(Math.atan2(portPt.dy - stbdPt.dy, 12.0) * 0.64, -0.28, 0.28);
 
-  shipTarget.position.y = avgH - 0.15;
+  shipTarget.position.y = avgH - 0.55;
   shipTarget.rotation.order = 'YXZ';
   shipTarget.rotation.set(pitch, heading, roll);
 
   // Conform trailing Kelvin V-wake ribbon to live wave surface behind stern
-  const sternX = sx - fx * 29.0;
-  const sternZ = sz - fz * 29.0;
-  const wakeLen = 175.0;
+  const sternX = sx - fx * 39.5;
+  const sternZ = sz - fz * 39.5;
+  const wakeLen = 195.0;
   const kelvinTan = 0.35355339;
   for (let i = 0; i < wakePos.count; i++) {
     const u = wakeUv.getX(i) * 2.0 - 1.0;
     const t = wakeUv.getY(i);
     const aft = t * wakeLen;
-    const halfW = 6.2 + aft * kelvinTan * 1.18;
+    const halfW = 6.6 + aft * kelvinTan * 1.18;
     const wx = sternX - fx * aft + rx * (u * halfW);
     const wz = sternZ - fz * aft + rz * (u * halfW);
     const wy = evaluateSeaSurfaceAt(wx, wz, timeSec, wind, nuclearWaves, impactWaves, useWaves, null, null, pressureFront).dy + 0.36;
@@ -2920,6 +2862,9 @@ window.__shockwave = {
     }
     stepAndRender(sub, sub);
   },
+  whenShipReady() {
+    return shipReadyPromise;
+  },
   getState() {
     return {
       simClock,
@@ -2928,6 +2873,7 @@ window.__shockwave = {
       waves: nuclearWaves.length,
       impacts: impactWaves.waves.length,
       shipY: shipTarget.position.y,
+      shipModelLoaded,
     };
   },
 };
