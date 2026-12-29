@@ -427,10 +427,10 @@ export function accumulateAndClampNuclearWaves(out) {
 // ============================================================================
 export const IMPACT_WAVE_CONSTANTS = Object.freeze({
   capacity: 8,
-  lifetime: 9.0,
-  speed: 13.0,
-  width: 18.0,
-  height: 1.85,
+  lifetime: 6.0,
+  speed: 11.0,
+  width: 10.0,
+  height: 0.95,
 });
 
 export class SeaImpactWaves {
@@ -448,7 +448,9 @@ export class SeaImpactWaves {
 
   start(x, z, blastRadius) {
     if (!Number.isFinite(x) || !Number.isFinite(z) || !(blastRadius > 0)) return;
-    const scale = clamp(Math.sqrt(blastRadius / 18.0), 0.5, 4.5);
+    // The 18 m conventional blast is the reference; cap large impacts
+    // below the nuclear crest while retaining continuous yield variation.
+    const scale = clamp(Math.sqrt(blastRadius / 18.0), 0.18, 3.2);
     for (const w of this.waves) {
       const dx = x - w.x;
       const dz = z - w.z;
@@ -492,7 +494,8 @@ export class SeaImpactWaves {
       const distance = Math.sqrt(distance2);
       const q = (distance - front) / waveWidth;
       const p = 1 - q * q;
-      const amplitude = baseH * wave.scale * smooth01(wave.age / 0.35) * smooth01((lifetime - wave.age) / 3.0);
+      const radialFalloff = 1 / Math.sqrt(1 + distance / Math.max(4.0, waveWidth));
+      const amplitude = baseH * wave.scale * radialFalloff * smooth01(wave.age / 0.35) * smooth01((lifetime - wave.age) / 2.2);
       const t = Math.min(distance / waveWidth, 1);
       const ramp = smooth01(t);
       const rampSlope = (6 * t * (1 - t)) / waveWidth;

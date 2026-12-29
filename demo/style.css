@@ -932,3 +932,13 @@ input[type="range"]::-webkit-slider-thumb:hover {
   }
   .portal-code { font-size: 11px; padding: 10px 12px; }
 }
+
+/* Clean full-bleed viewport mode when loaded with ?capture=1 */
+body.capture-mode .floating-top-left,
+body.capture-mode .floating-top-right,
+body.capture-mode .floating-inspector,
+body.capture-mode .bottom-dock,
+body.capture-mode .mobile-live-hud,
+body.capture-mode #portal-root {
+  display: none !important;
+}

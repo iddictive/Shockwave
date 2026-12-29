@@ -1,3 +1,4 @@
+<p align="center"><img src="docs/assets/app-icon.png" alt="Shockwave icon" width="88"></p>
 <h1 align="center">Shockwave</h1>
 <p align="center">Drop-in C++20 blast physics, ocean wave-train displacement, warhead phasing, and volumetric GPU explosion shaders.</p>
 

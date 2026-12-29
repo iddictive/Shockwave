@@ -22,6 +22,10 @@ import {
   FULLSCREEN_BLIT_VS,
   IMPACT_VOLUME_FS,
   NUCLEAR_VOLUME_FS,
+  OCEAN_FS,
+  OCEAN_VS,
+  SKY_FS,
+  SKY_VS,
   VOLUME_PROXY_VS,
 } from './shaders.js';
 
@@ -51,6 +55,10 @@ const DEFAULT_PARAMS = {
 
 const state = { ...DEFAULT_PARAMS };
 let shiftHeld = false;
+const urlParams = new URLSearchParams(window.location.search);
+if (urlParams.get('capture') === '1') {
+  document.body.classList.add('capture-mode');
+}
 
 const dom = {
   viewport: document.getElementById('viewport'),
@@ -202,6 +210,123 @@ function build3DNoiseTexture() {
 }
 const noise3DTex = build3DNoiseTexture();
 
+// Procedural seamless cellular/lacy ocean foam texture (periodic toroidal Worley web + FBM)
+// Consumed by Corsairs GLSL3 antiTilingSampleNatural + seaTsunamiFoam + seaNuclearFoam
+function buildSeamlessFoamTexture() {
+  const size = 256;
+  const data = new Uint8Array(size * size * 4);
+
+  function hash2(ix, iy, seed) {
+    let h = (Math.imul(ix, 374761393) + Math.imul(iy, 668265263) + Math.imul(seed, 1442695041)) | 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177) | 0;
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+  }
+
+  function makeSites(freq, seed) {
+    const sx = new Float32Array(freq * freq);
+    const sy = new Float32Array(freq * freq);
+    for (let y = 0; y < freq; y++) {
+      for (let x = 0; x < freq; x++) {
+        const idx = y * freq + x;
+        sx[idx] = x + 0.15 + 0.70 * hash2(x, y, seed);
+        sy[idx] = y + 0.15 + 0.70 * hash2(x, y, seed + 17);
+      }
+    }
+    return { freq, sx, sy };
+  }
+
+  function worleyWeb(u, v, sites) {
+    const f = sites.freq;
+    const px = u * f;
+    const py = v * f;
+    const ix = Math.floor(px);
+    const iy = Math.floor(py);
+    let d1 = 999;
+    let d2 = 999;
+    for (let oy = -1; oy <= 1; oy++) {
+      const cy = ((iy + oy) % f + f) % f;
+      for (let ox = -1; ox <= 1; ox++) {
+        const cx = ((ix + ox) % f + f) % f;
+        const idx = cy * f + cx;
+        const rx = (sites.sx[idx] - cx) + (ix + ox) - px;
+        const ry = (sites.sy[idx] - cy) + (iy + oy) - py;
+        const d = Math.hypot(rx, ry);
+        if (d < d1) {
+          d2 = d1;
+          d1 = d;
+        } else if (d < d2) {
+          d2 = d;
+        }
+      }
+    }
+    // Thin bright lacy filament walls along Voronoi cell edges
+    const edge = d2 - d1;
+    return Math.exp(-edge * edge * 36.0);
+  }
+
+  function tileValueNoise(u, v, freq, seed) {
+    const px = u * freq;
+    const py = v * freq;
+    const ix = Math.floor(px);
+    const iy = Math.floor(py);
+    let fx = px - ix;
+    let fy = py - iy;
+    fx = fx * fx * (3 - 2 * fx);
+    fy = fy * fy * (3 - 2 * fy);
+    const x0 = ((ix % freq) + freq) % freq;
+    const x1 = (x0 + 1) % freq;
+    const y0 = ((iy % freq) + freq) % freq;
+    const y1 = (y0 + 1) % freq;
+    const a = hash2(x0, y0, seed);
+    const b = hash2(x1, y0, seed);
+    const c = hash2(x0, y1, seed);
+    const d = hash2(x1, y1, seed);
+    return (a * (1 - fx) + b * fx) * (1 - fy) + (c * (1 - fx) + d * fx) * fy;
+  }
+
+  const s1 = makeSites(7, 101);
+  const s2 = makeSites(13, 211);
+  const s3 = makeSites(23, 307);
+
+  for (let y = 0; y < size; y++) {
+    const v = y / size;
+    for (let x = 0; x < size; x++) {
+      const u = x / size;
+      // Gentle periodic domain warp so foam webs curl organically
+      const wx = u + (tileValueNoise(u, v, 5, 401) - 0.5) * 0.08 + (tileValueNoise(u, v, 10, 419) - 0.5) * 0.035;
+      const wy = v + (tileValueNoise(u, v, 5, 431) - 0.5) * 0.08 + (tileValueNoise(u, v, 10, 449) - 0.5) * 0.035;
+      const wu = ((wx % 1) + 1) % 1;
+      const wv = ((wy % 1) + 1) % 1;
+
+      const w1 = worleyWeb(wu, wv, s1);
+      const w2 = worleyWeb(wu, wv, s2);
+      const w3 = worleyWeb(wu, wv, s3);
+      const clumping = tileValueNoise(u, v, 4, 503) * 0.55 + tileValueNoise(u, v, 8, 521) * 0.30 + tileValueNoise(u, v, 16, 541) * 0.15;
+
+      // Combine multi-scale lacy cellular webs with wispy aerated clumps
+      const lace = w1 * 0.48 + w2 * 0.34 + w3 * 0.24;
+      const foam = clamp((lace * (0.40 + 0.72 * clumping) + Math.max(0, clumping - 0.62) * 0.42) * 0.98, 0, 1);
+      const val = Math.round(foam * 255);
+      const p = (y * size + x) * 4;
+      data[p] = val;
+      data[p + 1] = val;
+      data[p + 2] = val;
+      data[p + 3] = 255;
+    }
+  }
+
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  tex.needsUpdate = true;
+  return tex;
+}
+const foamTex = buildSeamlessFoamTexture();
+
 // Post-blit + Volumetric fullscreen scene
 const volumeScene = new THREE.Scene();
 const orthoCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
@@ -222,75 +347,100 @@ const blitMesh = new THREE.Mesh(quadGeo, blitMat);
 blitMesh.frustumCulled = false;
 
 // ============================================================================
-// Lighting & Twilight Horizon Sky Dome
+// Lighting & Moody Storm-Cloud Sky Dome (matches Corsairs real-blast/scene.png)
 // ============================================================================
-const hemiLight = new THREE.HemisphereLight('#8db4e2', '#0b1322', 0.85);
+const STORM_SUN_DIR = new THREE.Vector3(0.68, 0.38, -0.62).normalize();
+const STORM_FOG_DENSITY = 0.00118;
+
+const hemiLight = new THREE.HemisphereLight('#b2cce6', '#182838', 1.35);
 scene.add(hemiLight);
 
-const sunLight = new THREE.DirectionalLight('#ffdcb8', 1.75);
-sunLight.position.set(-220, 260, -180);
+const sunLight = new THREE.DirectionalLight('#e2eefc', 1.95);
+sunLight.position.copy(STORM_SUN_DIR).multiplyScalar(380);
 scene.add(sunLight);
 
-const fillLight = new THREE.DirectionalLight('#38bdf8', 0.45);
-fillLight.position.set(180, 90, 220);
+const fillLight = new THREE.DirectionalLight('#6b8fae', 0.85);
+fillLight.position.set(-180, 90, 220);
 scene.add(fillLight);
 
-const blastPointLight = new THREE.PointLight('#ff9438', 0, 1100, 1.35);
-blastPointLight.position.set(0, 20, 0);
+const blastPointLight = new THREE.PointLight('#ff962e', 0, 1400, 1.25);
+blastPointLight.position.set(0, 28, 0);
 scene.add(blastPointLight);
 
-const skyGeo = new THREE.SphereGeometry(2800, 32, 20);
+const sharedSkyBlastUniforms = {
+  uTime: { value: 0 },
+  uEye: { value: new THREE.Vector3() },
+  uSunDir: { value: STORM_SUN_DIR },
+  uBlastPos: { value: new THREE.Vector3(0, 0, 0) },
+  uBlastColor: { value: new THREE.Color(1.0, 0.52, 0.12) },
+  uBlastIntensity: { value: 0 },
+};
+
+const skyGeo = new THREE.SphereGeometry(3400, 40, 24);
 const skyMat = new THREE.ShaderMaterial({
+  glslVersion: THREE.GLSL3,
   side: THREE.BackSide,
   depthWrite: false,
-  uniforms: {},
-  vertexShader: `
-    varying vec3 vDir;
-    void main() {
-      vDir = normalize(position);
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-    }
-  `,
-  fragmentShader: `
-    varying vec3 vDir;
-    void main() {
-      float h = clamp(vDir.y, 0.0, 1.0);
-      vec3 horizon = vec3(0.11, 0.16, 0.25);
-      vec3 duskGlow = vec3(0.24, 0.17, 0.14) * pow(max(0.0, -vDir.x * 0.6 - vDir.z * 0.5), 3.0) * (1.0 - smoothstep(0.0, 0.35, h));
-      vec3 zenith = vec3(0.025, 0.042, 0.078);
-      vec3 col = mix(horizon, zenith, pow(h, 0.55)) + duskGlow;
-      gl_FragColor = vec4(col, 1.0);
-    }
-  `,
+  uniforms: {
+    uTime: sharedSkyBlastUniforms.uTime,
+    uEye: sharedSkyBlastUniforms.uEye,
+    uSunDir: sharedSkyBlastUniforms.uSunDir,
+    uBlastPos: sharedSkyBlastUniforms.uBlastPos,
+    uBlastColor: sharedSkyBlastUniforms.uBlastColor,
+    uBlastIntensity: sharedSkyBlastUniforms.uBlastIntensity,
+  },
+  vertexShader: SKY_VS,
+  fragmentShader: SKY_FS,
 });
 const skyDome = new THREE.Mesh(skyGeo, skyMat);
 scene.add(skyDome);
 
 // ============================================================================
-// Displaced 3D Ocean Mesh + Reference Rings + Coastal Cliff + Frigate + Aim UI
+// Displaced 3D Ocean Mesh (GLSL3 Corsairs Ocean Shader + Warped Horizon Skirt)
 // ============================================================================
-const SEA_SIZE = 780;
 const SEA_SEG = 240;
-const seaGeo = new THREE.PlaneGeometry(SEA_SIZE, SEA_SIZE, SEA_SEG, SEA_SEG);
+const seaGeo = new THREE.PlaneGeometry(2, 2, SEA_SEG, SEA_SEG);
 seaGeo.rotateX(-Math.PI / 2);
 
 const seaPos = seaGeo.attributes.position;
 const seaRestX = new Float32Array(seaPos.count);
 const seaRestZ = new Float32Array(seaPos.count);
-const seaColors = new Float32Array(seaPos.count * 3);
-for (let i = 0; i < seaPos.count; i++) {
-  seaRestX[i] = seaPos.getX(i);
-  seaRestZ[i] = seaPos.getZ(i);
-  seaColors[i * 3] = 0.04;
-  seaColors[i * 3 + 1] = 0.14;
-  seaColors[i * 3 + 2] = 0.25;
+const seaFoam = new Float32Array(seaPos.count);
+const seaWaveLoad = new Float32Array(seaPos.count);
+// Smooth non-linear coordinate warp: dense ~3.2m grid across inner ±340m, seamless skirt to ±2550m!
+function warpSeaCoord(u) {
+  const s = u < 0 ? -1 : 1;
+  const a = Math.abs(u);
+  return s * (380 * a + 2170 * a * a * a * a * a);
 }
-seaGeo.setAttribute('color', new THREE.BufferAttribute(seaColors, 3));
+for (let i = 0; i < seaPos.count; i++) {
+  const wx = warpSeaCoord(seaPos.getX(i));
+  const wz = warpSeaCoord(seaPos.getZ(i));
+  seaRestX[i] = wx;
+  seaRestZ[i] = wz;
+  seaPos.setXYZ(i, wx, 0, wz);
+}
+const seaFoamAttr = new THREE.BufferAttribute(seaFoam, 1);
+const seaLoadAttr = new THREE.BufferAttribute(seaWaveLoad, 1);
+seaGeo.setAttribute('aFoam', seaFoamAttr);
+seaGeo.setAttribute('aWaveLoad', seaLoadAttr);
 
-const seaMat = new THREE.MeshStandardMaterial({
-  vertexColors: true,
-  roughness: 0.22,
-  metalness: 0.42,
+const seaMat = new THREE.ShaderMaterial({
+  glslVersion: THREE.GLSL3,
+  vertexShader: OCEAN_VS,
+  fragmentShader: OCEAN_FS,
+  uniforms: {
+    uTime: sharedSkyBlastUniforms.uTime,
+    uEye: sharedSkyBlastUniforms.uEye,
+    uSunDir: sharedSkyBlastUniforms.uSunDir,
+    uBlastPos: sharedSkyBlastUniforms.uBlastPos,
+    uBlastColor: sharedSkyBlastUniforms.uBlastColor,
+    uBlastIntensity: sharedSkyBlastUniforms.uBlastIntensity,
+    uBlastRadius: { value: 60.0 },
+    uWindSpeed: { value: state.windSpeed },
+    uFoamTex: { value: foamTex },
+    uFogDensity: { value: STORM_FOG_DENSITY },
+  },
 });
 const seaMesh = new THREE.Mesh(seaGeo, seaMat);
 scene.add(seaMesh);
@@ -336,7 +486,9 @@ function buildCliffIsland() {
     const crag = Math.pow(ridge1, 1.5) * 9.5 + Math.pow(ridge2, 1.8) * 5.2;
 
     const plateauMask = 1.0 - smoothstep(9, 25, r);
-    const rawH = -4.2 + (24.0 + crag) * Math.pow(radialMask, 1.25);
+    // Drop submerged cliff apron well below deep nuclear wave craters (-22m) so no corner pokes out
+    const skirtDrop = smoothstep(54, 80, r) * 20.0;
+    const rawH = -4.2 - skirtDrop + (24.0 + crag) * Math.pow(radialMask, 1.25);
     const y = rawH * (1.0 - plateauMask * 0.68) + 21.5 * (plateauMask * 0.68);
     pos.setY(i, y);
 
@@ -383,8 +535,8 @@ scene.add(cliff.group);
 // Reference Guided-Missile Destroyer Silhouette (115 m scale anchor that rides ocean wave elevation & slope)
 function buildReferenceVessel() {
   const g = new THREE.Group();
-  const hullMat = new THREE.MeshStandardMaterial({ color: '#243144', roughness: 0.52, metalness: 0.36 });
-  const trimMat = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.48, metalness: 0.42 });
+  const hullMat = new THREE.MeshStandardMaterial({ color: '#47576a', roughness: 0.56, metalness: 0.30 });
+  const trimMat = new THREE.MeshStandardMaterial({ color: '#5c6e82', roughness: 0.50, metalness: 0.36 });
 
   // Tapered raked hull via ExtrudeGeometry in XZ + extruded vertically
   const shape = new THREE.Shape();
@@ -928,11 +1080,15 @@ function updateSeaMesh(timeSec) {
   const useWaves = state.showWaves;
   const hasNuc = nuclearWaves.length > 0;
   const hasImp = impactWaves.active();
+  const windScale = clamp(state.windSpeed / 12.0, 0.25, 2.2);
 
   for (let i = 0; i < seaPos.count; i++) {
     const x = seaRestX[i], z = seaRestZ[i];
-    let h = 0.24 * Math.sin(0.055 * x + timeSec * 1.05) * Math.cos(0.048 * z - timeSec * 0.85) +
-            0.12 * Math.sin(0.11 * (x - z) + timeSec * 1.7);
+    // Multi-wave storm swell displacement damped smoothly far from origin
+    const farDist = Math.abs(x) + Math.abs(z);
+    const swellFade = farDist < 700 ? 1.0 : Math.max(0.0, 1.0 - (farDist - 700) / 1400);
+    let h = (0.34 * Math.sin(0.048 * x + timeSec * 1.05) * Math.cos(0.041 * z - timeSec * 0.85) +
+             0.18 * Math.sin(0.095 * (x - z * 0.82) + timeSec * 1.55)) * windScale * swellFade;
     let foam = 0, load = 0;
 
     if (useWaves && (hasNuc || hasImp)) {
@@ -954,36 +1110,33 @@ function updateSeaMesh(timeSec) {
       if (hasImp) {
         const imp = impactWaves.evaluate(x, z);
         h += imp.height;
-        if (imp.height > 0.30) {
-          foam = Math.max(foam, clamp((imp.height - 0.30) / 1.35, 0, 0.85));
+        if (imp.height > 0.14) {
+          foam = Math.max(foam, clamp((imp.height - 0.14) / 0.85, 0, 0.92));
+          load = Math.max(load, clamp(imp.height / 1.4, 0, 0.85));
         }
       }
     }
 
     seaPos.setY(i, h);
-    const trough = clamp(-h / 8.0, 0, 1);
-    const crest = clamp(h / 7.0, 0, 1);
-    let r = 0.032 * (1 - trough * 0.45) + 0.09 * crest + 0.06 * load;
-    let g = 0.130 * (1 - trough * 0.35) + 0.26 * crest + 0.16 * load;
-    let b = 0.240 * (1 - trough * 0.25) + 0.32 * crest + 0.24 * load;
-    if (foam > 0.01) {
-      r += (0.90 - r) * foam;
-      g += (0.96 - g) * foam;
-      b += (1.00 - b) * foam;
-    }
-    seaColors[i * 3] = clamp(r, 0, 1);
-    seaColors[i * 3 + 1] = clamp(g, 0, 1);
-    seaColors[i * 3 + 2] = clamp(b, 0, 1);
+    seaFoam[i] = clamp(foam, 0, 1);
+    seaWaveLoad[i] = clamp(load, 0, 1);
   }
 
   seaPos.needsUpdate = true;
-  seaGeo.attributes.color.needsUpdate = true;
+  seaFoamAttr.needsUpdate = true;
+  seaLoadAttr.needsUpdate = true;
   seaGeo.computeVertexNormals();
   seaWireMesh.visible = state.showWire;
 
+  // Keep sky/ocean uniforms synced with camera & wind
+  sharedSkyBlastUniforms.uTime.value = timeSec;
+  sharedSkyBlastUniforms.uEye.value.copy(camera.position);
+  seaMat.uniforms.uWindSpeed.value = state.windSpeed;
+
   // Float & pitch the reference destroyer on actual wave displacement & slopes
   const sx = shipTarget.position.x, sz = shipTarget.position.z;
-  let shipH = 0.24 * Math.sin(0.055 * sx + timeSec * 1.05) * Math.cos(0.048 * sz - timeSec * 0.85);
+  let shipH = (0.34 * Math.sin(0.048 * sx + timeSec * 1.05) * Math.cos(0.041 * sz - timeSec * 0.85) +
+               0.18 * Math.sin(0.095 * (sx - sz * 0.82) + timeSec * 1.55)) * windScale;
   let sxSlope = 0, szSlope = 0;
   if (useWaves && (hasNuc || hasImp)) {
     if (hasNuc) {
@@ -1002,6 +1155,8 @@ function updateSeaMesh(timeSec) {
     if (hasImp) {
       const imp = impactWaves.evaluate(sx, sz);
       shipH += imp.height;
+      sxSlope += imp.slopeX;
+      szSlope += imp.slopeZ;
     }
   }
   shipTarget.position.y = shipH;
@@ -1547,12 +1702,9 @@ window.addEventListener('resize', () => {
 let lastTs = performance.now();
 const tmpInvVP = new THREE.Matrix4();
 const tmpViewport = new THREE.Vector2();
+let externalCaptureMode = false;
 
-function animate(now) {
-  requestAnimationFrame(animate);
-  const rawDt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
-  lastTs = now;
-  const dt = state.paused ? 0 : rawDt * state.speed;
+function stepAndRender(rawDt, dt) {
   simClock += dt;
 
   // Smart auto-camera update unless user manually took over
@@ -1606,6 +1758,8 @@ function animate(now) {
   renderer.getDrawingBufferSize(tmpViewport);
 
   let brightLight = 0;
+  let oceanBlastIntensity = 0;
+  let oceanBlastRadius = 60.0;
   for (let i = activeBlasts.length - 1; i >= 0; i--) {
     const b = activeBlasts[i];
     b.update(dt, tmpInvVP, tmpViewport);
@@ -1613,14 +1767,31 @@ function animate(now) {
       if (primaryBlast === b) primaryBlast = activeBlasts[i - 1] || null;
       activeBlasts.splice(i, 1);
     } else if (b === primaryBlast) {
-      const fade = 1 - smoothstep(0.04, b.spec.flameEndSec, b.age);
-      brightLight = Math.max(brightLight, fade * (b.typeId === 'nuclear' ? 6.5 : 3.2));
-      blastPointLight.position.copy(b.center).add(new THREE.Vector3(0, b.radius * 0.45, 0));
+      const fadeIn = smoothstep(0.0, 0.08, b.age);
+      const fadeOut = 1 - smoothstep(b.spec.flameEndSec * 0.25, b.spec.flameEndSec * 1.15, b.age);
+      const fade = fadeIn * fadeOut;
+      const isNuc = b.typeId === 'nuclear';
+      const isFocused = b.typeId === 'focused';
+      brightLight = Math.max(brightLight, fade * (isNuc ? 10.5 : isFocused ? 7.0 : 5.5));
+      oceanBlastIntensity = Math.max(oceanBlastIntensity, fade * (isNuc ? 2.65 : isFocused ? 1.85 : 1.75));
+      oceanBlastRadius = b.renderRadius;
+      sharedSkyBlastUniforms.uBlastPos.value.copy(b.center);
+      if (isFocused) {
+        sharedSkyBlastUniforms.uBlastColor.value.setRGB(0.65, 0.80, 1.0);
+        blastPointLight.color.set('#bae6fd');
+      } else {
+        sharedSkyBlastUniforms.uBlastColor.value.setRGB(1.0, 0.44, 0.06);
+        blastPointLight.color.set('#ff8f22');
+      }
+      oceanBlastIntensity = Math.max(oceanBlastIntensity, fade * (isNuc ? 2.15 : isFocused ? 1.55 : 1.65));
+      blastPointLight.position.copy(b.center).add(new THREE.Vector3(0, b.renderRadius * 0.48, 0));
     }
   }
   blastPointLight.intensity = brightLight;
+  sharedSkyBlastUniforms.uBlastIntensity.value = oceanBlastIntensity;
+  seaMat.uniforms.uBlastRadius.value = oceanBlastRadius;
 
-  if (!state.paused && activeBlasts.length === 0 && inboundWarheads.length === 0) {
+  if (!state.paused && !externalCaptureMode && activeBlasts.length === 0 && inboundWarheads.length === 0) {
     launchInboundStrike(targetCenterForSurface(state.surface), state.surface, true);
   }
 
@@ -1649,6 +1820,87 @@ function animate(now) {
     renderer.render(volumeScene, orthoCam);
   }
 }
+
+function animate(now) {
+  requestAnimationFrame(animate);
+  if (externalCaptureMode) return;
+  const rawDt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+  lastTs = now;
+  const dt = state.paused ? 0 : rawDt * state.speed;
+  stepAndRender(rawDt, dt);
+}
+
+// Deterministic capture helper for frame-exact screenshots & 30fps video recording
+window.__shockwave = {
+  setCaptureMode(enabled) {
+    externalCaptureMode = !!enabled;
+  },
+  configure(opts = {}) {
+    Object.assign(state, opts);
+    syncUI();
+  },
+  clearAll() {
+    for (const b of activeBlasts) b.dispose();
+    activeBlasts.length = 0;
+    for (const w of inboundWarheads) {
+      scene.remove(w.line); scene.remove(w.head);
+      w.line.geometry.dispose(); w.line.material.dispose();
+      w.head.geometry.dispose(); w.head.material.dispose();
+    }
+    inboundWarheads.length = 0;
+    nuclearWaves.length = 0;
+    impactWaves.clear();
+    primaryBlast = null;
+    simClock = 0;
+  },
+  detonate(opts = {}) {
+    const x = opts.x ?? 0;
+    const y = opts.y ?? 0;
+    const z = opts.z ?? 0;
+    const surface = opts.surface ?? state.surface;
+    const typeId = opts.typeId ?? state.typeId;
+    const radius = opts.radius ?? null;
+    if (opts.clear !== false) this.clearAll();
+    spawnDetonationImmediate(new THREE.Vector3(x, y, z), surface, typeId, radius, true);
+  },
+  setCamera(pos, target) {
+    userInteracting = true;
+    camGoalPos = null;
+    camGoalTarget = null;
+    camera.position.set(pos[0], pos[1], pos[2]);
+    controls.target.set(target[0], target[1], target[2]);
+    controls.update();
+  },
+  step(dt) {
+    const steps = Math.max(1, Math.ceil(Math.abs(dt) / 0.05));
+    if (dt <= 0) {
+      stepAndRender(0.016, 0);
+      return;
+    }
+    const sub = dt / steps;
+    for (let i = 0; i < steps - 1; i++) {
+      // Advance physics without redundant intermediate GPU renders
+      simClock += sub;
+      for (let j = nuclearWaves.length - 1; j >= 0; j--) {
+        nuclearWaves[j].advance(sub);
+        if (!nuclearWaves[j].active) nuclearWaves.splice(j, 1);
+      }
+      impactWaves.advance(sub);
+      for (const b of activeBlasts) b.age += sub;
+    }
+    stepAndRender(sub, sub);
+  },
+  getState() {
+    return {
+      simClock,
+      age: primaryBlast ? primaryBlast.age : 0,
+      typeId: state.typeId,
+      waves: nuclearWaves.length,
+      impacts: impactWaves.waves.length,
+      shipY: shipTarget.position.y,
+    };
+  },
+};
 
 renderTypeButtons();
 syncUI();

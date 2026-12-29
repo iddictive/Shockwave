@@ -88,7 +88,7 @@ void testImpactWaveRingAndSlopes()
 
     impacts.Advance(1.2f);
     // Wave #0 was coalesced with 36m radius -> scale = sqrt(2), spatialScale = 2^(1/4)
-    const float r7 = 1.2f * 13.0f; // waves at x=100..700 use r=18m -> spatialScale=1
+    const float r7 = 1.2f * 11.0f; // waves at x=100..700 use r=18m -> spatialScale=1
     const auto sample = impacts.Evaluate(700.0f + r7, 0.0f);
     assert(sample.height > 0.25f);
     constexpr float eps = 0.02f;
@@ -100,7 +100,7 @@ void testImpactWaveRingAndSlopes()
     const auto ignored = impacts.Evaluate(800.0f + r7, 0.0f);
     assert(ignored.height == 0.0f);
 
-    impacts.Advance(9.0f);
+    impacts.Advance(6.0f);
     assert(!impacts.Active());
 }
 
