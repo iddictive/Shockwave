@@ -239,6 +239,9 @@ uniform float uBlastRadius;
 uniform float uWindSpeed;
 uniform sampler2D uFoamTex;
 uniform float uFogDensity;
+uniform float uRainIntensity;
+uniform float uRainPhase;
+uniform float uMarineAerosol;
 
 ${STORM_SKY_GLSL}
 
@@ -365,6 +368,29 @@ vec3 evalOceanMicroNormal(vec2 worldXZ, vec3 macroN, float timeSec, float windFa
   return normalize(vec3(macroN.x - slope.x, max(macroN.y, 0.30), macroN.z - slope.y));
 }
 
+// Port of Corsairs seaRainImpactSlope: expanding capillary meniscus ripples on the ocean surface.
+vec2 seaRainImpactSlope(vec2 worldXZ, float phase, uint salt, float footprint) {
+  const float spacing = 1.1;
+  vec2 cell = floor(worldXZ / spacing);
+  vec2 local = worldXZ - cell * spacing;
+  uvec2 key = uvec2(ivec2(cell));
+  uint h = key.x * 0x8da6b343u ^ key.y * 0xd8163841u ^ salt;
+  h ^= h >> 16u; h *= 0x7feb352du; h ^= h >> 15u; h *= 0x846ca68bu; h ^= h >> 16u;
+  vec2 center = (vec2(float(h & 65535u), float(h >> 16u)) / 65535.0 * 0.34 + 0.33) * spacing;
+  float age = fract(phase + float((h >> 8u) & 65535u) / 65535.0);
+  vec2 delta = local - center;
+  float radius = length(delta);
+  float q = radius - (0.026 + 0.275 * age);
+  const float width = 0.036;
+  const float k = 58.0;
+  float w2 = width * width + 0.20 * footprint * footprint;
+  float env = exp(-q * q / w2) * (width * inversesqrt(w2));
+  float life = smoothstep(0.0, 0.11, age) * (1.0 - smoothstep(0.30, 1.0, age));
+  float packet = k * cos(q * k) - 2.0 * q / w2 * sin(q * k);
+  float edge = 1.0 - smoothstep(0.305, 0.35, radius);
+  return (delta / max(radius, 0.001)) * (0.0022 * life * env * packet * edge);
+}
+
 float seaFresnel(float cosine) {
   float g = 1.0 - clamp(cosine, 0.0, 1.0);
   float g2 = g * g;
@@ -427,6 +453,22 @@ void main() {
   float crestChop;
   float roughVar;
   vec3 n = evalOceanMicroNormal(vWorldXZ, macroN, uTime, windFactor, dist, crestChop, roughVar);
+
+  // Subtle rain-impact capillary meniscus rings across nearby storm sea
+  float rainReturn = 0.0;
+  if (uRainIntensity > 0.01 && dist < 130.0) {
+    float fp = max(length(dFdx(vWorldXZ)), length(dFdy(vWorldXZ)));
+    float rStrength = clamp(uRainIntensity, 0.0, 1.0) * (1.0 - smoothstep(0.08, 0.28, fp)) * (1.0 - smoothstep(42.0, 130.0, dist));
+    if (rStrength > 0.002) {
+      vec2 rs = seaRainImpactSlope(vWorldXZ, uRainPhase, 0x5241494eu, fp);
+      vec2 rot = vec2(0.8 * vWorldXZ.x - 0.6 * vWorldXZ.y, 0.6 * vWorldXZ.x + 0.8 * vWorldXZ.y);
+      vec2 rs2 = seaRainImpactSlope(rot, uRainPhase + 0.37, 0x44524f50u, fp);
+      rs += vec2(0.8 * rs2.x + 0.6 * rs2.y, -0.6 * rs2.x + 0.8 * rs2.y);
+      rs = clamp(rs, vec2(-0.18), vec2(0.18)) * rStrength;
+      n = normalize(vec3(n.x - rs.x, n.y, n.z - rs.y));
+      rainReturn = 0.08 * clamp(dot(rs, rs) * 95.0, 0.0, 1.0);
+    }
+  }
 
   // Deep brooding storm ocean palette + translucent teal-emerald subsurface crest scatter
   float hNorm = clamp((vWorldPos.y + 4.5) / 15.0, 0.0, 1.0);
@@ -502,10 +544,16 @@ void main() {
     color = mix(color, foamTint, foam.a);
   }
 
-  // Seamless atmospheric storm horizon fog
-  float fogFactor = 1.0 - exp(-pow(dist * uFogDensity, 1.32));
+  // Seamless height-aware atmospheric marine aerosol horizon fog (coupled to Corsairs WeatherEngine)
+  float rainMix = clamp((uMarineAerosol - 30e-6) / 240e-6, 0.0, 1.0);
+  float scaleH = mix(200.0, 420.0, rainMix);
+  float marineCol = (scaleH * scaleH) / ((scaleH + max(uEye.y, 0.0)) * (scaleH + max(vWorldPos.y, 0.0)));
+  float aerosolFactor = uMarineAerosol * mix(marineCol, 1.0, mix(0.40, 0.75, rainMix));
+  float effFogDens = max(uFogDensity, aerosolFactor * 4.2 + 0.00042);
+  float fogFactor = 1.0 - exp(-pow(dist * effFogDens, 1.24));
   vec3 horizonDir = normalize(vec3(-eye.x, 0.0, -eye.z));
   vec3 fogCol = evalStormSky(horizonDir, uTime, uSunDir, blastSkyDir, uBlastColor, uBlastIntensity);
+  color = mix(color, vec3(0.55, 0.65, 0.76), rainReturn);
   color = mix(color, fogCol, clamp(fogFactor, 0.0, 1.0));
 
   fragColor = vec4(color, 1.0);
@@ -1351,5 +1399,243 @@ void main() {
   vec4 combined = vec4(shock.rgb + body.rgb * (1.0 - shock.a), clamp(shock.a + body.a * (1.0 - shock.a), 0.0, 1.0));
   if (combined.a <= 0.001) discard;
   fragColor = combined;
+}
+`;
+
+// ============================================================================
+// 8-Lane Coprime Storm Rain Streak Field (GLSL 300 es port of rain_field.hpp)
+// ============================================================================
+export const RAIN_FIELD_VS = /* glsl */ `
+precision highp float;
+precision highp int;
+
+out vec4 vTint;
+out vec2 vUv;
+
+uniform vec4 uLaneShift[8];
+uniform vec4 uLaneVel[8];
+uniform vec3 uEye;
+uniform vec2 uViewport;
+uniform mat4 uViewMat;
+uniform mat4 uProjMat;
+uniform float uDropCount;
+uniform float uRainAlpha;
+uniform vec3 uSkyTint;
+uniform vec3 uBlastPos;
+uniform vec3 uBlastColor;
+uniform float uBlastIntensity;
+
+uint rainMix(uint x) {
+  x ^= x >> 16u;
+  x *= 0x7feb352du;
+  x ^= x >> 15u;
+  x *= 0x846ca68bu;
+  return x ^ (x >> 16u);
+}
+
+float rainUnit(uint n) {
+  return float(n >> 8u) * (1.0 / 16777216.0);
+}
+
+void main() {
+  uint n = uint(gl_InstanceID);
+  uint lane = n & 7u;
+  vec4 lShift = uLaneShift[lane];
+  vec4 lVel = uLaneVel[lane];
+
+  uint key = rainMix(n * 747796405u + 2891336453u);
+  vec3 seed = vec3(rainUnit(key), rainUnit(rainMix(key + 1u)), rainUnit(rainMix(key + 2u)));
+  float size = rainUnit(rainMix(key + 3u));
+
+  vec3 unit = fract(seed + lShift.xyz) - 0.5;
+  vec3 head = unit * vec3(lShift.w, lVel.w, lShift.w);
+
+  float edge = 1.0 - smoothstep(0.36, 0.49, max(max(abs(unit.x), abs(unit.z)), abs(unit.y)));
+  float dist = length(head);
+  float admission = uRainAlpha * edge * smoothstep(1.2, 4.5, dist) * clamp(uDropCount - float(n), 0.0, 1.0);
+
+  if (admission <= 0.001) {
+    gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
+    vTint = vec4(0.0);
+    vUv = vec2(0.0);
+    return;
+  }
+
+  vec3 absHead = uEye + head;
+  if (absHead.y < -0.5) {
+    gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
+    vTint = vec4(0.0);
+    vUv = vec2(0.0);
+    return;
+  }
+
+  // Organic wind-gust sheet modulation breaks up uniform screen density.
+  float gust = 0.68 + 0.44 * sin(absHead.x * 0.052 + absHead.z * 0.039 + lShift.x * 6.283185)
+                          * cos(absHead.z * 0.041 - absHead.x * 0.027 + lShift.z * 6.283185);
+  admission *= clamp(gust, 0.35, 1.15);
+
+  float flutter = seed.z - 0.5;
+  float exposure = mix(0.011, 0.026, size * size);
+  vec3 vel = lVel.xyz;
+  vel.y *= 0.90 + 0.20 * seed.x;
+  vel.xz += vec2(flutter, seed.y - 0.5) * 1.8;
+
+  vec3 eyeHead = (uViewMat * vec4(head, 0.0)).xyz;
+  vec3 eyeTail = eyeHead - (uViewMat * vec4(vel, 0.0)).xyz * exposure;
+  vec4 h = uProjMat * vec4(eyeHead, 1.0);
+  vec4 t = uProjMat * vec4(eyeTail, 1.0);
+  if (min(h.w, t.w) < 0.25) {
+    gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
+    vTint = vec4(0.0);
+    vUv = vec2(0.0);
+    return;
+  }
+
+  vec2 vp = max(uViewport, vec2(1.0));
+  vec2 seg = (h.xy / h.w - t.xy / t.w) * vp * 0.5;
+  float segPx = length(seg);
+  vec2 axis = segPx > 0.001 ? seg / segPx : vec2(0.0, 1.0);
+  vec2 side = vec2(-axis.y, axis.x);
+
+  float opticalRadius = mix(0.004, 0.011, size);
+  float footprint = opticalRadius * abs(uProjMat[1][1]) * vp.y * 0.5 / h.w;
+  float blur = 1.0 - smoothstep(2.0, 7.5, dist);
+  float width = clamp(footprint + 0.45, 0.65, 1.48) + blur * 0.75;
+
+  // Quad vertex coords: position.x in [-1,1], position.y in [-1,1]
+  vec2 q = position.xy;
+  float atHead = q.y * 0.5 + 0.5;
+  gl_Position = mix(t, h, atHead);
+  gl_Position.xy += (side * (q.x * width) + axis * (q.y * 0.45)) * (2.0 / vp) * gl_Position.w;
+
+  // Blast light dynamically illuminates nearby falling rain streaks!
+  vec3 toBlast = uBlastPos + vec3(0.0, 24.0, 0.0) - absHead;
+  float bDist2 = dot(toBlast, toBlast);
+  float bAtten = 1.0 / (1.0 + bDist2 * 0.00008);
+  vec3 light = uSkyTint * mix(0.58, 0.96, size) + uBlastColor * (uBlastIntensity * bAtten * 0.68);
+
+  float alpha = admission * exp(-0.0095 * dist) * mix(0.22, 0.48, size) * (1.0 - 0.58 * blur);
+  vTint = vec4(min(light, vec3(2.2)), clamp(alpha, 0.0, 0.72));
+  vUv = vec2(q.x, atHead);
+}
+`;
+
+export const RAIN_FIELD_FS = /* glsl */ `
+precision highp float;
+in vec4 vTint;
+in vec2 vUv;
+out vec4 fragColor;
+
+void main() {
+  float across = clamp(1.0 - vUv.x * vUv.x, 0.0, 1.0);
+  float tail = smoothstep(0.0, 0.72, vUv.y);
+  float cap = 1.0 - smoothstep(0.76, 1.0, vUv.y);
+  float a = vTint.a * across * across * (0.08 + 0.92 * tail) * cap;
+  if (a <= 0.002) discard;
+  fragColor = vec4(vTint.rgb, a);
+}
+`;
+
+// ============================================================================
+// Kelvin V-Wake & Churning Stern Propeller Wash Shader
+// ============================================================================
+export const KELVIN_WAKE_VS = /* glsl */ `
+out vec2 vUv;
+out vec3 vWorldPos;
+void main() {
+  vUv = uv;
+  vec4 wp = modelMatrix * vec4(position, 1.0);
+  vWorldPos = wp.xyz;
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}
+`;
+
+export const KELVIN_WAKE_FS = /* glsl */ `
+precision highp float;
+in vec2 vUv;
+in vec3 vWorldPos;
+out vec4 fragColor;
+
+uniform float uTime;
+uniform sampler2D uFoamTex;
+uniform vec3 uBlastColor;
+uniform float uBlastIntensity;
+uniform vec3 uBlastPos;
+
+void main() {
+  // vUv.y: 0 = stern transom, 1 = far wake tail; vUv.x: 0..1 across V fan
+  float t = vUv.y;
+  float u = vUv.x * 2.0 - 1.0; // -1..+1 across fan
+  float absU = abs(u);
+
+  // Outer crisp Kelvin divergent wave arms (~19.47 deg spread baked into mesh geometry)
+  float armBand = exp(-pow((absU - 0.78) / 0.14, 2.0));
+  float cusp = 0.65 + 0.35 * sin(t * 28.0 - uTime * 5.2 + absU * 6.0);
+  float centerTrail = exp(-pow(absU / (0.28 + t * 0.12), 2.0)) * (1.0 - smoothstep(0.15, 0.92, t)) * 0.78;
+  float fadeLen = smoothstep(0.0, 0.06, t) * (1.0 - smoothstep(0.35, 1.0, t));
+
+  vec2 fuv1 = vWorldPos.xz * 0.14 + vec2(0.0, -uTime * 0.24);
+  vec2 fuv2 = vWorldPos.xz * 0.29 + vec2(uTime * 0.05, -uTime * 0.18);
+  float pat = texture(uFoamTex, fuv1).r * 0.62 + texture(uFoamTex, fuv2).r * 0.52;
+  float lacy = smoothstep(0.22, 0.76, pat);
+
+  float raw = max(armBand * cusp * 0.92, centerTrail) * fadeLen * lacy;
+  float alpha = clamp(raw * 0.86, 0.0, 0.82);
+  if (alpha <= 0.01) discard;
+
+  float bDist = length(uBlastPos - vWorldPos);
+  float bAtten = 1.0 / (1.0 + bDist * bDist * 0.00008);
+  vec3 col = mix(vec3(0.56, 0.68, 0.78), vec3(0.86, 0.93, 1.00), lacy) + uBlastColor * uBlastIntensity * bAtten * 0.22;
+  fragColor = vec4(col, alpha);
+}
+`;
+
+// ============================================================================
+// Dynamic Water-Entry Splash Crown Shader (aerated feathered fingers)
+// ============================================================================
+export const SPLASH_CROWN_VS = /* glsl */ `
+out vec2 vUv;
+out vec3 vWorldPos;
+void main() {
+  vUv = uv;
+  vec4 wp = modelMatrix * vec4(position, 1.0);
+  vWorldPos = wp.xyz;
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}
+`;
+
+export const SPLASH_CROWN_FS = /* glsl */ `
+precision highp float;
+in vec2 vUv;
+in vec3 vWorldPos;
+out vec4 fragColor;
+
+uniform float uTime;
+uniform float uLifeFrac;
+uniform float uStrength;
+uniform sampler2D uFoamTex;
+uniform vec3 uBlastColor;
+uniform float uBlastIntensity;
+
+void main() {
+  float ang = vUv.x * 6.283185;
+  float h = vUv.y; // 0 = sea surface base, 1 = flying crown tips
+
+  float fingers = 0.52 + 0.48 * sin(ang * 9.0 + sin(ang * 4.0) * 1.6) * cos(ang * 5.0 - uLifeFrac * 2.2);
+  float tipMask = 1.0 - smoothstep(0.32 + 0.44 * fingers, 0.98, h);
+  float baseMask = smoothstep(0.0, 0.14, h);
+  float env = smoothstep(0.0, 0.08, uLifeFrac) * pow(1.0 - clamp(uLifeFrac, 0.0, 1.0), 1.35);
+
+  vec2 uv1 = vec2(vUv.x * 5.0, h * 1.8 - uLifeFrac * 0.9);
+  vec2 uv2 = vec2(vUv.x * 11.0 + 0.37, h * 3.2 - uLifeFrac * 1.4);
+  float pat = texture(uFoamTex, uv1).r * 0.62 + texture(uFoamTex, uv2).r * 0.52;
+  float spray = smoothstep(0.24, 0.78, pat + (1.0 - h) * 0.28);
+
+  float alpha = clamp(baseMask * tipMask * spray * env * min(uStrength, 1.4) * 0.86, 0.0, 0.88);
+  if (alpha <= 0.01) discard;
+
+  vec3 col = mix(vec3(0.46, 0.58, 0.68), vec3(0.88, 0.94, 1.00), clamp(h * 0.55 + pat * 0.45, 0.0, 1.0));
+  col += uBlastColor * (uBlastIntensity * 0.20 * (1.0 - h * 0.5));
+  fragColor = vec4(col, alpha);
 }
 `;

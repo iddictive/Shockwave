@@ -52,10 +52,20 @@ python3 -m http.server 8080 --directory demo
   <img src="docs/assets/exploded-blast-layers.svg" alt="Exploded view of Shockwave layers from shared C++20 contract through ocean displacement, fireball raymarching, and Wilson shock dome" width="100%">
 </p>
 
-- **`include/shockwave/explosion_profiles.hpp`** — Calibration profiles (`Nuclear`, `HighExplosive`, `Cluster`, `Incendiary`, `Thermobaric`, `FocusedJet`) with matching yields, burn durations, and visual scale multipliers.
-- **`include/shockwave/sea_nuclear_wave.hpp` & `sea_impact_wave.hpp`** — Allocation-free ocean crater and dispersive wave solvers returning height, analytical normals (`slopeX`, `slopeZ`), rim foam, and wave loading.
-- **`include/shockwave/phonk_warhead.hpp`** — Two-stage tandem shaped-charge timing (`0.16 s` precursor followed by `0.22 s` delayed plasma lance) decoupled cleanly from gameplay damage ownership.
-- **`include/shockwave/metal/`** — Native Objective-C++ + Apple Metal raymarchers (`phonk_ordnance_render.hpp`, `cluster_impact_render.hpp`) with scene depth occlusion and shock refraction.
+All portable simulation headers are included from `<shockwave/shockwave.hpp>` and depend only on the C++20 standard library:
+
+| Header | Namespace | Responsibility |
+| --- | --- | --- |
+| `include/shockwave/explosion_profiles.hpp` | `shockwave` | Calibration profiles (`Nuclear`, `HighExplosive`, `Cluster`, `Incendiary`, `Thermobaric`, `FocusedJet`) with yields, burn windows, and scale multipliers |
+| `include/shockwave/sea_nuclear_wave.hpp` | `shockwave` | Allocation-free blast cavity and dispersive wave-train solver with `tanh` clamping and analytical slopes |
+| `include/shockwave/sea_impact_wave.hpp` | global | Fixed-capacity ring buffer for conventional and cluster impact wave coalescence |
+| `include/shockwave/phonk_warhead.hpp` | `storm::ship::phonk` | Two-stage tandem shaped-charge phasing (`0.16 s` precursor + `0.22 s` delayed plasma lance) |
+| `include/shockwave/weather_engine.hpp` | `shockwave::weather` | Deterministic storm-front advection, wind/rain/mist evolution, gusting, and orographic uplift/shelter |
+| `include/shockwave/rain_field.hpp` | `shockwave::rain` | 8 interleaved coprime rain populations, wind drift, camera-relative wrapping, and 336-byte `Draw` uniform |
+| `include/shockwave/atmosphere.hpp` | `shockwave::atmosphere` | Marine aerosol extinction, Rayleigh spectral transmission, first-order SH sky irradiance, and fog coupling |
+| `include/shockwave/sea_interaction.hpp` | `shockwave::sea` | Unified 6-wave Gerstner swells, hull waterline foam & Kelvin V-wake, splash crowns (`BlastSplashParams`), pressure-front skim response, and buoyancy sampling |
+| `include/shockwave/smoke_plume.hpp` | `shockwave::smoke` | Nuclear mushroom crown geometry/raymarch contract (`104` steps, `64^3` lattice, `hi.y = 4.40`), cluster smoke-flow metadata, and blackbody-to-soot thermal cooling |
+| `include/shockwave/metal/` | `storm_metal` | Native Objective-C++ + Apple Metal raymarchers (`phonk_ordnance_render.hpp`, `cluster_impact_render.hpp`) with scene depth occlusion and shock refraction |
 
 ## Quick Start
 

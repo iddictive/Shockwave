@@ -110,6 +110,25 @@
         </div>
 
         <div class="control-group">
+          <div class="group-label">Weather &amp; Atmosphere</div>
+          <div class="seg-group surface-pills" role="group" aria-label="Weather preset">
+            <button class="surf-btn weather-btn active" data-weather="clear">Clear</button>
+            <button class="surf-btn weather-btn" data-weather="squall">Squall</button>
+            <button class="surf-btn weather-btn" data-weather="storm">Storm</button>
+          </div>
+          <div class="slider-grid">
+            <label class="slider-row">
+              <div class="slider-meta"><span>Rain</span><output id="val-rain">0%</output></div>
+              <input id="ctrl-rain" type="range" min="0" max="100" step="5" value="0" />
+            </label>
+            <label class="slider-row">
+              <div class="slider-meta"><span>Aerosol Fog</span><output id="val-fog">20%</output></div>
+              <input id="ctrl-fog" type="range" min="0" max="100" step="5" value="20" />
+            </label>
+          </div>
+        </div>
+
+        <div class="control-group">
           <div class="group-label">Layers</div>
           <div class="toggles-grid">
             <label class="toggle-tile">
@@ -123,6 +142,10 @@
             <label class="toggle-tile">
               <input id="ctrl-shock" type="checkbox" checked />
               <span class="toggle-ui"><span>Shock Dome</span><span class="toggle-switch" aria-hidden="true"></span></span>
+            </label>
+            <label class="toggle-tile">
+              <input id="ctrl-rain-layer" type="checkbox" checked />
+              <span class="toggle-ui"><span>Rain Streaks</span><span class="toggle-switch" aria-hidden="true"></span></span>
             </label>
             <label class="toggle-tile">
               <input id="ctrl-cliff" type="checkbox" checked />
@@ -227,6 +250,6 @@
     <div id="copy-toast" class="portal-toast glass" hidden>Copied C++20 snippet</div>
   </div>
 
-  <script type="module" src="./app.js?v=11"></script>
+  <script type="module" src="./app.js?v=12"></script>
 </body>
 </html>

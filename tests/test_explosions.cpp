@@ -1,4 +1,4 @@
-#include <shockwave/explosions.hpp>
+#include <shockwave/shockwave.hpp>
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -150,6 +150,178 @@ void testWarheadPhasesAndExplosionSpecs()
     assert(cubeRootBlastRadius(18.0f, 750.0f, 450.0f, 1.28f) > 25.0f);
 }
 
+void testWeatherEngineAndOrography()
+{
+    using namespace shockwave::weather;
+    Conditions clear{};
+    clear.rain = 0.0f;
+    clear.mist = 0.0f;
+    Conditions rain{};
+    rain.rain = 1.0f;
+    assert(std::fabs(clear.fogDensity() - 5.0e-6f) < 1.0e-8f);
+    assert(std::fabs(rain.fogDensity() - 45.0e-6f) < 1.0e-8f);
+    assert(rain.fogDensity() > clear.fogDensity());
+
+    Engine eng;
+    eng.initialize(42u, 8u); // August peak storm season
+    eng.calendarHours = Engine::calendar(2026, 8u, 15u, 14.0f);
+    Front f{};
+    assert(eng.front(0u, f));
+    assert(f.radius > 0.0f && std::isfinite(f.x) && std::isfinite(f.z));
+    assert(!eng.front(Engine::frontCount, f));
+
+    // Verify deterministic storm request & smooth evolution
+    eng.request(0.85f, 0.70f, 26.0f, 60.0f, false, false);
+    eng.advanceHours(0.05f);
+    const auto stormSample = eng.local();
+    assert(stormSample.rain > 0.4f && stormSample.storm > 0.3f && stormSample.speed >= 0.5f && stormSample.speed <= 40.0f);
+    assert(eng.seaSwellState() > 0.0f);
+
+    // Orography: windward uplift vs leeward shelter
+    const auto oro = evaluateOrography(95.0f, 608.0f, -1.0f, 0.0f);
+    assert(oro.windwardUplift >= 0.0f && oro.leeShelter >= 0.0f);
+    const auto bay = evaluateOrography(155.0f, -895.0f, 1.0f, 0.0f);
+    assert(bay.bayMistRetention > 0.5f);
+}
+
+void testRainFieldWrappingAndLayout()
+{
+    using namespace shockwave::rain;
+    static_assert(sizeof(Draw) == 336);
+    Field field;
+    field.advance(500u, 14.0f, -6.0f);
+    const Draw d1 = field.draw(0.0f, 10.0f, 0.0f, 14.0f, -6.0f);
+    for (unsigned i = 0; i < 8; ++i) {
+        assert(d1.lanes[i].shift[0] >= 0.0f && d1.lanes[i].shift[0] <= 1.0f);
+        assert(d1.lanes[i].shift[1] >= 0.0f && d1.lanes[i].shift[1] <= 1.0f);
+        assert(d1.lanes[i].shift[2] >= 0.0f && d1.lanes[i].shift[2] <= 1.0f);
+        assert(d1.lanes[i].shift[3] == Field::spanXZ[i]);
+        assert(d1.lanes[i].velocity[1] < 0.0f);
+    }
+    // Camera jump by huge offset must remain wrapped in [0, 1]
+    const Draw dFar = field.draw(12345.6f, 99.0f, -9876.5f, 14.0f, -6.0f);
+    for (unsigned i = 0; i < 8; ++i) {
+        assert(dFar.lanes[i].shift[0] >= 0.0f && dFar.lanes[i].shift[0] <= 1.0f);
+        assert(dFar.lanes[i].shift[1] >= 0.0f && dFar.lanes[i].shift[1] <= 1.0f);
+        assert(dFar.lanes[i].shift[2] >= 0.0f && dFar.lanes[i].shift[2] <= 1.0f);
+    }
+    assert(Field::wind(99.0f) == 42.0f);
+    assert(Field::wind(NAN) == 0.0f);
+}
+
+void testAtmosphereCoupling()
+{
+    using namespace shockwave::atmosphere;
+    using namespace shockwave::weather;
+    const float clearAer = marineAerosol(5.0e-6f);
+    const float rainAer = marineAerosol(45.0e-6f);
+    assert(std::fabs(clearAer - 30.0e-6f) < 1.0e-9f);
+    assert(std::fabs(rainAer - 270.0e-6f) < 1.0e-9f);
+
+    const Vec3 tClear = spectralTransmission(10000.0f, clearAer, 0.0f, 0.0f);
+    const Vec3 tRain = spectralTransmission(10000.0f, rainAer, 0.0f, 0.0f);
+    // Green channel at 10 km: ~65% clear, ~6% heavy rain
+    assert(tClear.y > 0.55f && tClear.y < 0.72f);
+    assert(tRain.y > 0.03f && tRain.y < 0.12f);
+    assert(tClear.x > tClear.z); // Rayleigh scatters blue more than red
+
+    Conditions storm{};
+    storm.coverage = 0.95f;
+    storm.rain = 0.85f;
+    storm.storm = 0.75f;
+    const FogState fog = fromWeather(storm);
+    assert(fog.aerosolExtinction > clearAer);
+    const auto sh = evaluateSkyIrradianceSH(sunDirection(12.0f), storm);
+    const Vec3 irr = skyIrradiance({0.0f, 1.0f, 0.0f}, sh);
+    assert(irr.x > 0.0f && irr.y > 0.0f && irr.z > 0.0f);
+    const Vec3 lifted = skyReflectance({0.0f, 0.0f, 0.0f}, {0.4f, 0.3f, 0.2f}, false, sh);
+    assert(std::fabs(lifted.x - 0.4f) < 1.0e-5f);
+}
+
+void testSeaInteractionUnifiedField()
+{
+    using namespace shockwave::sea;
+    // 1. 6-wave Gerstner storm swells
+    const auto g = evaluateGerstnerOcean(15.0f, -20.0f, 2.5f, 14.0f, 1.0f);
+    assert(std::isfinite(g.dy) && std::isfinite(g.slopeX) && std::isfinite(g.slopeZ));
+    const Vec3 gn = g.normal();
+    assert(std::fabs(std::sqrt(gn.x * gn.x + gn.y * gn.y + gn.z * gn.z) - 1.0f) < 1.0e-4f);
+
+    // 2. Kelvin V-wake + hull waterline contact collar
+    const HullWakeSource hull{0.0f, 0.0f, 0.0f, 32.0f, 6.2f, 10.0f};
+    const float aft = 60.0f;
+    const float armX = hull.halfBeam * 0.55f + (hull.halfLength * 0.88f + aft) * 0.35355339f;
+    const auto wakeOnArm = evaluateKelvinWake(hull, armX, -aft, 1.0f);
+    const auto wakeFar = evaluateKelvinWake(hull, 180.0f, 180.0f, 1.0f);
+    assert(wakeOnArm.foam > 0.2f && wakeOnArm.height > 0.0f);
+    assert(wakeFar.foam == 0.0f);
+
+    // 3. Water-entry splash crown (BlastSplashParams)
+    SplashCrownSystem splashes;
+    BlastSplashParams params{};
+    params.impact = {20.0f, 0.0f, 10.0f};
+    params.radius = 22.0f;
+    params.cumulative = true;
+    splashes.trigger(params);
+    assert(splashes.active());
+    splashes.advance(0.25f);
+    const auto sp = splashes.evaluate(32.0f, 10.0f);
+    assert(std::isfinite(sp.height) && sp.foam > 0.0f);
+    splashes.advance(5.0f);
+    assert(!splashes.active());
+
+    // 4. Shockwave pressure-front water skim response
+    const auto pr = evaluatePressureWaterResponse(0.0f, 0.0f, 100.0f, 18.0f, 1.0f, 100.0f, 0.0f);
+    assert(pr.height < -0.4f);
+    const auto prRim = evaluatePressureWaterResponse(0.0f, 0.0f, 100.0f, 18.0f, 1.0f, 112.0f, 0.0f);
+    assert(prRim.foam > 0.3f);
+
+    // 5. Combined unified surface + hull buoyancy
+    std::vector<SeaNuclearWave> nw(1);
+    nw[0].x = 0.0f;
+    nw[0].z = 0.0f;
+    nw[0].active = true;
+    nw[0].Advance(2.0f);
+    SeaImpactWaves impacts;
+    impacts.Start(30.0f, 0.0f, 18.0f);
+    impacts.Advance(0.5f);
+    splashes.trigger(params);
+    splashes.advance(0.15f);
+    const PressureFrontInput pf{0.0f, 0.0f, 80.0f, 16.0f, 0.8f};
+    const auto pose = sampleHullBuoyancy(
+        [&](float qx, float qz) {
+            return evaluateUnifiedSeaSurface(qx, qz, 2.0f, 14.0f, nw, impacts, &hull, &splashes, &pf, true);
+        },
+        48.0f, 0.0f, 0.4f);
+    assert(std::isfinite(pose.heaveY) && std::isfinite(pose.pitchRad) && std::isfinite(pose.rollRad));
+    assert(std::fabs(pose.pitchRad) <= 0.34f && std::fabs(pose.rollRad) <= 0.32f);
+}
+
+void testSmokePlumeDescriptors()
+{
+    using namespace shockwave::smoke;
+    static_assert(NuclearCrownSpec::raymarchSteps == 104);
+    static_assert(NuclearCrownSpec::noiseGridSize == 64);
+    static_assert(NuclearCrownSpec::boxMax.y == 4.40f);
+    assert(NuclearCrownSpec::fitsCeiling(0.5f));
+    assert(NuclearCrownSpec::fitsCeiling(4.0f));
+    assert(NuclearCrownSpec::fitsCeiling(8.9f));
+
+    const SmokeFlowDescriptor flow{};
+    assert(flow.unpackedBytes == 163840);
+    assert(flow.keyDigest == 0xa65e46359990ed90ULL);
+
+    const RGB cool = evaluateBlackbodyRamp(0.2f);
+    const RGB hot = evaluateBlackbodyRamp(1.6f);
+    assert(hot.r > cool.r && hot.b > cool.b);
+
+    const auto early = evaluateThermalDissipation(0.2f, 1.35f, 5.8f, 13.4f);
+    const auto late = evaluateThermalDissipation(10.0f, 1.35f, 5.8f, 13.4f);
+    assert(early.thermalTemp > late.thermalTemp);
+    assert(early.emission.r > 0.5f && late.emission.r == 0.0f);
+    assert(late.riseRatio > early.riseRatio);
+}
+
 } // namespace
 
 int main()
@@ -158,6 +330,11 @@ int main()
     testNuclearWaveAccumulatorSaturation();
     testImpactWaveRingAndSlopes();
     testWarheadPhasesAndExplosionSpecs();
+    testWeatherEngineAndOrography();
+    testRainFieldWrappingAndLayout();
+    testAtmosphereCoupling();
+    testSeaInteractionUnifiedField();
+    testSmokePlumeDescriptors();
     std::printf("All shockwave tests passed.\n");
     return 0;
 }

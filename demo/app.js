@@ -4,10 +4,14 @@ import {
   EXPLOSION_SPECS,
   IMPACT_WAVE_CONSTANTS,
   NUCLEAR_WAVE_CONSTANTS,
+  RAIN_LIMIT,
+  RainField,
   SeaImpactWaves,
   SeaNuclearWave,
+  SplashCrownSystem,
   SurfaceKind,
   WarheadWire,
+  WeatherEngine,
   clamp,
   evaluateNuclearState,
   evaluateSeaNuclearWave,
@@ -24,13 +28,19 @@ import {
   FULLSCREEN_BLIT_VS,
   HDR_COPY_FS,
   IMPACT_VOLUME_FS,
+  KELVIN_WAKE_FS,
+  KELVIN_WAKE_VS,
   NUCLEAR_VOLUME_FS,
   OCEAN_FS,
   OCEAN_VS,
+  RAIN_FIELD_FS,
+  RAIN_FIELD_VS,
   SHIP_WAKE_FS,
   SHIP_WAKE_VS,
   SKY_FS,
   SKY_VS,
+  SPLASH_CROWN_FS,
+  SPLASH_CROWN_VS,
   VOLUME_PROXY_VS,
 } from './shaders.js';
 
@@ -38,6 +48,12 @@ import {
 // State & Presets
 // ============================================================================
 const ORDER = ['thermobaric', 'he', 'cluster', 'incendiary', 'focused', 'nuclear'];
+const WEATHER_PRESETS = {
+  clear: { rain: 0, mist: 20, storm: 0.0, windSpeed: 12 },
+  squall: { rain: 50, mist: 45, storm: 0.35, windSpeed: 20 },
+  storm: { rain: 95, mist: 75, storm: 0.85, windSpeed: 28 },
+};
+
 const DEFAULT_PARAMS = {
   typeId: 'thermobaric',
   surface: SurfaceKind.Sea,
@@ -47,9 +63,13 @@ const DEFAULT_PARAMS = {
   subCount: 8,
   pitchDeg: 52,
   windSpeed: 12,
+  weatherPreset: 'clear',
+  rainPct: 0,
+  fogPct: 20,
   speed: 1.0,
   showWaves: true,
   showApproach: true,
+  showRain: true,
   showWire: false,
   showShock: true,
   showCliff: true,
@@ -71,7 +91,8 @@ const dom = {
   pickerDot: document.getElementById('type-picker-dot'),
   pickerName: document.getElementById('type-picker-name'),
   typePortalMenu: document.getElementById('type-portal-menu'),
-  surfBtns: [...document.querySelectorAll('.surf-btn')],
+  surfBtns: [...document.querySelectorAll('.surf-btn:not(.weather-btn)')],
+  weatherBtns: [...document.querySelectorAll('.weather-btn')],
   camBtns: [...document.querySelectorAll('[data-cam]')],
   btnReplay: document.getElementById('btn-replay'),
   btnPause: document.getElementById('btn-pause'),
@@ -106,8 +127,13 @@ const dom = {
   rowAngle: document.getElementById('row-angle'),
   ctrlWind: document.getElementById('ctrl-wind'),
   valWind: document.getElementById('val-wind'),
+  ctrlRain: document.getElementById('ctrl-rain'),
+  valRain: document.getElementById('val-rain'),
+  ctrlFog: document.getElementById('ctrl-fog'),
+  valFog: document.getElementById('val-fog'),
   ctrlWaves: document.getElementById('ctrl-waves'),
   ctrlApproach: document.getElementById('ctrl-approach'),
+  ctrlRainLayer: document.getElementById('ctrl-rain-layer'),
   ctrlWire: document.getElementById('ctrl-wire'),
   ctrlShock: document.getElementById('ctrl-shock'),
   ctrlCliff: document.getElementById('ctrl-cliff'),
@@ -743,6 +769,9 @@ const seaMat = new THREE.ShaderMaterial({
     uWindSpeed: { value: state.windSpeed },
     uFoamTex: { value: foamTex },
     uFogDensity: { value: STORM_FOG_DENSITY },
+    uRainIntensity: { value: 0.0 },
+    uRainPhase: { value: 0.0 },
+    uMarineAerosol: { value: 30e-6 },
   },
 });
 const seaMesh = new THREE.Mesh(seaGeo, seaMat);
@@ -1269,6 +1298,138 @@ function buildReferenceVessel() {
 const shipTarget = buildReferenceVessel();
 scene.add(shipTarget);
 
+// Trailing Kelvin V-wake fan behind the destroyer stern (world-space height-conformed)
+const WAKE_SEG_X = 18;
+const WAKE_SEG_Z = 20;
+const wakeGeo = new THREE.PlaneGeometry(1, 1, WAKE_SEG_X, WAKE_SEG_Z);
+const wakePos = wakeGeo.attributes.position;
+const wakeUv = wakeGeo.attributes.uv;
+for (let i = 0; i < wakePos.count; i++) {
+  const u = wakeUv.getX(i); // 0..1 across V
+  const v = 1.0 - wakeUv.getY(i); // 0 = stern, 1 = far tail
+  wakeUv.setXY(i, u, v);
+}
+const wakeMat = new THREE.ShaderMaterial({
+  glslVersion: THREE.GLSL3,
+  vertexShader: KELVIN_WAKE_VS,
+  fragmentShader: KELVIN_WAKE_FS,
+  transparent: true,
+  depthWrite: false,
+  side: THREE.DoubleSide,
+  uniforms: {
+    uTime: sharedSkyBlastUniforms.uTime,
+    uFoamTex: { value: foamTex },
+    uBlastColor: sharedSkyBlastUniforms.uBlastColor,
+    uBlastIntensity: sharedSkyBlastUniforms.uBlastIntensity,
+    uBlastPos: sharedSkyBlastUniforms.uBlastPos,
+  },
+});
+const kelvinWakeMesh = new THREE.Mesh(wakeGeo, wakeMat);
+kelvinWakeMesh.frustumCulled = false;
+kelvinWakeMesh.renderOrder = 2;
+scene.add(kelvinWakeMesh);
+
+// 8-lane coprime GPU storm rain streaks (port of rain_field.hpp)
+const weatherEngine = new WeatherEngine();
+weatherEngine.snap({ rain: 0, mist: 0.2, storm: 0, speed: state.windSpeed });
+const rainField = new RainField();
+const rainLaneShifts = Array.from({ length: 8 }, () => new THREE.Vector4());
+const rainLaneVels = Array.from({ length: 8 }, () => new THREE.Vector4());
+const rainGeo = new THREE.InstancedBufferGeometry();
+rainGeo.copy(new THREE.PlaneGeometry(2, 2));
+rainGeo.instanceCount = RAIN_LIMIT;
+const rainMat = new THREE.ShaderMaterial({
+  glslVersion: THREE.GLSL3,
+  vertexShader: RAIN_FIELD_VS,
+  fragmentShader: RAIN_FIELD_FS,
+  transparent: true,
+  depthWrite: false,
+  depthTest: true,
+  side: THREE.DoubleSide,
+  uniforms: {
+    uLaneShift: { value: rainLaneShifts },
+    uLaneVel: { value: rainLaneVels },
+    uEye: sharedSkyBlastUniforms.uEye,
+    uViewport: { value: new THREE.Vector2(1280, 720) },
+    uViewMat: { value: new THREE.Matrix4() },
+    uProjMat: { value: new THREE.Matrix4() },
+    uDropCount: { value: RAIN_LIMIT },
+    uRainAlpha: { value: 0.0 },
+    uSkyTint: { value: new THREE.Color(0.55, 0.68, 0.84) },
+    uBlastPos: sharedSkyBlastUniforms.uBlastPos,
+    uBlastColor: sharedSkyBlastUniforms.uBlastColor,
+    uBlastIntensity: sharedSkyBlastUniforms.uBlastIntensity,
+  },
+});
+const rainMesh = new THREE.Mesh(rainGeo, rainMat);
+rainMesh.frustumCulled = false;
+rainMesh.renderOrder = 5;
+rainMesh.visible = false;
+scene.add(rainMesh);
+
+// Dynamic 3D water-entry splash crowns
+const splashSystem = new SplashCrownSystem();
+const activeSplashMeshes = [];
+const splashCrownGeo = new THREE.CylinderGeometry(1.42, 0.72, 1.0, 40, 1, true);
+splashCrownGeo.translate(0, 0.5, 0);
+
+function spawnSplashCrownMesh(x, z, radius, strength = 1.0) {
+  const r = clamp(radius * 0.72, 6.0, 42.0);
+  const life = clamp(1.5 + r * 0.045, 1.7, 3.8);
+  const peakH = clamp(Math.sqrt(radius) * 2.15 * strength, 4.5, 28.0);
+  const mat = new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    vertexShader: SPLASH_CROWN_VS,
+    fragmentShader: SPLASH_CROWN_FS,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    uniforms: {
+      uTime: sharedSkyBlastUniforms.uTime,
+      uLifeFrac: { value: 0.0 },
+      uStrength: { value: strength },
+      uFoamTex: { value: foamTex },
+      uBlastColor: sharedSkyBlastUniforms.uBlastColor,
+      uBlastIntensity: sharedSkyBlastUniforms.uBlastIntensity,
+    },
+  });
+  const mesh = new THREE.Mesh(splashCrownGeo, mat);
+  mesh.position.set(x, -0.4, z);
+  mesh.renderOrder = 3;
+  scene.add(mesh);
+  activeSplashMeshes.push({ x, z, radius: r, peakH, life, age: 0, mesh, mat });
+  if (activeSplashMeshes.length > 10) {
+    const oldest = activeSplashMeshes.shift();
+    scene.remove(oldest.mesh);
+    oldest.mat.dispose();
+  }
+}
+
+function getShipWakeSource() {
+  return {
+    x: shipTarget.position.x,
+    z: shipTarget.position.z,
+    headingRad: shipTarget.userData.heading ?? 0.62,
+    halfLength: 32.0,
+    halfBeam: 6.2,
+    speedMps: 9.5,
+  };
+}
+
+function getActivePressureFront() {
+  if (!primaryBlast || primaryBlast.typeId !== 'nuclear' || !state.showShock || primaryBlast.age > 5.0) return null;
+  const ns = evaluateNuclearState(primaryBlast.tier, primaryBlast.age, primaryBlast.surface);
+  const fade = smoothstep(0.0, 0.14, primaryBlast.age) * (1.0 - smoothstep(2.0, 5.0, primaryBlast.age));
+  if (fade <= 0.01) return null;
+  return {
+    x: primaryBlast.center.x,
+    z: primaryBlast.center.z,
+    frontRadius: ns.pressureFrontM * 0.42,
+    width: Math.max(14.0, ns.radiusM * 0.08),
+    strength: fade * 0.95,
+  };
+}
+
 // Tactical Target Aim Reticle + Approach Preview Line
 function buildAimReticle() {
   const g = new THREE.Group();
@@ -1503,6 +1664,8 @@ class VolumetricBlast {
           const pt = this.center.clone().add(s.offset);
           if (this.surface === SurfaceKind.Sea && state.showWaves) {
             impactWaves.start(pt.x, pt.z, this.radius, 1.0);
+            splashSystem.trigger(pt.x, pt.z, this.radius * 0.72, 1.0);
+            spawnSplashCrownMesh(pt.x, pt.z, this.radius * 0.68, 0.95);
           }
           spawnDetonationImmediate(pt, this.surface, 'he', this.radius * 0.55, false);
         }
@@ -1610,9 +1773,12 @@ function spawnDetonationImmediate(point, surface, typeIdOverride = null, radiusO
         }
       }
       nuclearWaves.push(new SeaNuclearWave(point.x, point.z, state.waveScale));
+      splashSystem.trigger(point.x, point.z, radius * 0.42, 1.25);
     } else if (typeId !== 'cluster') {
       const strength = typeId === 'focused' ? 2.15 : typeId === 'thermobaric' ? 1.55 : 1.0;
       impactWaves.start(point.x, point.z, radius, strength);
+      splashSystem.trigger(point.x, point.z, radius, strength);
+      spawnSplashCrownMesh(point.x, point.z, radius, typeId === 'focused' ? 1.35 : 1.05);
     }
   }
 }
@@ -1747,11 +1913,13 @@ function frameCamera(snap = false) {
 // ============================================================================
 function updateSeaMesh(timeSec) {
   const useWaves = state.showWaves;
-  const wind = state.windSpeed;
+  const wind = weatherEngine.gustSpeed();
+  const hullWake = getShipWakeSource();
+  const pressureFront = getActivePressureFront();
 
   for (let i = 0; i < seaPos.count; i++) {
     const rx = seaRestX[i], rz = seaRestZ[i];
-    const s = evaluateSeaSurfaceAt(rx, rz, timeSec, wind, nuclearWaves, impactWaves, useWaves);
+    const s = evaluateSeaSurfaceAt(rx, rz, timeSec, wind, nuclearWaves, impactWaves, useWaves, hullWake, splashSystem, pressureFront);
     seaPos.setXYZ(i, rx + s.dx, s.dy, rz + s.dz);
     seaFoam[i] = s.foam;
     seaWaveLoad[i] = s.load;
@@ -1768,6 +1936,9 @@ function updateSeaMesh(timeSec) {
   sharedSkyBlastUniforms.uTime.value = timeSec;
   sharedSkyBlastUniforms.uEye.value.copy(camera.position);
   seaMat.uniforms.uWindSpeed.value = wind;
+  seaMat.uniforms.uRainIntensity.value = state.showRain ? weatherEngine.rain : 0.0;
+  seaMat.uniforms.uRainPhase.value = (timeSec * 1.15) % 1.0;
+  seaMat.uniforms.uMarineAerosol.value = weatherEngine.aerosol();
 
   // 4-point physical buoyancy sampling (bow, stern, port, starboard) so destroyer pitches/rolls naturally!
   const sx = shipTarget.position.x, sz = shipTarget.position.z;
@@ -1775,10 +1946,10 @@ function updateSeaMesh(timeSec) {
   const fx = Math.sin(heading), fz = Math.cos(heading);
   const rx = Math.cos(heading), rz = -Math.sin(heading);
 
-  const bowPt = evaluateSeaSurfaceAt(sx + fx * 22, sz + fz * 22, timeSec, wind, nuclearWaves, impactWaves, useWaves);
-  const sternPt = evaluateSeaSurfaceAt(sx - fx * 22, sz - fz * 22, timeSec, wind, nuclearWaves, impactWaves, useWaves);
-  const portPt = evaluateSeaSurfaceAt(sx - rx * 6, sz - rz * 6, timeSec, wind, nuclearWaves, impactWaves, useWaves);
-  const stbdPt = evaluateSeaSurfaceAt(sx + rx * 6, sz + rz * 6, timeSec, wind, nuclearWaves, impactWaves, useWaves);
+  const bowPt = evaluateSeaSurfaceAt(sx + fx * 22, sz + fz * 22, timeSec, wind, nuclearWaves, impactWaves, useWaves, null, splashSystem, pressureFront);
+  const sternPt = evaluateSeaSurfaceAt(sx - fx * 22, sz - fz * 22, timeSec, wind, nuclearWaves, impactWaves, useWaves, null, splashSystem, pressureFront);
+  const portPt = evaluateSeaSurfaceAt(sx - rx * 6, sz - rz * 6, timeSec, wind, nuclearWaves, impactWaves, useWaves, null, splashSystem, pressureFront);
+  const stbdPt = evaluateSeaSurfaceAt(sx + rx * 6, sz + rz * 6, timeSec, wind, nuclearWaves, impactWaves, useWaves, null, splashSystem, pressureFront);
 
   const avgH = (bowPt.dy + sternPt.dy + portPt.dy + stbdPt.dy) * 0.25;
   const pitch = clamp(-Math.atan2(bowPt.dy - sternPt.dy, 44.0) * 0.92, -0.34, 0.34);
@@ -1787,6 +1958,23 @@ function updateSeaMesh(timeSec) {
   shipTarget.position.y = avgH - 0.15;
   shipTarget.rotation.order = 'YXZ';
   shipTarget.rotation.set(pitch, heading, roll);
+
+  // Conform trailing Kelvin V-wake ribbon to live wave surface behind stern
+  const sternX = sx - fx * 29.0;
+  const sternZ = sz - fz * 29.0;
+  const wakeLen = 175.0;
+  const kelvinTan = 0.35355339;
+  for (let i = 0; i < wakePos.count; i++) {
+    const u = wakeUv.getX(i) * 2.0 - 1.0;
+    const t = wakeUv.getY(i);
+    const aft = t * wakeLen;
+    const halfW = 6.2 + aft * kelvinTan * 1.18;
+    const wx = sternX - fx * aft + rx * (u * halfW);
+    const wz = sternZ - fz * aft + rz * (u * halfW);
+    const wy = evaluateSeaSurfaceAt(wx, wz, timeSec, wind, nuclearWaves, impactWaves, useWaves, null, null, pressureFront).dy + 0.36;
+    wakePos.setXYZ(i, wx, wy, wz);
+  }
+  wakePos.needsUpdate = true;
 }
 
 // ============================================================================
@@ -2049,6 +2237,7 @@ function syncUI() {
   }
 
   for (const b of dom.surfBtns) b.classList.toggle('active', Number(b.dataset.surf) === state.surface);
+  for (const b of dom.weatherBtns) b.classList.toggle('active', b.dataset.weather === state.weatherPreset);
   for (const b of dom.camBtns) b.classList.toggle('active', b.dataset.cam === state.camMode);
 
   dom.rowTier.hidden = !isNuc;
@@ -2069,6 +2258,10 @@ function syncUI() {
   dom.valAngle.textContent = `${state.pitchDeg}°`;
   dom.ctrlWind.value = String(state.windSpeed);
   dom.valWind.textContent = `${state.windSpeed} m/s`;
+  dom.ctrlRain.value = String(state.rainPct);
+  dom.valRain.textContent = `${state.rainPct}%`;
+  dom.ctrlFog.value = String(state.fogPct);
+  dom.valFog.textContent = `${state.fogPct}%`;
   dom.ctrlSpeed.value = state.speed.toFixed(1);
   dom.valSpeed.textContent = `${state.speed.toFixed(1)}×`;
   dom.ctrlMobSpeed.value = state.speed.toFixed(1);
@@ -2076,9 +2269,18 @@ function syncUI() {
 
   dom.ctrlWaves.checked = state.showWaves;
   dom.ctrlApproach.checked = state.showApproach;
+  dom.ctrlRainLayer.checked = state.showRain;
   dom.ctrlWire.checked = state.showWire;
   dom.ctrlShock.checked = state.showShock;
   dom.ctrlCliff.checked = state.showCliff;
+
+  const wp = WEATHER_PRESETS[state.weatherPreset];
+  weatherEngine.setTargets({
+    rain: state.rainPct / 100,
+    mist: state.fogPct / 100,
+    storm: wp ? wp.storm : Math.max(0, (state.rainPct - 40) / 60),
+    speed: state.windSpeed,
+  });
   cliff.group.visible = state.showCliff || state.surface === SurfaceKind.Land;
   cliff.deckMesh.visible = state.surface === SurfaceKind.Land;
   shipTarget.visible = true;
@@ -2176,6 +2378,18 @@ const auto ripple = impacts.Evaluate(queryX, queryZ);`;
 for (const b of dom.surfBtns) {
   b.addEventListener('click', () => { state.surface = Number(b.dataset.surf); syncUI(); resetPrimaryBlast(); });
 }
+for (const b of dom.weatherBtns) {
+  b.addEventListener('click', () => {
+    const key = b.dataset.weather;
+    const preset = WEATHER_PRESETS[key];
+    if (!preset) return;
+    state.weatherPreset = key;
+    state.rainPct = preset.rain;
+    state.fogPct = preset.mist;
+    state.windSpeed = preset.windSpeed;
+    syncUI();
+  });
+}
 for (const b of dom.camBtns) {
   b.addEventListener('click', () => { state.camMode = b.dataset.cam; syncUI(); frameCamera(false); });
 }
@@ -2228,9 +2442,12 @@ dom.ctrlWscale.addEventListener('input', () => { state.waveScale = Number(dom.ct
 dom.ctrlRadius.addEventListener('input', () => { state.radius = Number(dom.ctrlRadius.value); syncUI(); });
 dom.ctrlCount.addEventListener('input', () => { state.subCount = Number(dom.ctrlCount.value); syncUI(); });
 dom.ctrlAngle.addEventListener('input', () => { state.pitchDeg = Number(dom.ctrlAngle.value); syncUI(); });
-dom.ctrlWind.addEventListener('input', () => { state.windSpeed = Number(dom.ctrlWind.value); syncUI(); });
+dom.ctrlWind.addEventListener('input', () => { state.windSpeed = Number(dom.ctrlWind.value); state.weatherPreset = 'custom'; syncUI(); });
+dom.ctrlRain.addEventListener('input', () => { state.rainPct = Number(dom.ctrlRain.value); state.weatherPreset = 'custom'; syncUI(); });
+dom.ctrlFog.addEventListener('input', () => { state.fogPct = Number(dom.ctrlFog.value); state.weatherPreset = 'custom'; syncUI(); });
 dom.ctrlWaves.addEventListener('change', () => { state.showWaves = dom.ctrlWaves.checked; syncUI(); });
 dom.ctrlApproach.addEventListener('change', () => { state.showApproach = dom.ctrlApproach.checked; syncUI(); });
+dom.ctrlRainLayer.addEventListener('change', () => { state.showRain = dom.ctrlRainLayer.checked; syncUI(); });
 dom.ctrlWire.addEventListener('change', () => { state.showWire = dom.ctrlWire.checked; syncUI(); });
 dom.ctrlShock.addEventListener('change', () => { state.showShock = dom.ctrlShock.checked; syncUI(); });
 dom.ctrlCliff.addEventListener('change', () => { state.showCliff = dom.ctrlCliff.checked; syncUI(); });
@@ -2375,11 +2592,52 @@ function stepAndRender(rawDt, dt) {
       if (!nuclearWaves[i].active) nuclearWaves.splice(i, 1);
     }
     impactWaves.advance(dt);
+    splashSystem.advance(dt);
+    weatherEngine.advance(dt);
+    const [wx, wz] = weatherEngine.windXZ();
+    rainField.advance(dt, wx, wz);
+
+    for (let i = activeSplashMeshes.length - 1; i >= 0; i--) {
+      const sm = activeSplashMeshes[i];
+      sm.age += dt;
+      if (sm.age >= sm.life) {
+        scene.remove(sm.mesh);
+        sm.mat.dispose();
+        activeSplashMeshes.splice(i, 1);
+        continue;
+      }
+      const u = sm.age / sm.life;
+      const rad = sm.radius * (0.35 + 0.92 * Math.sqrt(u));
+      const h = sm.peakH * Math.sin(Math.min(1, u * 1.45) * Math.PI * 0.5) * Math.pow(1 - u, 0.72);
+      sm.mesh.scale.set(rad, Math.max(0.5, h), rad);
+      sm.mat.uniforms.uLifeFrac.value = u;
+    }
   }
 
   camera.updateMatrixWorld();
   tmpInvVP.multiplyMatrices(camera.matrixWorld, camera.projectionMatrixInverse);
   renderer.getDrawingBufferSize(tmpViewport);
+
+  // Update 8-lane coprime GPU rain streaks
+  const [rwx, rwz] = weatherEngine.windXZ();
+  const rainActive = state.showRain && weatherEngine.rain > 0.01;
+  rainMesh.visible = rainActive;
+  if (rainActive) {
+    rainField.packUniforms(
+      camera.position.x,
+      camera.position.y,
+      camera.position.z,
+      rwx,
+      rwz,
+      rainLaneShifts,
+      rainLaneVels
+    );
+    rainMat.uniforms.uViewport.value.copy(tmpViewport);
+    rainMat.uniforms.uViewMat.value.copy(camera.matrixWorldInverse);
+    rainMat.uniforms.uProjMat.value.copy(camera.projectionMatrix);
+    rainMat.uniforms.uRainAlpha.value = clamp(weatherEngine.rain * 1.05, 0, 1);
+    rainMat.uniforms.uDropCount.value = Math.round(RAIN_LIMIT * (0.25 + 0.75 * weatherEngine.rain));
+  }
 
   let brightLight = 0;
   let oceanBlastIntensity = 0;
@@ -2468,8 +2726,24 @@ window.__shockwave = {
     externalCaptureMode = !!enabled;
   },
   configure(opts = {}) {
+    if (opts.weatherPreset && WEATHER_PRESETS[opts.weatherPreset]) {
+      const p = WEATHER_PRESETS[opts.weatherPreset];
+      state.weatherPreset = opts.weatherPreset;
+      state.rainPct = p.rain;
+      state.fogPct = p.mist;
+      state.windSpeed = p.windSpeed;
+    }
     Object.assign(state, opts);
     syncUI();
+    if (opts.snapWeather) {
+      const wp = WEATHER_PRESETS[state.weatherPreset];
+      weatherEngine.snap({
+        rain: state.rainPct / 100,
+        mist: state.fogPct / 100,
+        storm: wp ? wp.storm : Math.max(0, (state.rainPct - 40) / 60),
+        speed: state.windSpeed,
+      });
+    }
   },
   clearAll() {
     for (const b of activeBlasts) b.dispose();
@@ -2482,6 +2756,12 @@ window.__shockwave = {
     inboundWarheads.length = 0;
     nuclearWaves.length = 0;
     impactWaves.clear();
+    splashSystem.clear();
+    for (const sm of activeSplashMeshes) {
+      scene.remove(sm.mesh);
+      sm.mat.dispose();
+    }
+    activeSplashMeshes.length = 0;
     primaryBlast = null;
     simClock = 0;
   },
@@ -2522,6 +2802,25 @@ window.__shockwave = {
         if (!nuclearWaves[j].active) nuclearWaves.splice(j, 1);
       }
       impactWaves.advance(sub);
+      splashSystem.advance(sub);
+      weatherEngine.advance(sub);
+      const [swx, swz] = weatherEngine.windXZ();
+      rainField.advance(sub, swx, swz);
+      for (let j = activeSplashMeshes.length - 1; j >= 0; j--) {
+        const sm = activeSplashMeshes[j];
+        sm.age += sub;
+        if (sm.age >= sm.life) {
+          scene.remove(sm.mesh);
+          sm.mat.dispose();
+          activeSplashMeshes.splice(j, 1);
+          continue;
+        }
+        const u = sm.age / sm.life;
+        const rad = sm.radius * (0.35 + 0.92 * Math.sqrt(u));
+        const h = sm.peakH * Math.sin(Math.min(1, u * 1.45) * Math.PI * 0.5) * Math.pow(1 - u, 0.72);
+        sm.mesh.scale.set(rad, Math.max(0.5, h), rad);
+        sm.mat.uniforms.uLifeFrac.value = u;
+      }
       for (const b of activeBlasts) b.age += sub;
     }
     stepAndRender(sub, sub);

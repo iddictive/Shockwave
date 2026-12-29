@@ -699,8 +699,19 @@ export class SeaImpactWaves {
   }
 }
 
-// Single source of truth for combined Gerstner storm ocean + blast wave surface
-export function evaluateSeaSurfaceAt(x, z, timeSec, windSpeed, nuclearWaves, impactWaves, useBlastWaves = true) {
+// Single source of truth for combined Gerstner storm ocean + blast wave + wake + splash + pressure-front surface
+export function evaluateSeaSurfaceAt(
+  x,
+  z,
+  timeSec,
+  windSpeed,
+  nuclearWaves,
+  impactWaves,
+  useBlastWaves = true,
+  hullWake = null,
+  splashSystem = null,
+  pressureFront = null
+) {
   const farDist = Math.abs(x) + Math.abs(z);
   const swellFade = farDist < 780 ? 1.0 : Math.max(0.0, 1.0 - (farDist - 780) / 1450);
   const g = evaluateGerstnerOcean(x, z, timeSec, windSpeed, swellFade);
@@ -714,7 +725,7 @@ export function evaluateSeaSurfaceAt(x, z, timeSec, windSpeed, nuclearWaves, imp
   let load = g.steepness * 0.28;
   const steepness = g.steepness;
 
-  if (useBlastWaves && (nuclearWaves.length > 0 || impactWaves.active())) {
+  if (useBlastWaves && (nuclearWaves.length > 0 || impactWaves.active() || (pressureFront && pressureFront.strength > 0.001))) {
     if (nuclearWaves.length > 0) {
       const acc = { height: 0, dx: 0, dz: 0, slopeX: 0, slopeZ: 0, foam: 0, load: 0 };
       for (let k = 0; k < nuclearWaves.length; k++) {
@@ -746,9 +757,320 @@ export function evaluateSeaSurfaceAt(x, z, timeSec, windSpeed, nuclearWaves, imp
       foam = Math.max(foam, imp.foam);
       load = Math.max(load, clamp(Math.abs(imp.height) / 1.4, 0, 0.95));
     }
+    if (pressureFront && pressureFront.strength > 0.001) {
+      const pr = evaluatePressureWaterResponse(
+        pressureFront.x,
+        pressureFront.z,
+        pressureFront.frontRadius,
+        pressureFront.width,
+        pressureFront.strength,
+        x,
+        z
+      );
+      dy += pr.height;
+      slopeX += pr.slopeX;
+      slopeZ += pr.slopeZ;
+      foam = Math.max(foam, pr.foam);
+    }
+  }
+
+  if (hullWake && hullWake.speedMps > 0.1) {
+    const wk = evaluateKelvinWake(hullWake, x, z, timeSec);
+    dy += wk.height;
+    slopeX += wk.slopeX;
+    slopeZ += wk.slopeZ;
+    foam = Math.max(foam, wk.foam);
+  }
+
+  if (splashSystem && splashSystem.active()) {
+    const sp = splashSystem.evaluate(x, z);
+    dy += sp.height;
+    slopeX += sp.slopeX;
+    slopeZ += sp.slopeZ;
+    foam = Math.max(foam, sp.foam);
   }
 
   return { dx, dy, dz, slopeX, slopeZ, foam: clamp(foam, 0, 1), load: clamp(load, 0, 1), steepness };
+}
+
+// ============================================================================
+// Corsairs Weather Engine, 8-Lane Coprime Rain Field & Marine Aerosol Optics
+// ============================================================================
+export function weatherFogDensity(rain = 0, mist = 0) {
+  return 0.000005 + 0.00004 * clamp(rain, 0, 1) + 0.000018 * clamp(mist, 0, 1) * (1 - clamp(rain, 0, 1));
+}
+
+export function marineAerosol(density) {
+  return Number.isFinite(density) && density > 0 ? density * 6.0 : 0.0;
+}
+
+export function marineColumn(aerosol, eyeY, endY) {
+  const rain = clamp((aerosol - 30e-6) / 240e-6, 0, 1);
+  const H = 200.0 + (420.0 - 200.0) * rain;
+  const marine = (H * H) / ((H + Math.max(eyeY, 0)) * (H + Math.max(endY, 0)));
+  return aerosol * (marine + (1.0 - marine) * (0.40 + 0.35 * rain));
+}
+
+export class WeatherEngine {
+  constructor() {
+    this.coverage = 0.58;
+    this.rain = 0.0;
+    this.storm = 0.0;
+    this.mist = 0.20;
+    this.speed = 12.0;
+    this.angle = 0.54;
+    this.targetRain = 0.0;
+    this.targetStorm = 0.0;
+    this.targetMist = 0.20;
+    this.targetSpeed = 12.0;
+    this.clock = 0.0;
+  }
+
+  setTargets({ rain = this.targetRain, storm = this.targetStorm, mist = this.targetMist, speed = this.targetSpeed } = {}) {
+    this.targetRain = clamp(rain, 0, 1);
+    this.targetStorm = clamp(storm, 0, 1);
+    this.targetMist = clamp(mist, 0, 1);
+    this.targetSpeed = clamp(speed, 0, 40);
+  }
+
+  snap(opts = {}) {
+    this.setTargets(opts);
+    this.rain = this.targetRain;
+    this.storm = this.targetStorm;
+    this.mist = this.targetMist;
+    this.speed = this.targetSpeed;
+    this.coverage = clamp(0.45 + Math.max(this.rain, this.storm) * 0.50, 0.2, 1.0);
+  }
+
+  advance(dt) {
+    if (!(dt > 0) || !Number.isFinite(dt)) return;
+    this.clock += dt;
+    const k = 1 - Math.exp(-dt * 2.2);
+    this.rain += (this.targetRain - this.rain) * k;
+    this.storm += (this.targetStorm - this.storm) * k;
+    this.mist += (this.targetMist - this.mist) * k;
+    this.speed += (this.targetSpeed - this.speed) * k;
+    this.coverage = clamp(0.42 + Math.max(this.rain, this.storm) * 0.55, 0.2, 1.0);
+  }
+
+  gustSpeed() {
+    const wave = 0.62 * Math.sin(this.clock * 0.42) + 0.38 * Math.sin(this.clock * 1.07);
+    const scale = 0.08 + 0.10 * this.storm + 0.05 * this.coverage;
+    return clamp(this.speed * (1 + wave * scale), 0.5, 40.0);
+  }
+
+  windXZ() {
+    const s = this.gustSpeed();
+    return [Math.sin(this.angle) * s, Math.cos(this.angle) * s];
+  }
+
+  fogDensity() {
+    return weatherFogDensity(this.rain, this.mist);
+  }
+
+  aerosol() {
+    return marineAerosol(this.fogDensity());
+  }
+}
+
+export const RAIN_LIMIT = 5000;
+export const RAIN_SPAN_XZ = Object.freeze([34.0, 53.0, 79.0, 113.0, 41.0, 67.0, 97.0, 131.0]);
+export const RAIN_SPAN_Y = Object.freeze([26.0, 38.0, 52.0, 68.0, 30.0, 44.0, 58.0, 76.0]);
+export const RAIN_FALL = Object.freeze([17.5, 20.5, 23.5, 19.0, 25.0, 22.0, 18.5, 26.5]);
+export const RAIN_DRIFT = Object.freeze([0.58, 0.49, 0.41, 0.53, 0.38, 0.46, 0.55, 0.43]);
+
+function stdRemainder(a, b) {
+  const r = a - Math.round(a / b) * b;
+  return r;
+}
+
+export class RainField {
+  constructor() {
+    this.phase = Array.from({ length: 8 }, () => [0, 0, 0]);
+  }
+
+  advance(dt, wx, wz) {
+    if (!(dt > 0) || !Number.isFinite(dt)) return;
+    for (let i = 0; i < 8; i++) {
+      const p = this.phase[i];
+      p[0] = stdRemainder(p[0] + wx * RAIN_DRIFT[i] * dt, RAIN_SPAN_XZ[i]);
+      p[1] = stdRemainder(p[1] - RAIN_FALL[i] * dt, RAIN_SPAN_Y[i]);
+      p[2] = stdRemainder(p[2] + wz * RAIN_DRIFT[i] * dt, RAIN_SPAN_XZ[i]);
+    }
+  }
+
+  packUniforms(eyeX, eyeY, eyeZ, wx, wz, outShifts, outVelocities) {
+    for (let i = 0; i < 8; i++) {
+      const p = this.phase[i];
+      outShifts[i].set(
+        stdRemainder((p[0] - eyeX) / RAIN_SPAN_XZ[i], 1.0) + 0.5,
+        stdRemainder((p[1] - eyeY) / RAIN_SPAN_Y[i], 1.0) + 0.5,
+        stdRemainder((p[2] - eyeZ) / RAIN_SPAN_XZ[i], 1.0) + 0.5,
+        RAIN_SPAN_XZ[i]
+      );
+      outVelocities[i].set(wx * RAIN_DRIFT[i], -RAIN_FALL[i], wz * RAIN_DRIFT[i], RAIN_SPAN_Y[i]);
+    }
+  }
+}
+
+// ============================================================================
+// Kelvin V-Wake, Water-Entry Splash Crowns & Shockwave Pressure-Front Water
+// ============================================================================
+export function evaluateKelvinWake(hull, x, z, timeSec) {
+  const speed = clamp(hull.speedMps ?? 9.0, 0, 30);
+  if (speed <= 0.1) return { height: 0, slopeX: 0, slopeZ: 0, foam: 0 };
+
+  const heading = hull.headingRad ?? 0;
+  const halfLen = hull.halfLength ?? 32.0;
+  const halfBeam = hull.halfBeam ?? 6.2;
+  const fx = Math.sin(heading), fz = Math.cos(heading);
+  const rx = Math.cos(heading), rz = -Math.sin(heading);
+
+  const dx = x - hull.x;
+  const dz = z - hull.z;
+  const along = dx * fx + dz * fz;
+  const across = dx * rx + dz * rz;
+  const absAcross = Math.abs(across);
+
+  let foam = 0;
+  let height = 0;
+  let slopeX = 0;
+  let slopeZ = 0;
+
+  const ex = across / Math.max(halfBeam * 1.15, 1.0);
+  const ez = along / Math.max(halfLen * 1.06, 1.0);
+  const ell = Math.sqrt(ex * ex + ez * ez);
+  if (ell > 0.72 && ell < 1.55) {
+    const ring = Math.exp(-Math.pow((ell - 1.0) / 0.24, 2.0));
+    foam = Math.max(foam, ring * (0.72 + 0.35 * clamp(ez, 0, 1)) * 0.78);
+  }
+
+  const aftDist = halfLen * 0.88 - along;
+  if (aftDist > 0 && aftDist < 240) {
+    const kelvinTan = 0.35355339;
+    const armCenter = halfBeam * 0.55 + aftDist * kelvinTan;
+    const armWidth = 2.6 + aftDist * 0.072;
+    const fade = Math.exp(-aftDist / 135.0) * clamp(speed / 9.0, 0.15, 1.25);
+    const armDist = (absAcross - armCenter) / armWidth;
+    const armEnv = Math.exp(-armDist * armDist);
+
+    const wavePhase = aftDist * 0.42 - timeSec * (2.6 + speed * 0.22);
+    const cuspH = armEnv * (0.36 + 0.28 * Math.cos(wavePhase)) * fade;
+    const dCuspAcross = cuspH * (-2.0 * armDist / armWidth) * (across >= 0 ? 1 : -1);
+
+    const sternDist = -halfLen * 0.85 - along;
+    let sternFoam = 0;
+    if (sternDist > 0 && sternDist < 180) {
+      const propW = halfBeam * (0.58 + sternDist * 0.018);
+      const propEnv = Math.exp(-Math.pow(absAcross / propW, 2.0));
+      sternFoam = propEnv * Math.exp(-sternDist / 95.0) * 0.72 * clamp(speed / 9.0, 0.15, 1.25);
+    }
+
+    height = cuspH;
+    slopeX = dCuspAcross * rx;
+    slopeZ = dCuspAcross * rz;
+    foam = Math.max(foam, armEnv * fade * 0.76, sternFoam);
+  }
+
+  return { height, slopeX, slopeZ, foam };
+}
+
+export class SplashCrownSystem {
+  constructor() {
+    this.crowns = [];
+  }
+
+  clear() {
+    this.crowns.length = 0;
+  }
+
+  active() {
+    return this.crowns.length > 0;
+  }
+
+  trigger(x, z, radius = 16.0, strength = 1.0) {
+    if (!Number.isFinite(x) || !Number.isFinite(z)) return;
+    const r = clamp(radius, 3.0, 180.0);
+    if (this.crowns.length >= 12) this.crowns.shift();
+    this.crowns.push({
+      x,
+      z,
+      age: 0,
+      lifetime: clamp(1.6 + r * 0.05, 1.8, 4.2),
+      radius: clamp(r * 0.68, 5.5, 38.0),
+      peakHeight: clamp(Math.sqrt(r) * 1.45 * strength, 2.2, 18.0),
+      strength,
+    });
+  }
+
+  advance(dt) {
+    if (!(dt > 0) || !Number.isFinite(dt)) return;
+    this.crowns = this.crowns.filter((c) => {
+      c.age += dt;
+      return c.age < c.lifetime;
+    });
+  }
+
+  evaluate(x, z) {
+    let height = 0, slopeX = 0, slopeZ = 0, foam = 0;
+    for (const c of this.crowns) {
+      const dx = x - c.x, dz = z - c.z;
+      const t = c.age / c.lifetime;
+      const ringR = c.radius * (0.35 + 1.05 * Math.sqrt(t));
+      const thick = Math.max(2.2, c.radius * (0.28 + 0.16 * t));
+      const maxR = ringR + thick * 2.2;
+      if (dx * dx + dz * dz > maxR * maxR) continue;
+      const dist = Math.sqrt(dx * dx + dz * dz);
+      const inv = dist > 0.001 ? 1 / dist : 0;
+      const nx = dist > 0.001 ? dx * inv : 1;
+      const nz = dist > 0.001 ? dz * inv : 0;
+      const q = (dist - ringR) / thick;
+      const envTime = clamp(c.age / 0.08, 0, 1) * Math.pow(1 - t, 1.45);
+      const crown = Math.exp(-q * q);
+      const h = c.peakHeight * 0.42 * crown * envTime;
+      const dH = h * (-2 * q / thick);
+      let cavity = 0;
+      if (dist < ringR * 0.92) {
+        const cq = dist / Math.max(ringR * 0.92, 1.0);
+        const rim = 1 - cq * cq;
+        cavity = -c.peakHeight * 0.28 * rim * rim * envTime * (1 - t);
+      }
+      height += h + cavity;
+      slopeX += dH * nx;
+      slopeZ += dH * nz;
+      foam = Math.max(foam, clamp(crown * envTime * 1.15, 0, 1));
+    }
+    return { height, slopeX, slopeZ, foam };
+  }
+}
+
+export function evaluatePressureWaterResponse(originX, originZ, frontRadius, width, strength, x, z) {
+  if (!(frontRadius > 0.5) || !(width > 0.5) || !(strength > 0.001)) {
+    return { height: 0, slopeX: 0, slopeZ: 0, foam: 0 };
+  }
+  const dx = x - originX, dz = z - originZ;
+  const outer = frontRadius + width * 2.2;
+  const inner = Math.max(0, frontRadius - width * 2.2);
+  const d2 = dx * dx + dz * dz;
+  if (d2 > outer * outer || d2 < inner * inner) {
+    return { height: 0, slopeX: 0, slopeZ: 0, foam: 0 };
+  }
+  const dist = Math.sqrt(d2);
+  const inv = dist > 0.001 ? 1 / dist : 0;
+  const nx = dist > 0.001 ? dx * inv : 1;
+  const nz = dist > 0.001 ? dz * inv : 0;
+  const q = (dist - frontRadius) / width;
+  const dip = -0.85 * Math.exp(-q * q);
+  const rimQ = (dist - (frontRadius + width * 0.65)) / (width * 0.6);
+  const rim = 0.55 * Math.exp(-rimQ * rimQ);
+  const height = (dip + rim) * strength;
+  const dH = ((-2 * q / width) * dip + (-2 * rimQ / (width * 0.6)) * rim) * strength;
+  return {
+    height,
+    slopeX: dH * nx,
+    slopeZ: dH * nz,
+    foam: clamp(Math.exp(-rimQ * rimQ) * strength * 0.65, 0, 0.92),
+  };
 }
 
 export function sampleWaveCrossSection(nuclearWaves, impactWaves, originX, originZ, maxRadius = 260, samples = 96) {
