@@ -414,22 +414,48 @@ fragment float4 phonk_nuclear_fs(float4 pixel [[position]],constant PhonkNuclear
     float age=u.params.x;
     ground.rgb*=u.smoke.rgb;
     float refractStrength=smoothstep(.002f,.022f,pressure.haze.a*fade)*u.depthConvention.w*u.smoke.w;
+    float safeAge=max(age,.001f);
+    float dynGrowth=1.f-exp(-safeAge*1.50f);
+    float dynHeight=.24f+1.20f*pow(safeAge,.72f);
+    float dynSpread=.12f+dynGrowth*1.08f+.18f*pow(safeAge,.85f);
+    float2 windDir=normalize(float2(.86f,.51f));
+    float maxY=min(6.4f,dynHeight+dynSpread*.90f+.65f);
+    float2 maxWind=windDir*(.042f*maxY*pow(safeAge,.92f));
+    float padR=min(3.45f,dynSpread*1.22f+.68f);
+    float3 boxLo=float3(min(0.f,maxWind.x)-padR,boxMinY,min(0.f,maxWind.y)-padR);
+    float3 boxHi=float3(max(0.f,maxWind.x)+padR,maxY,max(0.f,maxWind.y)+padR);
     float3 inverse=1.f/select(ray,float3(1.e-7f),abs(ray)<1.e-7f);
-    float3 first=(float3(-3.35f,boxMinY,-3.35f)-origin)*inverse;
-    float3 last=(float3(3.35f,6.2f,3.35f)-origin)*inverse;
+    float3 first=(boxLo-origin)*inverse;
+    float3 last=(boxHi-origin)*inverse;
     float near=max(0.f,max(max(min(first,last).x,min(first,last).y),min(first,last).z));
     float far=min(stop/radius,min(min(max(first,last).x,max(first,last).y),max(first,last).z));
     if(far<=near || age>=9.6f)return phonkPressureComposite(ground*u.smoke.w,
         refractStrength>.001f?pressure.bend:float4(0),refractStrength,pixel.xy,ray,u,depth,scene);
-    constexpr uint steps=20;
-    float step=(far-near)/float(steps),transmission=1.f;
+    // Full-range [0..1] Interleaved Gradient Noise + 2-stage coarse-to-fine march (zero step-banding!)
+    float jitter=fract(52.9829189f*fract(dot(pixel.xy,float2(.06711056f,.00583715f))));
+    constexpr float fineStep=.055f;
+    float distance=near+jitter*fineStep,transmission=1.f;
     float3 color=0;
-    float jitter=fract(sin(dot(pixel.xy,float2(12.9898f,78.233f)))*43758.5453f);
-    for(uint i=0;i<steps;i++) {
-        float distance=near+(float(i)+jitter)*step;
+    bool inFine=false;
+    for(uint i=0;i<72;i++) {
+        if(distance>=far || transmission<.015f)break;
         float3 point=origin+ray*distance;
+        float2 wShear=windDir*(.042f*max(point.y-stemFloor,0.f)*pow(safeAge,.92f));
+        float2 qxz=point.xz-wShear;
+        float qr=length(qxz);
+        float cCapR=dynSpread*1.18f+.56f;
+        float cCapH=(.26f+dynGrowth*.58f+.05f*pow(safeAge,.70f))+.52f;
+        float coarseD=min((length(float2(qr/cCapR,(point.y-dynHeight)/cCapH))-1.f)*min(cCapR,cCapH),
+                          length(float3(qxz.x,point.y-.35f*dynGrowth,qxz.y))-(.65f+dynGrowth*.96f));
+        if(u.depthConvention.y>.5f) {
+            float dStem=max(qr-(.86f+dynGrowth*.25f),max(stemFloor-.08f-point.y,point.y-(dynHeight+.35f)));
+            coarseD=min(coarseD,dStem);
+        }
+        if(coarseD>.08f) { inFine=false; distance+=max(.10f,coarseD*.76f); continue; }
+        if(!inFine) { inFine=true; distance=max(near+jitter*fineStep,distance-.05f+jitter*fineStep); point=origin+ray*distance; }
+        float step=min(fineStep,far-distance);
         float3 field=phonkNuclearField(point,u.params.x,variation,u.depthConvention.y,stemFloor,noise);
-        float depthFade=smoothstep(0.f,max(step*1.6f,.07f),stop/radius-distance);
+        float depthFade=smoothstep(0.f,max(step*1.8f,.07f),stop/radius-distance);
         float opacity=(1.f-exp(-field.x*step*3.8f))*depthFade;
         if(opacity>.0005f) {
             float3 light=u.toLight.xyz;
@@ -456,8 +482,8 @@ fragment float4 phonk_nuclear_fs(float4 pixel [[position]],constant PhonkNuclear
             float3 emission=mix(float3(1.6f,.18f,.014f),float3(3.6f,2.0f,.55f),fire);
             color+=transmission*opacity*(soot*u.smoke.rgb+emission*pow(min(field.y,1.9f),1.45f)*1.55f);
             transmission*=1.f-opacity;
-            if(transmission<.015f)break;
         }
+        distance+=fineStep;
     }
     float4 volume=float4(color+ground.rgb*transmission,1.f-transmission*(1.f-ground.a));
     return phonkPressureComposite(volume*u.smoke.w,

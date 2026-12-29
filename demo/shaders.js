@@ -875,7 +875,7 @@ vec2 nuclearField(vec3 q, float age, vec4 variant, float surface) {
 
   float disperse = 1.0 - smoothstep(6.2, 9.6, safeAge);
   float sdf = cloud - churn * (0.34 + 0.16 * growth) + (1.0 - disperse) * 0.28;
-  float edgeWidth = mix(0.068, 0.125, saturate(safeAge * 0.14));
+  float edgeWidth = mix(0.092, 0.148, saturate(safeAge * 0.14));
   float density = 1.0 - smoothstep(-edgeWidth, edgeWidth * 1.15, sdf);
   density *= smoothstep(0.18, 0.66, billow + 0.10) * 2.15 * clamp(stemErode, 0.0, 1.0);
   density = max(density, skirtMask * (0.38 + 0.52 * billow) * smoothstep(0.32, 0.72, billow) * disperse);
@@ -907,6 +907,24 @@ vec2 nuclearField(vec3 q, float age, vec4 variant, float surface) {
   return vec2(density, temp);
 }
 
+float nuclearCoarseDist(vec3 p, float safeAge, float dynGrowth, float dynHeight, float dynSpread, vec2 windDir, float surface) {
+  vec2 windShear = windDir * (0.042 * max(p.y, 0.0) * pow(safeAge, 0.92));
+  vec2 qxz = p.xz - windShear;
+  float r = length(qxz);
+  float capR = dynSpread * 1.18 + 0.56;
+  float capH = (0.28 + dynGrowth * 0.66 + 0.06 * pow(safeAge, 0.70)) + 0.52;
+  float dCap = (length(vec2(r / capR, (p.y - dynHeight) / capH)) - 1.0) * min(capR, capH);
+  float dBall = length(vec3(qxz.x, p.y - 0.38 * dynGrowth, qxz.y)) - (0.65 + dynGrowth * 0.96);
+  float d = min(dCap, dBall);
+  if (surface < 1.5) {
+    float dStem = max(r - (0.86 + dynGrowth * 0.25), max(-0.08 - p.y, p.y - (dynHeight + 0.35)));
+    float surgeR = 0.78 + dynGrowth * 0.75 + 0.18 * pow(safeAge, 0.82);
+    float dSkirt = max(r - surgeR, max(-0.08 - p.y, p.y - 0.52));
+    d = min(d, min(dStem, dSkirt));
+  }
+  return d;
+}
+
 void main() {
   vec3 ray;
   float stopWorld;
@@ -916,36 +934,67 @@ void main() {
   float radius = max(uRadius, 1.0);
   vec3 origin = (uEye - uCenter) / radius;
   float stopNorm = stopWorld / radius;
-  // Full-pixel Interleaved Gradient Noise damped sub-step (kills diagonal corduroy moire at 1:1 crop!)
-  float jitter = (ignNoise(gl_FragCoord.xy) - 0.5) * 0.16 + 0.5;
+  // Full-range [0.0..1.0] spatially stable IGN ray-start dithering (eliminates wood-grain step-banding!)
+  float jitter = ignNoise(gl_FragCoord.xy);
 
   float hVal = fract(sin(uSeed * 12.9898 + 78.233) * 43758.5453);
   vec4 variant = fract(sin(vec4(hVal, hVal + 1.3, hVal + 2.7, hVal + 4.1)) * 43758.5453);
 
+  float safeAge = max(uAge, 0.001);
+  float dynGrowth = 1.0 - exp(-safeAge * 1.50);
+  float dynHeight = 0.24 + 1.20 * pow(safeAge, 0.72);
+  float dynSpread = 0.20 + dynGrowth * 1.08 + 0.19 * pow(safeAge, 0.86);
+  vec2 windDir = normalize(vec2(0.86, 0.51));
   float minY = uSurface > 1.5 ? -1.5 : -0.06;
-  vec2 span = intersectBox(origin, ray, vec3(-3.35, minY, -3.35), vec3(3.35, 6.20, 3.35), stopNorm);
+  float maxY = min(6.40, dynHeight + dynSpread * 0.90 + 0.65);
+  vec2 maxWind = windDir * (0.042 * maxY * pow(safeAge, 0.92));
+  float padR = min(3.45, dynSpread * 1.22 + 0.68);
+  vec3 boxLo = vec3(min(0.0, maxWind.x) - padR, minY, min(0.0, maxWind.y) - padR);
+  vec3 boxHi = vec3(max(0.0, maxWind.x) + padR, maxY, max(0.0, maxWind.y) + padR);
+
+  vec2 span = intersectBox(origin, ray, boxLo, boxHi, stopNorm);
   float trans = 1.0;
   vec3 col = vec3(0.0);
 
   if (span.y > span.x && uAge < 9.6) {
-    const int STEPS = 72;
-    float stepLen = (span.y - span.x) / float(STEPS);
     vec3 sunDir = normalize(vec3(0.68, 0.42, -0.62));
-    float coreH = 0.24 + 1.13 * pow(max(uAge, 0.001), 0.72) * 0.86;
-    vec2 windDriftCore = normalize(vec2(0.86, 0.51)) * (0.042 * coreH * pow(max(uAge, 0.001), 0.92));
+    float coreH = 0.24 + 1.13 * pow(safeAge, 0.72) * 0.86;
+    vec2 windDriftCore = windDir * (0.042 * coreH * pow(safeAge, 0.92));
     vec3 coreCenter = vec3(windDriftCore.x, coreH, windDriftCore.y);
 
-    for (int i = 0; i < STEPS; ++i) {
-      if (trans < 0.015) break;
-      float dist = span.x + (float(i) + jitter) * stepLen;
-      vec3 p = origin + ray * dist;
-      if (dot(p.xz, p.xz) > 10.6) continue;
-      vec2 field = nuclearField(p, uAge, variant, uSurface);
-      if (field.x < 0.005) continue;
+    const float FINE_STEP = 0.032;
+    float dist = span.x + jitter * FINE_STEP;
+    bool inFine = false;
 
-      float depthFade = smoothstep(0.0, max(stepLen * 1.5, 0.05), stopNorm - dist);
+    for (int i = 0; i < 112; ++i) {
+      if (dist >= span.y || trans < 0.015) break;
+      vec3 p = origin + ray * dist;
+
+      float coarseD = nuclearCoarseDist(p, safeAge, dynGrowth, dynHeight, dynSpread, windDir, uSurface);
+      if (coarseD > 0.06) {
+        inFine = false;
+        dist += max(0.085, coarseD * 0.76);
+        continue;
+      }
+      if (!inFine) {
+        inFine = true;
+        dist = max(span.x + jitter * FINE_STEP, dist - 0.045 + jitter * FINE_STEP);
+        p = origin + ray * dist;
+      }
+
+      float stepLen = min(FINE_STEP, span.y - dist);
+      vec2 field = nuclearField(p, uAge, variant, uSurface);
+      if (field.x < 0.004) {
+        dist += FINE_STEP;
+        continue;
+      }
+
+      float depthFade = smoothstep(0.0, max(stepLen * 2.2, 0.05), stopNorm - dist);
       float opacity = (1.0 - exp(-field.x * stepLen * 3.85)) * depthFade;
-      if (opacity < 0.0015) continue;
+      if (opacity < 0.001) {
+        dist += FINE_STEP;
+        continue;
+      }
 
       // Smooth 2-tap multi-scale directional occlusion + Beer-Powder multiple scattering
       float dSun1 = nuclearField(p + sunDir * 0.07, uAge, variant, uSurface).x;
@@ -980,6 +1029,7 @@ void main() {
       vec3 sampleRad = sootCol + internalFireLight + emission;
       col += trans * opacity * sampleRad;
       trans *= 1.0 - opacity;
+      dist += FINE_STEP;
     }
   }
 
