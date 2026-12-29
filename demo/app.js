@@ -193,13 +193,13 @@ function createRenderTarget(withDepth) {
 let sceneRT = createRenderTarget(true);
 let hdrRT = createRenderTarget(false);
 
-// Smooth periodic 4-channel 3D volume noise (48^3 RGBA):
+// Smooth periodic 4-channel 3D volume noise (64^3 RGBA):
 // R = smooth periodic value noise (domain warping / vapor wisps)
 // G = periodic inverted-Worley cauliflower billow noise (crisp rounded smoke knuckles!)
 // B = higher-frequency periodic value noise (fine turbulent tears)
 // A = periodic Worley edge ridge noise
 function build3DNoiseTexture() {
-  const side = 48;
+  const side = 64;
   const data = new Uint8Array(side * side * side * 4);
 
   function hash3(ix, iy, iz, seed) {
@@ -1678,8 +1678,8 @@ function computeOverviewGoal() {
     ? primaryBlast.renderRadius
     : (isNuc ? evaluateNuclearState(state.tier, 0, state.surface).radiusM * 0.48 : state.radius * spec.visualScaleMultiplier * 0.65);
   const box = new THREE.Box3();
-  const spanR = isNuc ? (145 + state.tier * 14) : Math.max(54, estRenderR * 1.45);
-  const topH = isNuc ? (240 + state.tier * 16) : Math.max(66, estRenderR * 2.15);
+  const spanR = isNuc ? estRenderR * 1.65 : Math.max(54, estRenderR * 1.45);
+  const topH = isNuc ? estRenderR * 3.15 : Math.max(66, estRenderR * 2.15);
 
   box.expandByPoint(new THREE.Vector3(origin.x - spanR, Math.max(0, origin.y), origin.z - spanR));
   box.expandByPoint(new THREE.Vector3(origin.x + spanR, origin.y + topH, origin.z + spanR));
@@ -1694,14 +1694,14 @@ function computeOverviewGoal() {
 
   const fovRad = (camera.fov * Math.PI) / 180;
   const fitDist = Math.max(
-    (size.y * 0.66) / Math.tan(fovRad * 0.5),
+    (size.y * (isNuc ? 0.58 : 0.66)) / Math.tan(fovRad * 0.5),
     (Math.hypot(size.x, size.z) * 0.48) / (Math.tan(fovRad * 0.5) * Math.max(0.35, camera.aspect))
   );
 
-  const goalT = new THREE.Vector3(center.x * 0.25 + origin.x * 0.75, origin.y + topH * 0.38, center.z * 0.25 + origin.z * 0.75);
+  const goalT = new THREE.Vector3(center.x * 0.25 + origin.x * 0.75, origin.y + topH * (isNuc ? 0.42 : 0.38), center.z * 0.25 + origin.z * 0.75);
   const goalP = new THREE.Vector3(
-    goalT.x + fitDist * 0.48,
-    Math.max(20, origin.y + fitDist * 0.26),
+    goalT.x + fitDist * (isNuc ? 0.38 : 0.48),
+    Math.max(20, origin.y + fitDist * (isNuc ? 0.20 : 0.26)),
     goalT.z + fitDist * 1.15
   );
   return { goalP, goalT };

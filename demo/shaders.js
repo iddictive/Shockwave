@@ -622,8 +622,12 @@ void main() {
 const COMMON_GLSL = /* glsl */ `
 #define saturate(x) clamp(x, 0.0, 1.0)
 
-float hashJitter(vec2 pixel) {
+float ignNoise(vec2 pixel) {
   return fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715))));
+}
+
+float hashJitter(vec2 pixel) {
+  return ignNoise(pixel);
 }
 
 vec2 intersectBox(vec3 origin, vec3 rayDir, vec3 lo, vec3 hi, float maxDist) {
@@ -776,12 +780,13 @@ vec2 nuclearField(vec3 q, float age, vec4 variant, float surface) {
   float lobes = dot(axis2, vec2(variant.x - 0.5, variant.y - 0.5) * 0.16)
               + dot(axis3, vec2(variant.z - 0.5, variant.w - 0.5) * 0.12);
 
-  // Sharp cauliflower mushroom cap + rolling vortex torus skirt
-  float torusR = (0.09 + growth * 0.33) * (1.0 + lobes);
-  float vortexTorus = length(vec2(radial - rollRadius, capY + 0.05 * growth)) - torusR;
-  float head = (length(vec3(q.x / spread, capY / (0.14 + growth * 0.38), q.z / spread)) - 1.0 - lobes * 0.24) * spread;
-  float airCloud = softUnion(head, vortexTorus, 0.11);
-  float ball = length(q - vec3(0.0, 0.36 * growth, 0.0)) - (0.12 + growth * 0.82);
+  // Full towering rounded pyrocumulus mushroom cap + lush rolling vortex torus skirt (zero flat shelf!)
+  float torusR = (0.11 + growth * 0.34) * (1.0 + lobes);
+  float vortexTorus = length(vec2(radial - rollRadius, capY + 0.06 * growth)) - torusR;
+  float crownH = 0.18 + growth * 0.56;
+  float head = (length(vec3(q.x / spread, capY / crownH, q.z / spread)) - 1.0 - lobes * 0.22) * spread;
+  float airCloud = softUnion(head, vortexTorus, 0.22);
+  float ball = length(q - vec3(0.0, 0.38 * growth, 0.0)) - (0.13 + growth * 0.84);
   float cloud = mix(ball, airCloud, smoothstep(0.32, 1.45, age));
 
   float stemMask = 0.0;
@@ -808,11 +813,18 @@ vec2 nuclearField(vec3 q, float age, vec4 variant, float surface) {
   }
 
   float disperse = 1.0 - smoothstep(5.4, 8.95, age);
-  float sdf = cloud - churn * (0.28 + 0.14 * growth) + (1.0 - disperse) * 0.28;
-  float edgeWidth = mix(0.028, 0.072, saturate(age * 0.14));
+  float sdf = cloud - churn * (0.34 + 0.16 * growth) + (1.0 - disperse) * 0.28;
+  // Nyquist-matched soft entry edge (>= raymarch stepLen) prevents step aliasing & diagonal moire
+  float edgeWidth = mix(0.068, 0.118, saturate(age * 0.14));
   float density = 1.0 - smoothstep(-edgeWidth, edgeWidth * 1.15, sdf);
-  density *= smoothstep(0.20, 0.68, billow + 0.08) * 2.15;
+  density *= smoothstep(0.18, 0.66, billow + 0.10) * 2.15;
   density = max(density, skirtMask * (0.38 + 0.52 * billow) * smoothstep(0.32, 0.72, billow) * disperse);
+
+  // Toroidal dark charcoal soot collar/skirt wisps wrapping lower & mid stem
+  float collarBand1 = exp(-pow((q.y - (0.36 + growth * 0.24)) / 0.16, 2.0)) * smoothstep(0.12, 0.34, radial) * (1.0 - smoothstep(0.32, 0.66, radial));
+  float collarBand2 = exp(-pow((q.y - (0.78 + growth * 0.58)) / 0.22, 2.0)) * smoothstep(0.10, 0.32, radial) * (1.0 - smoothstep(0.30, 0.62, radial));
+  float collarWisp = max(collarBand1, collarBand2 * 0.85) * smoothstep(0.26, 0.74, billow) * smoothstep(0.4, 1.3, age);
+  density = max(density, collarWisp * 1.45 * disperse);
 
   if (surface < 1.5) {
     density *= smoothstep(-0.03, 0.04, contactPt.y + (billow - 0.5) * 0.05);
@@ -820,19 +832,21 @@ vec2 nuclearField(vec3 q, float age, vec4 variant, float surface) {
   density *= smoothstep(0.0, 0.04, age) * disperse;
 
   // STARK BLACKBODY-TO-SOOT TEMPERATURE FIELD:
-  // Outer rounded cauliflower knuckles stay dark charcoal/carbon soot;
-  // blazing white-gold/molten amber plasma tears visibly through underside bell, torus fissures & stem!
-  float depthInside = clamp(-sdf * 3.4, 0.0, 1.0);
-  float innerCrevice = smoothstep(0.56, 0.20, billow);
-  float capCore = exp(-pow(length(vec2(radial / max(spread * 0.74, 0.12), (capY + 0.04) / max(0.36 + growth * 0.24, 0.1))), 2.0));
-  float underBell = smoothstep(-0.32, 0.18, -capY) * (1.0 - smoothstep(0.02, spread * 0.88, radial));
-  float throatCore = exp(-pow(radial / max(0.18 + growth * 0.12, 0.08), 2.0)) * stemMask;
-  float earlyFlash = exp(-age * 1.15) * depthInside;
+  // Outer rounded cauliflower knuckles & toroidal stem collars stay dense dark charcoal soot;
+  // blazing white-gold/molten amber plasma rips ONLY through core, underside bell & deep fissures!
+  float depthInside = clamp(-sdf * 3.6, 0.0, 1.0);
+  float innerCrevice = smoothstep(0.50, 0.16, billow);
+  float outerRimCool = smoothstep(0.44, 0.96, radial / max(spread, 0.12)) * (1.0 - smoothstep(0.0, 0.25, -capY));
+  float stemCoolBands = 1.0 - 0.72 * clamp(collarBand1 * 1.25 + collarBand2 * 1.15, 0.0, 1.0);
+  float capCore = exp(-pow(length(vec2(radial / max(spread * 0.62, 0.12), (capY + 0.04) / max(0.30 + growth * 0.20, 0.1))), 2.0));
+  float underBell = smoothstep(-0.28, 0.16, -capY) * (1.0 - smoothstep(0.02, spread * 0.78, radial));
+  float throatCore = exp(-pow(radial / max(0.14 + growth * 0.08, 0.06), 2.0)) * stemMask * stemCoolBands * (0.45 + 0.55 * innerCrevice);
+  float earlyFlash = exp(-age * 1.35) * depthInside;
 
-  float heatGeom = max(max(capCore * 1.35, underBell * 1.25), max(throatCore * 1.12, earlyFlash * 1.60));
-  float notSkirt = 1.0 - smoothstep(0.18, 0.02, q.y) * smoothstep(0.26, 0.52, radial);
-  float fireMask = heatGeom * notSkirt * (0.24 + 1.05 * innerCrevice + 0.45 * depthInside);
-  float temp = fireMask * (2.65 * exp(-age * 0.26) + 0.55 * exp(-age * 0.08));
+  float heatGeom = max(max(capCore * 1.22, underBell * 1.18), max(throatCore * 0.92, earlyFlash * 1.55));
+  float notSkirt = 1.0 - smoothstep(0.20, 0.02, q.y) * smoothstep(0.24, 0.48, radial);
+  float fireMask = heatGeom * notSkirt * (1.0 - outerRimCool * 0.85) * (0.14 + 1.08 * innerCrevice + 0.36 * depthInside);
+  float temp = fireMask * (2.55 * exp(-age * 0.30) + 0.45 * exp(-age * 0.10));
   return vec2(density, temp);
 }
 
@@ -897,32 +911,33 @@ vec4 evaluateWilsonDome(vec3 origin, vec3 ray, float stopNorm, float front, floa
       float microWarp = (fbm2Smooth(dir * 5.0 + variant.xyz * 6.0, uNoiseTex) - 0.5) * 0.06;
       float rShell = (dist - (front + microWarp * width)) / width;
 
-      // Strong Fresnel grazing rim -> whisper-thin atmospheric shock arc
+      // Whisper-thin Fresnel atmospheric shock arc with organic FBM breakup (never a thick grey bubble!)
       float absCos = abs(dot(dir, ray));
-      float fresnel = pow(1.0 - absCos, 5.4);
-      float rim = exp(-pow(rShell * 4.8, 2.0)) * fresnel;
+      float fresnel = pow(1.0 - absCos, 7.6);
+      float wispBreak = smoothstep(0.26, 0.78, fbm2Smooth(dir * 7.2 + variant.xyz * 9.0 + vec3(age * 0.35, 0.0, -age * 0.25), uNoiseTex));
+      float rim = exp(-pow(rShell * 8.6, 2.0)) * fresnel * (0.35 + 0.85 * wispBreak);
 
       // Subtle low Mach-stem ocean spray collar
       float collar = 0.0;
-      if (isSurface && p.y < width * 0.45) {
+      if (isSurface && p.y < width * 0.42) {
         float xzR = length(p.xz);
-        float cBand = exp(-pow((xzR - front) / (width * 0.30), 2.0));
-        float cNoise = smoothstep(0.32, 0.78, fbm2Smooth(vec3(p.x * 2.8, p.y * 4.5, p.z * 2.8), uNoiseTex));
-        collar = cBand * (1.0 - smoothstep(0.02, 0.38 * width, p.y)) * smoothstep(0.0, 0.04, p.y) * cNoise * 0.52;
+        float cBand = exp(-pow((xzR - front) / (width * 0.24), 2.0));
+        float cNoise = smoothstep(0.36, 0.82, fbm2Smooth(vec3(p.x * 3.1, p.y * 4.8, p.z * 3.1), uNoiseTex));
+        collar = cBand * (1.0 - smoothstep(0.02, 0.34 * width, p.y)) * smoothstep(0.0, 0.04, p.y) * cNoise * 0.42;
       }
 
-      float dens = max(rim * 0.92, collar) * smoothstep(-0.005, 0.14, p.y / max(width, 0.01));
+      float dens = max(rim * 0.78, collar) * smoothstep(-0.005, 0.14, p.y / max(width, 0.01));
       if (dens > 0.002) {
         float depthFade = smoothstep(0.0, max(stepLen * 1.4, 0.04), stopNorm - d);
-        float alpha = (1.0 - exp(-dens * stepLen / max(width, 0.02) * 0.28)) * depthFade;
+        float alpha = (1.0 - exp(-dens * stepLen / max(width, 0.02) * 0.22)) * depthFade;
         float sunLit = 0.42 + 0.58 * saturate(dot(dir, lightDir) * 0.5 + 0.5);
-        vec3 shockCol = mix(vec3(0.66, 0.78, 0.92), vec3(1.25, 0.72, 0.32), exp(-dist * 0.6) * max(0.0, 1.0 - age * 0.4));
+        vec3 shockCol = mix(vec3(0.68, 0.80, 0.94), vec3(1.18, 0.70, 0.34), exp(-dist * 0.65) * max(0.0, 1.0 - age * 0.45));
         col += trans * shockCol * sunLit * alpha;
         trans *= 1.0 - alpha;
       }
     }
   }
-  return vec4(col, clamp(1.0 - trans, 0.0, 0.18));
+  return vec4(col, clamp(1.0 - trans, 0.0, 0.11));
 }
 
 void main() {
@@ -934,7 +949,8 @@ void main() {
   float radius = max(uRadius, 1.0);
   vec3 origin = (uEye - uCenter) / radius;
   float stopNorm = stopWorld / radius;
-  float jitter = hashJitter(gl_FragCoord.xy);
+  // Full-pixel Interleaved Gradient Noise damped sub-step (kills diagonal corduroy moire at 1:1 crop!)
+  float jitter = (ignNoise(gl_FragCoord.xy) - 0.5) * 0.16 + 0.5;
 
   float hVal = fract(sin(uSeed * 12.9898 + 78.233) * 43758.5453);
   vec4 variant = fract(sin(vec4(hVal, hVal + 1.3, hVal + 2.7, hVal + 4.1)) * 43758.5453);
@@ -942,19 +958,19 @@ void main() {
   vec4 pressureCol = vec4(0.0);
   if (uShowShock > 0.5 && uAge < 3.6) {
     float pFade = smoothstep(0.0, 0.10, uAge) * (1.0 - smoothstep(1.2, 3.6, uAge));
-    float widthNorm = (5.2 + min(uAge, 4.0) * 1.45) / radius;
+    float widthNorm = (3.4 + min(uAge, 4.0) * 1.05) / radius;
     float frontNorm = uPressureFront / radius;
-    pressureCol = evaluateWilsonDome(origin, ray, stopNorm, frontNorm, max(widthNorm, 0.055), uAge, variant, uSurface, jitter);
+    pressureCol = evaluateWilsonDome(origin, ray, stopNorm, frontNorm, max(widthNorm, 0.036), uAge, variant, uSurface, jitter);
     pressureCol *= pFade;
   }
 
   float minY = uSurface > 1.5 ? -1.5 : -0.06;
-  vec2 span = intersectBox(origin, ray, vec3(-1.95, minY, -1.95), vec3(1.95, 3.45, 1.95), stopNorm);
+  vec2 span = intersectBox(origin, ray, vec3(-1.95, minY, -1.95), vec3(1.95, 4.40, 1.95), stopNorm);
   float trans = 1.0;
   vec3 col = vec3(0.0);
 
   if (span.y > span.x && uAge < 9.0) {
-    const int STEPS = 48;
+    const int STEPS = 104;
     float stepLen = (span.y - span.x) / float(STEPS);
     vec3 sunDir = normalize(vec3(0.68, 0.42, -0.62));
     vec3 coreCenter = vec3(0.0, 0.24 + 2.08 * (1.0 - exp(-uAge * 0.48)) * 0.85, 0.0);
@@ -967,30 +983,38 @@ void main() {
       if (field.x < 0.004) continue;
 
       float depthFade = smoothstep(0.0, max(stepLen * 1.5, 0.05), stopNorm - dist);
-      float opacity = (1.0 - exp(-field.x * stepLen * 3.35)) * depthFade;
+      float opacity = (1.0 - exp(-field.x * stepLen * 3.85)) * depthFade;
       if (opacity < 0.001) continue;
 
-      // 2-tap directional self-shadowing (storm sun + internal incandescent core bounce!)
-      float dSun = nuclearField(p + sunDir * 0.14, uAge, variant, uSurface).x;
-      float sunVis = exp(-dSun * 2.5);
+      // Smooth 3-tap multi-scale directional occlusion + Beer-Powder multiple scattering
+      float dSun1 = nuclearField(p + sunDir * 0.05, uAge, variant, uSurface).x;
+      float dSun2 = nuclearField(p + sunDir * 0.15, uAge, variant, uSurface).x;
+      float dSun3 = nuclearField(p + sunDir * 0.30, uAge, variant, uSurface).x;
+      float dSunAcc = dSun1 * 0.44 + dSun2 * 0.34 + dSun3 * 0.22;
+      float beer = exp(-dSunAcc * 2.55);
+      float powder = 1.0 - exp(-max(field.x, dSun1) * 2.2);
+      float sunScatter = mix(beer, beer * (0.45 + 1.05 * powder), 0.58);
+      float sunVis = clamp(sunScatter, 0.0, 1.0);
 
       vec3 toCore = normalize(coreCenter - p + vec3(1e-4));
       float dCore = nuclearField(p + toCore * 0.13, uAge, variant, uSurface).x;
-      float coreBounce = exp(-dCore * 2.1) * exp(-length(p - coreCenter) * 1.65) * exp(-uAge * 0.24);
+      float coreBounce = exp(-dCore * 2.4) * exp(-length(p - coreCenter) * 1.80) * exp(-uAge * 0.25);
 
-      // Low base surge reads as cool aerated ocean mist, NOT pink cotton candy
-      float isMist = (1.0 - smoothstep(0.06, 0.24, p.y)) * smoothstep(0.26, 0.54, length(p.xz));
-      vec3 sootShadow = mix(vec3(0.011, 0.013, 0.020), vec3(0.14, 0.19, 0.25), isMist);
-      vec3 sootLit    = mix(vec3(0.19, 0.22, 0.27), vec3(0.56, 0.65, 0.74), isMist);
-      vec3 sootCol    = mix(sootShadow, sootLit, sunVis * 0.85 + 0.12 * saturate(p.y * 0.45));
+      // Plush rolling pyrocumulus soot: deep dark charcoal crevices + soft warm-lit storm-sun cloud tops
+      float isMist = (1.0 - smoothstep(0.05, 0.22, p.y)) * smoothstep(0.26, 0.56, length(p.xz));
+      float topCrown = smoothstep(1.4, 2.75, p.y);
+      vec3 sootShadow = mix(vec3(0.009, 0.011, 0.015), vec3(0.11, 0.15, 0.20), isMist);
+      vec3 sootLit    = mix(vec3(0.135, 0.145, 0.168), vec3(0.42, 0.49, 0.58), isMist);
+      sootLit = mix(sootLit, vec3(0.225, 0.235, 0.258), topCrown * 0.55);
+      vec3 sootCol    = mix(sootShadow, sootLit, clamp(sunVis * 0.88 + 0.12 * saturate(p.y * 0.36) * powder, 0.0, 1.0));
 
-      // Intense inner molten orange-amber bounce ONLY in upper cloud/stem crevices
-      vec3 internalFireLight = vec3(2.85, 0.48, 0.025) * coreBounce * (1.0 - isMist * 0.90) * (0.45 + 0.55 * (1.0 - saturate(p.y * 0.35)));
+      // Intense inner molten orange-amber bounce illuminating underside bell & stem crevices
+      vec3 internalFireLight = vec3(2.65, 0.44, 0.022) * coreBounce * (1.0 - isMist * 0.92) * (0.42 + 0.58 * (1.0 - saturate(p.y * 0.36)));
 
-      // Direct blackbody emission ONLY inside core, crevices, underside bell & throat
+      // Direct blackbody emission inside core, crevices, underside bell & throat
       vec3 emission = vec3(0.0);
       if (field.y > 0.14) {
-        emission = blackbodyRamp(field.y) * smoothstep(0.14, 1.05, field.y) * 1.08;
+        emission = blackbodyRamp(field.y) * smoothstep(0.14, 1.05, field.y) * 1.04;
       }
 
       vec3 sampleRad = sootCol + internalFireLight + emission;
