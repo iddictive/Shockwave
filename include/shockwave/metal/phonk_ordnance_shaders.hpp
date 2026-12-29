@@ -273,24 +273,44 @@ float4 phonkPressureComposite(float4 effect,float4 pressure,float refractStrengt
     if(center.w<=1.e-5f||displaced.w<=1.e-5f)return effect;
     float2 offset=(displaced.xy/displaced.w-center.xy/center.w)*float2(.5f,-.5f)*refractStrength;
     offset*=min(1.f,.0125f/max(length(offset),1.e-5f));
-    float2 dScale=float2(depth.get_width(),depth.get_height())/max(u.viewport.zw,float2(1.f));
+    float2 dSizeF=float2(depth.get_width(),depth.get_height());
+    uint2 dMax=uint2(depth.get_width()-1,depth.get_height()-1);
+    float2 dScale=dSizeF/max(u.viewport.zw,float2(1.f));
     float2 uv=(pixel-u.viewport.xy)/max(u.viewport.zw,float2(1.f));
-    float2 shifted=clamp(uv+offset,float2(0),float2(1));
-    uint2 at=min(uint2(shifted*float2(depth.get_width(),depth.get_height())),uint2(depth.get_width()-1,depth.get_height()-1));
-    uint2 srcAt=min(uint2(pixel*dScale),uint2(depth.get_width()-1,depth.get_height()-1));
+    // Per-channel chromatic RGB dispersion along the displaced pressure-front vector (R:+12%, G:0%, B:-12%).
+    float2 uvG=clamp(uv+offset,float2(0.f),float2(1.f));
+    float2 uvR=clamp(uv+offset*1.12f,float2(0.f),float2(1.f));
+    float2 uvB=clamp(uv+offset*0.88f,float2(0.f),float2(1.f));
+    uint2 at=min(uint2(uvG*dSizeF),dMax);
+    uint2 srcAt=min(uint2(pixel*dScale),dMax);
     float shiftedDepth=depth.read(at),sourceDepth=depth.read(srcAt);
     bool reverseZ=u.depthConvention.x>0.5f;
+    float waveDepth=center.z/center.w;
     bool sourceHasScene=reverseZ?sourceDepth>0.f:sourceDepth<1.f;
     bool shiftedHasScene=reverseZ?shiftedDepth>0.f:shiftedDepth<1.f;
-    bool discontinuity=(sourceHasScene!=shiftedHasScene)||(reverseZ?shiftedDepth>center.z/center.w:shiftedDepth<center.z/center.w);
+    bool discontinuity=(sourceHasScene!=shiftedHasScene)||(reverseZ?shiftedDepth>waveDepth:shiftedDepth<waveDepth);
+    float3 source=sourceHasScene?phonkNuclearUnproject(pixel,sourceDepth,u):float3(0.f);
+    float maxJump=u.eye.w*u.sourceRadius.w*8.f;
     if(sourceHasScene&&shiftedHasScene) {
-        float3 source=phonkNuclearUnproject(pixel,sourceDepth,u);
-        float3 receiver=phonkNuclearUnproject(shifted*u.viewport.zw+u.viewport.xy,shiftedDepth,u);
-        discontinuity|=length(receiver-source)>u.eye.w*u.sourceRadius.w*8.f;
+        float3 receiver=phonkNuclearUnproject(uvG*u.viewport.zw+u.viewport.xy,shiftedDepth,u);
+        discontinuity|=length(receiver-source)>maxJump;
     }
     if(discontinuity)return effect;
+    // Depth-guard R (+12%) and B (-12%) taps so foreground silhouettes never bleed chromatic fringes.
+    uint2 atR=min(uint2(uvR*dSizeF),dMax),atB=min(uint2(uvB*dSizeF),dMax);
+    float depthR=depth.read(atR),depthB=depth.read(atB);
+    bool hasR=reverseZ?depthR>0.f:depthR<1.f,hasB=reverseZ?depthB>0.f:depthB<1.f;
+    bool badR=(sourceHasScene!=hasR)||(reverseZ?depthR>waveDepth:depthR<waveDepth);
+    bool badB=(sourceHasScene!=hasB)||(reverseZ?depthB>waveDepth:depthB<waveDepth);
+    if(!badR&&sourceHasScene&&hasR) {
+        badR=length(phonkNuclearUnproject(uvR*u.viewport.zw+u.viewport.xy,depthR,u)-source)>maxJump;
+    }
+    if(!badB&&sourceHasScene&&hasB) {
+        badB=length(phonkNuclearUnproject(uvB*u.viewport.zw+u.viewport.xy,depthB,u)-source)>maxJump;
+    }
+    float2 safeR=badR?uvG:uvR,safeB=badB?uvG:uvB;
     constexpr sampler image(coord::normalized,address::clamp_to_edge,filter::linear);
-    float3 refracted=scene.sample(image,shifted).rgb;
+    float3 refracted=float3(scene.sample(image,safeR).r,scene.sample(image,uvG).g,scene.sample(image,safeB).b);
     float3 blendedBg=mix(scene.sample(image,uv).rgb,refracted,refractStrength);
     return float4(effect.rgb+blendedBg*(1.f-effect.a),1);
 }

@@ -898,96 +898,6 @@ vec2 nuclearField(vec3 q, float age, vec4 variant, float surface) {
   return vec2(density, temp);
 }
 
-// Razor-thin Fresnel Wilson condensation shock dome (crystal-clear inside so fire + dark carbon pop!)
-vec4 evaluateWilsonDome(vec3 origin, vec3 ray, float stopNorm, float front, float width, float age, vec4 variant, float surface, float jitter) {
-  bool isSurface = surface < 1.5;
-  float outerR = front + width * 0.42;
-  float innerR = max(0.0, front - width * 0.72);
-
-  float b = dot(origin, ray);
-  float cOut = dot(origin, origin) - outerR * outerR;
-  float discOut = b * b - cOut;
-  if (discOut <= 0.0) return vec4(0.0);
-  float sqOut = sqrt(discOut);
-  float t0 = max(0.0, -b - sqOut);
-  float t1 = min(stopNorm, -b + sqOut);
-  if (isSurface && abs(ray.y) > 1e-6) {
-    float tFloor = (-0.01 - origin.y) / ray.y;
-    if (ray.y > 0.0) t0 = max(t0, tFloor);
-    else t1 = min(t1, tFloor);
-  }
-  if (t1 <= t0) return vec4(0.0);
-
-  float segStart[2];
-  float segEnd[2];
-  int segCount = 1;
-  segStart[0] = t0;
-  segEnd[0] = t1;
-  if (innerR > 0.02) {
-    float cIn = dot(origin, origin) - innerR * innerR;
-    float discIn = b * b - cIn;
-    if (discIn > 0.0) {
-      float sqIn = sqrt(discIn);
-      float i0 = max(t0, -b - sqIn);
-      float i1 = min(t1, -b + sqIn);
-      if (i1 > i0) {
-        segStart[0] = t0; segEnd[0] = i0;
-        segStart[1] = i1; segEnd[1] = t1;
-        segCount = 2;
-      }
-    }
-  }
-
-  float trans = 1.0;
-  vec3 col = vec3(0.0);
-  vec3 lightDir = normalize(vec3(0.68, 0.42, -0.62));
-  const int STEPS = 8;
-
-  for (int seg = 0; seg < 2; ++seg) {
-    if (seg >= segCount) break;
-    float segLen = segEnd[seg] - segStart[seg];
-    if (segLen <= 1e-4) continue;
-    float stepLen = segLen / float(STEPS);
-    for (int i = 0; i < STEPS; ++i) {
-      float d = segStart[seg] + (float(i) + jitter) * stepLen;
-      vec3 p = origin + ray * d;
-      if (isSurface && p.y < 0.0) continue;
-
-      vec3 domeVec = vec3(p.x, isSurface ? max(0.0, p.y) : p.y, p.z);
-      float dist = length(domeVec);
-      vec3 dir = dist > 1e-4 ? domeVec / dist : vec3(0.0, 1.0, 0.0);
-      float microWarp = (fbm2Smooth(dir * 5.0 + variant.xyz * 6.0, uNoiseTex) - 0.5) * 0.06;
-      float rShell = (dist - (front + microWarp * width)) / width;
-
-      // Whisper-thin Fresnel atmospheric shock arc with organic FBM breakup (never a thick grey bubble!)
-      float absCos = abs(dot(dir, ray));
-      float fresnel = pow(1.0 - absCos, 7.6);
-      float wispBreak = smoothstep(0.26, 0.78, fbm2Smooth(dir * 7.2 + variant.xyz * 9.0 + vec3(age * 0.35, 0.0, -age * 0.25), uNoiseTex));
-      float rim = exp(-pow(rShell * 8.6, 2.0)) * fresnel * (0.35 + 0.85 * wispBreak);
-
-      // Subtle low Mach-stem ocean spray collar
-      float collar = 0.0;
-      if (isSurface && p.y < width * 0.42) {
-        float xzR = length(p.xz);
-        float cBand = exp(-pow((xzR - front) / (width * 0.24), 2.0));
-        float cNoise = smoothstep(0.36, 0.82, fbm2Smooth(vec3(p.x * 3.1, p.y * 4.8, p.z * 3.1), uNoiseTex));
-        collar = cBand * (1.0 - smoothstep(0.02, 0.34 * width, p.y)) * smoothstep(0.0, 0.04, p.y) * cNoise * 0.42;
-      }
-
-      float dens = max(rim * 0.78, collar) * smoothstep(-0.005, 0.14, p.y / max(width, 0.01));
-      if (dens > 0.002) {
-        float depthFade = smoothstep(0.0, max(stepLen * 1.4, 0.04), stopNorm - d);
-        float alpha = (1.0 - exp(-dens * stepLen / max(width, 0.02) * 0.22)) * depthFade;
-        float sunLit = 0.42 + 0.58 * saturate(dot(dir, lightDir) * 0.5 + 0.5);
-        vec3 shockCol = mix(vec3(0.68, 0.80, 0.94), vec3(1.18, 0.70, 0.34), exp(-dist * 0.65) * max(0.0, 1.0 - age * 0.45));
-        col += trans * shockCol * sunLit * alpha;
-        trans *= 1.0 - alpha;
-      }
-    }
-  }
-  return vec4(col, clamp(1.0 - trans, 0.0, 0.11));
-}
-
 void main() {
   vec3 ray;
   float stopWorld;
@@ -1002,15 +912,6 @@ void main() {
 
   float hVal = fract(sin(uSeed * 12.9898 + 78.233) * 43758.5453);
   vec4 variant = fract(sin(vec4(hVal, hVal + 1.3, hVal + 2.7, hVal + 4.1)) * 43758.5453);
-
-  vec4 pressureCol = vec4(0.0);
-  if (uShowShock > 0.5 && uAge < 3.6) {
-    float pFade = smoothstep(0.0, 0.10, uAge) * (1.0 - smoothstep(1.2, 3.6, uAge));
-    float widthNorm = (3.4 + min(uAge, 4.0) * 1.05) / radius;
-    float frontNorm = uPressureFront / radius;
-    pressureCol = evaluateWilsonDome(origin, ray, stopNorm, frontNorm, max(widthNorm, 0.036), uAge, variant, uSurface, jitter);
-    pressureCol *= pFade;
-  }
 
   float minY = uSurface > 1.5 ? -1.5 : -0.06;
   vec2 span = intersectBox(origin, ray, vec3(-1.95, minY, -1.95), vec3(1.95, 4.40, 1.95), stopNorm);
@@ -1072,10 +973,319 @@ void main() {
   }
 
   // Output TRUE premultiplied linear HDR (zero double tonemapping, zero alpha-division washout!)
-  vec3 finalRgb = col + pressureCol.rgb * trans;
-  float finalAlpha = clamp(1.0 - trans * (1.0 - pressureCol.a), 0.0, 1.0);
+  float finalAlpha = clamp(1.0 - trans, 0.0, 1.0);
   if (finalAlpha <= 0.001) discard;
-  fragColor = vec4(finalRgb, finalAlpha);
+  fragColor = vec4(col, finalAlpha);
+}
+`;
+
+// ============================================================================
+// SHOCKWAVE_OPTICS_FS: Real optical screen-space refraction displacement,
+// per-channel RGB chromatic dispersion, and patchy horizontal Prandtl-Glauert
+// dew-point condensation strata (ported from Corsairs phonkPressureField +
+// phonkPressureComposite — ZERO self-illuminated milky soap bubble!).
+// ============================================================================
+export const SHOCKWAVE_OPTICS_FS = /* glsl */ `
+precision highp float;
+precision highp sampler3D;
+
+out vec4 fragColor;
+
+uniform mat4 uVP;
+uniform mat4 uInvVP;
+uniform vec3 uEye;
+uniform vec2 uViewport;
+uniform sampler2D uDepthTex;
+uniform sampler2D uSceneTex;
+uniform sampler3D uNoiseTex;
+
+uniform vec3 uCenter;
+uniform float uRadius;
+uniform float uAge;
+uniform float uSeed;
+uniform float uPressureFront;
+uniform float uBandWidth;
+uniform float uPressureLife;
+uniform float uRefractWeight;
+uniform float uSurface;   // 0=Sea, 1=Land, 2=Air
+uniform vec3 uSunDir;
+
+${COMMON_GLSL}
+
+vec2 intersectSphereShell(vec3 origin, vec3 ray, float r) {
+  float b = dot(origin, ray);
+  float c = dot(origin, origin) - r * r;
+  float disc = b * b - c;
+  if (disc <= 0.0) return vec2(1.0, -1.0);
+  float root = sqrt(disc);
+  return vec2(-b - root, -b + root);
+}
+
+void main() {
+  if (uAge < 0.001 || uAge >= uPressureLife) discard;
+
+  vec3 ray;
+  float stopWorld;
+  vec2 uv;
+  buildRayAndStop(gl_FragCoord.xy, uViewport, uEye, uInvVP, uDepthTex, ray, stopWorld, uv);
+
+  float radius = max(uRadius, 1.0);
+  vec3 origin = (uEye - uCenter) / radius;
+  float stopNorm = stopWorld / radius;
+  float front = uPressureFront / radius;
+  float width = max(uBandWidth, 0.045);
+  bool isSurface = uSurface < 1.5;
+  bool onWater = uSurface < 0.5;
+
+  float hVal = fract(sin(uSeed * 12.9898 + 78.233) * 43758.5453);
+  vec4 variant = fract(sin(vec4(hVal, hVal + 1.3, hVal + 2.7, hVal + 4.1)) * 43758.5453);
+  float jitter = (ignNoise(gl_FragCoord.xy) - 0.5) * 0.25 + 0.5;
+  vec3 lightDir = normalize(uSunDir);
+
+  float pressureDisperse = 1.0 - smoothstep(uPressureLife * 0.28, uPressureLife * 0.96, uAge);
+  float fade = smoothstep(0.0, 0.09, uAge) * pressureDisperse * pressureDisperse;
+  if (fade <= 0.001) discard;
+
+  // --------------------------------------------------------------------------
+  // 1) Continuous analytical spherical-shell optical refraction (Abel profile)
+  //    Single organic supersonic density lens — ZERO double glass-pipe edges,
+  //    ZERO raymarch stair-stepping, ZERO inner-wall cutoff!
+  // --------------------------------------------------------------------------
+  float bDot = dot(origin, ray);
+  float tClosest = max(0.0, -bDot);
+  vec3 pClosest = origin + ray * tClosest;
+  float rMin = length(pClosest);
+  float outerOptR = front + width * 1.45;
+
+  float effRefract = 0.0;
+  vec2 uvOffset = vec2(0.0);
+  float waveDepth = 1.0;
+  float causticBias = 0.0;
+
+  if (uRefractWeight > 0.001 && rMin < outerOptR && front > 0.04) {
+    // Exact analytical front-hemisphere shock surface point (smooth across grazing limb!)
+    float insideSq = max(0.0, front * front - rMin * rMin);
+    float tFront = max(0.0, -bDot - sqrt(insideSq));
+    if (tFront < stopNorm) {
+      vec3 pSurf = origin + ray * tFront;
+      float surfLen = length(pSurf);
+      vec3 domeDir = surfLen > 1e-4 ? pSurf / surfLen : vec3(0.0, 1.0, 0.0);
+
+      // Smooth organic micro-ripple across the supersonic pressure front
+      float turbCoarse = fbm2Smooth(domeDir * (3.8 + variant.w * 2.0) + variant.xyz * 4.2, uNoiseTex);
+      float turbFine   = fbm2Smooth(domeDir * 9.5 - variant.xyz * 2.8 + vec3(0.0, uAge * 0.22, 0.0), uNoiseTex);
+      float microWarp  = (turbCoarse - 0.5) * 0.14 + (turbFine - 0.5) * 0.05;
+      float rPerturbed = max(0.05, front + width * microWarp);
+
+      // Normalized impact parameter u = rMin / rPerturbed (0=center, 1=limb, >1=outside)
+      float uParam = rMin / rPerturbed;
+      float relSigma = clamp(width / max(rPerturbed, 0.12), 0.055, 0.28);
+
+      // Smooth single-peaked shock compression profile: crisp rise at leading edge,
+      // smooth physical decay inward — ZERO hard inner ring step!
+      float profile = 0.0;
+      if (uParam >= 1.0) {
+        float qOut = (uParam - 1.0) / (relSigma * 0.36);
+        profile = exp(-qOut * qOut);
+      } else {
+        float dIn = (1.0 - uParam) / (relSigma * 0.85);
+        float rimPeak = exp(-dIn * dIn * 1.15);
+        // Gentle rarefaction tail smoothly decaying toward blast interior (zero inner jump!)
+        float rareTail = 0.24 * exp(-dIn * 0.42) * smoothstep(0.05, 0.45, uParam);
+        profile = max(rimPeak, rareTail);
+      }
+
+      // Smooth surface/waterline clipping & depth fade so rim melts cleanly into sea
+      float yMask = isSurface ? smoothstep(-0.08, 0.22, pSurf.y / max(width, 0.04)) : 1.0;
+      float depthClear = smoothstep(0.0, max(width * 0.35, 0.04), stopNorm - tFront);
+      // Center-symmetry damping (head-on rays bend 0; grazing rays bend strongly)
+      float limbFactor = smoothstep(0.08, 0.72, uParam);
+      float organicMod = 0.78 + 0.42 * turbCoarse + 0.18 * (turbFine - 0.5);
+
+      effRefract = clamp(profile * yMask * depthClear * limbFactor * organicMod * smoothstep(0.0, 0.08, uAge) * uRefractWeight, 0.0, 1.0);
+
+      if (effRefract > 0.001) {
+        vec3 worldPos = uEye + ray * (tFront * radius);
+        vec4 clipCenter = uVP * vec4(worldPos, 1.0);
+        // Subtle normal perturbation so ocean waves/horizon warp organically, never rigidly
+        vec3 bendDir = normalize(domeDir + vec3(turbCoarse - 0.5, (turbFine - 0.5) * 0.6, turbFine - 0.5) * 0.14);
+        float dispWorld = width * radius * 2.45;
+        vec4 clipDisp = uVP * vec4(worldPos + bendDir * dispWorld, 1.0);
+
+        if (clipCenter.w > 1e-4 && clipDisp.w > 1e-4) {
+          vec2 ndcC = clipCenter.xy / clipCenter.w;
+          vec2 ndcD = clipDisp.xy / clipDisp.w;
+          uvOffset = (ndcD - ndcC) * 0.5 * effRefract;
+          // Physical atmospheric shock deflection (~12-16 px peak at 1280px, smoothly tapered)
+          float maxOff = 0.0125;
+          float offLen = length(uvOffset);
+          if (offLen > maxOff) {
+            uvOffset *= maxOff / offLen;
+          }
+          waveDepth = clipCenter.z / clipCenter.w * 0.5 + 0.5;
+          // Subtle physical shadowgraph light convergence right along the compression crest
+          float crestPeak = exp(-pow((uParam - 0.98) / (relSigma * 0.35), 2.0));
+          causticBias = (crestPeak * 0.09 - (1.0 - crestPeak) * 0.035) * effRefract;
+        }
+      }
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // 2) Patchy horizontal Prandtl-Glauert dew-point condensation strata
+  //    (Corsairs phonkPressureField: translucent maritime vapor ONLY in the
+  //    low-pressure trough behind the front — ZERO self-illuminated glow!)
+  // --------------------------------------------------------------------------
+  float outerR = front + width * 0.65;
+  float innerR = max(0.0, front - width * 1.25);
+  vec2 outerHit = intersectSphereShell(origin, ray, outerR);
+
+  vec4 haze = vec4(0.0);
+  if (outerHit.y > outerHit.x) {
+    float t0 = max(0.0, outerHit.x);
+    float t1 = min(stopNorm, outerHit.y);
+    if (isSurface) {
+      float floorY = -0.08 * width;
+      if (abs(ray.y) < 1e-6) {
+        if (origin.y < floorY) t1 = t0;
+      } else {
+        float tFloor = (floorY - origin.y) / ray.y;
+        if (ray.y > 0.0) t0 = max(t0, tFloor);
+        else t1 = min(t1, tFloor);
+      }
+    }
+
+    if (t1 > t0) {
+      float segStart[2];
+      float segEnd[2];
+      int segCount = 1;
+      segStart[0] = t0;
+      segEnd[0] = t1;
+      if (innerR > 0.015) {
+        vec2 innerHit = intersectSphereShell(origin, ray, innerR);
+        if (innerHit.y > innerHit.x) {
+          float i0 = max(t0, innerHit.x);
+          float i1 = min(t1, innerHit.y);
+          if (i1 > i0) {
+            segStart[0] = t0; segEnd[0] = i0;
+            segStart[1] = i1; segEnd[1] = t1;
+            segCount = 2;
+          }
+        }
+      }
+
+      float trans = 1.0;
+      vec3 hazeCol = vec3(0.0);
+      const int SHELL_STEPS = 10;
+
+      for (int seg = 0; seg < 2; ++seg) {
+        if (seg >= segCount) break;
+        float segLen = segEnd[seg] - segStart[seg];
+        if (segLen <= 1e-4) continue;
+        float stepLen = segLen / float(SHELL_STEPS);
+
+        for (int i = 0; i < SHELL_STEPS; ++i) {
+          float d = segStart[seg] + (float(i) + jitter) * stepLen;
+          vec3 p = origin + ray * d;
+          if (isSurface && p.y < -0.06 * width) continue;
+
+          vec3 domeVec = vec3(p.x, isSurface ? max(0.0, p.y) : p.y, p.z);
+          float domeDist = length(domeVec);
+          vec3 domeDir = domeDist > 1e-4 ? domeVec / domeDist : vec3(0.0, 1.0, 0.0);
+
+          float humidity = fbm2Smooth(domeDir * (3.6 + variant.w * 2.4) + variant.xyz * 4.2, uNoiseTex);
+          float microWarp = (humidity - 0.5) * 0.06;
+          float perturbedFront = max(0.02 * width, front + width * microWarp);
+          float rDome = (domeDist - perturbedFront) / width;
+          float domeMask = isSurface ? smoothstep(-0.01, 0.22, p.y / width) : 1.0;
+
+          float absCos = abs(dot(domeDir, ray));
+          float fresnel = pow(1.0 - absCos, 2.4);
+          float depthFade = smoothstep(0.0, max(stepLen * 1.5, 0.04), stopNorm - d);
+
+          // Patchy horizontal Prandtl-Glauert dew-point strata strictly in the low-pressure trough (rDome < 0)
+          float wakeBand = smoothstep(-1.12, -0.20, rDome) * (1.0 - smoothstep(-0.08, 0.10, rDome));
+          float strataCoord = (p.y / max(front, 0.25)) * (9.0 + variant.x * 4.5) + variant.y * 6.0 - uAge * 0.16 + 3.4 * (humidity - 0.5);
+          float altBands = pow(0.5 + 0.5 * sin(strataCoord), 1.85);
+          vec3 flow = vec3(p.x * 1.15, p.y * 5.2, p.z * 1.15) / max(width * 2.2, 0.2) + variant.xyz * 3.5;
+          float silky = fbm2Smooth(flow, uNoiseTex);
+          float patchMask = smoothstep(0.42, 0.80, mix(humidity, silky, 0.54));
+          // Keep dew-point strata patchy across flanks rather than painting a uniform cap on the crown
+          float zenithRelief = 1.0 - 0.58 * pow(clamp(domeDir.y, 0.0, 1.0), 2.2);
+          float vaporVeil = wakeBand * altBands * patchMask * zenithRelief * (0.18 + 0.82 * fresnel) * 0.68;
+          float domeDensity = vaporVeil * domeMask * (onWater ? 0.85 : 1.0);
+
+          // Water-only surface Mach-stem spray/mist collar hugging sea level
+          float ringDensity = 0.0;
+          vec3 ringNormal = domeDir;
+          if (onWater && p.y < width * 0.55) {
+            float radialXZ = length(p.xz);
+            float collarBand = exp(-pow((radialXZ - perturbedFront) / (width * 0.36), 2.0));
+            float collarTex = smoothstep(0.28, 0.78, fbm2Smooth(vec3(p.x * 2.8, p.y * 4.6, p.z * 2.8) / max(width, 0.1) + variant.xyz * 4.0, uNoiseTex));
+            ringDensity = collarBand * (1.0 - smoothstep(0.01, 0.44 * width, p.y)) * smoothstep(-0.008, 0.045, p.y) * collarTex * (0.25 + 0.75 * patchMask) * 0.92;
+            vec2 axisXZ = p.xz / max(radialXZ, 0.001);
+            ringNormal = normalize(vec3(axisXZ.x * 0.85, 0.52, axisXZ.y * 0.85));
+          }
+
+          float dens = max(domeDensity, ringDensity);
+          if (dens > 0.001) {
+            float alpha = (1.0 - exp(-dens * stepLen / width * 0.52)) * depthFade;
+            if (alpha > 0.0005) {
+              float ringWeight = ringDensity / (ringDensity + domeDensity + 1e-5);
+              vec3 nrm = normalize(mix(domeDir, ringNormal, ringWeight));
+              // Strictly cool storm-sky ambient/sun scattering (linear HDR <= 0.25, ZERO self-glow!)
+              float sunLit = 0.35 + 0.65 * saturate(dot(nrm, lightDir) * 0.5 + 0.5);
+              vec3 mistShadow = vec3(0.042, 0.058, 0.080);
+              vec3 mistLit    = vec3(0.185, 0.240, 0.305);
+              vec3 vaporCol   = mix(mistShadow, mistLit, sunLit);
+              hazeCol += trans * vaporCol * alpha;
+              trans *= 1.0 - alpha;
+            }
+          }
+        }
+      }
+
+      float rawHazeA = 1.0 - trans;
+      float hazeLimit = rawHazeA > 0.001 ? inversesqrt(1.0 + (rawHazeA / 0.24) * (rawHazeA / 0.24)) : 0.0;
+      float hazeFade = fade * (0.30 + 0.70 * exp(-uAge * 0.55));
+      haze = vec4(hazeCol, rawHazeA) * (hazeLimit * hazeFade);
+    }
+  }
+
+  if (effRefract <= 0.001 && haze.a <= 0.001) discard;
+
+  vec3 baseBg = texture(uSceneTex, uv).rgb;
+  vec3 opticalBg = baseBg;
+
+  if (effRefract > 0.001 && length(uvOffset) > 1e-5) {
+    // Per-channel RGB chromatic dispersion along displaced pressure-front vector (R:+22%, G:0%, B:-22%)
+    vec2 uvG = clamp(uv + uvOffset, vec2(0.001), vec2(0.999));
+    vec2 uvR = clamp(uv + uvOffset * 1.22, vec2(0.001), vec2(0.999));
+    vec2 uvB = clamp(uv + uvOffset * 0.78, vec2(0.001), vec2(0.999));
+
+    // Smooth foreground occlusion guard so solid objects IN FRONT of the shockwave never bleed or slice
+    float dG = texture(uDepthTex, uvG).r;
+    float dR = texture(uDepthTex, uvR).r;
+    float dB = texture(uDepthTex, uvB).r;
+    float visG = smoothstep(waveDepth - 0.0022, waveDepth + 0.0008, dG);
+    float visR = smoothstep(waveDepth - 0.0022, waveDepth + 0.0008, dR);
+    float visB = smoothstep(waveDepth - 0.0022, waveDepth + 0.0008, dB);
+
+    vec2 safeG = mix(uv, uvG, visG);
+    vec2 safeR = mix(safeG, uvR, visR);
+    vec2 safeB = mix(safeG, uvB, visB);
+
+    vec3 refracted = vec3(
+      texture(uSceneTex, safeR).r,
+      texture(uSceneTex, safeG).g,
+      texture(uSceneTex, safeB).b
+    );
+    float shadowgraph = 1.0 + causticBias * visG;
+    opticalBg = mix(baseBg, refracted * shadowgraph, effRefract * visG);
+  }
+
+  vec3 finalRgb = haze.rgb + opticalBg * (1.0 - haze.a);
+  fragColor = vec4(finalRgb, 1.0);
 }
 `;
 
@@ -1322,8 +1532,6 @@ void main() {
   float boxMinY = air ? -boxXZ : -0.02;
   float boxTop = air ? boxXZ : (isThermo ? 2.75 : isIncendiary ? 2.25 : 2.10) * (0.48 + 0.72 * lift);
 
-  vec4 shock = singleSphericalShock(origin, ray, stopNorm, uAge, radius, isThermo, water, air, uSeed);
-
   vec2 span = intersectBox(origin, ray, vec3(-boxXZ, boxMinY, -boxXZ), vec3(boxXZ, boxTop, boxXZ), stopNorm);
   float trans = 1.0;
   vec3 result = vec3(0.0);
@@ -1396,9 +1604,8 @@ void main() {
   }
 
   vec4 body = vec4(result, clamp(1.0 - trans, 0.0, 1.0));
-  vec4 combined = vec4(shock.rgb + body.rgb * (1.0 - shock.a), clamp(shock.a + body.a * (1.0 - shock.a), 0.0, 1.0));
-  if (combined.a <= 0.001) discard;
-  fragColor = combined;
+  if (body.a <= 0.001) discard;
+  fragColor = body;
 }
 `;
 

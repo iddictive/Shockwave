@@ -37,6 +37,7 @@ import {
   RAIN_FIELD_VS,
   SHIP_WAKE_FS,
   SHIP_WAKE_VS,
+  SHOCKWAVE_OPTICS_FS,
   SKY_FS,
   SKY_VS,
   SPLASH_CROWN_FS,
@@ -218,6 +219,7 @@ function createRenderTarget(withDepth) {
 
 let sceneRT = createRenderTarget(true);
 let hdrRT = createRenderTarget(false);
+let sceneCopyRT = createRenderTarget(false);
 
 // Smooth periodic 4-channel 3D volume noise (64^3 RGBA):
 // R = smooth periodic value noise (domain warping / vapor wisps)
@@ -1549,6 +1551,39 @@ class VolumetricBlast {
     this.volumeMesh = new THREE.Mesh(quadGeo, this.shaderMat);
     this.volumeMesh.frustumCulled = false;
 
+    // Dedicated optical shockwave refraction + RGB chromatic dispersion + Prandtl-Glauert pass
+    this.shockMat = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      vertexShader: VOLUME_PROXY_VS,
+      fragmentShader: SHOCKWAVE_OPTICS_FS,
+      transparent: false,
+      blending: THREE.NoBlending,
+      depthTest: false,
+      depthWrite: false,
+      uniforms: {
+        uVP: { value: new THREE.Matrix4() },
+        uInvVP: { value: new THREE.Matrix4() },
+        uEye: { value: new THREE.Vector3() },
+        uViewport: { value: new THREE.Vector2() },
+        uDepthTex: { value: sceneRT.depthTexture },
+        uSceneTex: { value: sceneCopyRT.texture },
+        uNoiseTex: { value: noise3DTex },
+        uCenter: { value: this.center },
+        uRadius: { value: this.renderRadius },
+        uAge: { value: 0 },
+        uSeed: { value: this.seed },
+        uPressureFront: { value: 0 },
+        uBandWidth: { value: 0.08 },
+        uPressureLife: { value: isNuc ? 5.5 : (this.typeId === 'thermobaric' ? 1.15 : 0.72) },
+        uRefractWeight: { value: 0 },
+        uSurface: { value: this.surface },
+        uSunDir: { value: STORM_SUN_DIR },
+      },
+    });
+    this.shockMesh = new THREE.Mesh(quadGeo, this.shockMat);
+    this.shockMesh.frustumCulled = false;
+    this.shockActive = false;
+
     this.sparksData = null;
     this.sparkGeo = null;
     this.sparkMesh = null;
@@ -1649,7 +1684,7 @@ class VolumetricBlast {
     this.sparkMesh.visible = alive;
   }
 
-  update(dt, invVP, viewportVec) {
+  update(dt, vp, invVP, viewportVec) {
     this.age += dt;
     if (this.age >= this.life) {
       this.expired = true;
@@ -1679,11 +1714,33 @@ class VolumetricBlast {
     u.uDepthTex.value = sceneRT.depthTexture;
     u.uShowShock.value = state.showShock ? 1.0 : 0.0;
 
+    // Update optical shockwave refraction + RGB dispersion + Prandtl-Glauert uniforms
+    const su = this.shockMat.uniforms;
+    su.uVP.value.copy(vp);
+    su.uInvVP.value.copy(invVP);
+    su.uEye.value.copy(camera.position);
+    su.uViewport.value.copy(viewportVec);
+    su.uDepthTex.value = sceneRT.depthTexture;
+    su.uSceneTex.value = sceneCopyRT.texture;
+    this.shockActive = false;
+
     if (this.typeId === 'nuclear') {
       const ns = evaluateNuclearState(this.tier, this.age, this.surface);
       u.uAge.value = this.age;
       u.uPressureFront.value = ns.pressureFrontM * 0.42;
       u.uSceneTex.value = sceneRT.texture;
+
+      const opticsLife = this.surface === SurfaceKind.Sea ? 5.5 : 8.0;
+      if (state.showShock && this.age > 0.001 && this.age < opticsLife) {
+        su.uAge.value = this.age;
+        su.uRadius.value = this.renderRadius;
+        su.uPressureFront.value = ns.pressureFrontM * 0.42;
+        su.uBandWidth.value = (8.0 + Math.min(this.age, 8.0) * 2.5) / Math.max(this.renderRadius, 1.0);
+        su.uPressureLife.value = opticsLife;
+        // Exact Corsairs refractLife = 1.80s smooth linear ramp to 0.0 (zero pop!)
+        su.uRefractWeight.value = ns.refractionWeight;
+        this.shockActive = true;
+      }
     } else if (this.typeId === 'focused') {
       const pre = tandemPrecursor(this.age);
       const main = tandemMain(this.age);
@@ -1702,6 +1759,20 @@ class VolumetricBlast {
       }
     } else {
       u.uAge.value = this.age;
+      const isThermo = this.typeId === 'thermobaric';
+      const pLife = isThermo ? 1.15 : 0.72;
+      const refractLife = isThermo ? 0.95 : 0.58;
+      if (state.showShock && this.age > 0.001 && this.age < pLife) {
+        const speed = isThermo ? 2.75 : 2.15;
+        const frontNorm = 0.28 + this.age * speed;
+        su.uAge.value = this.age;
+        su.uRadius.value = this.renderRadius;
+        su.uPressureFront.value = frontNorm * this.renderRadius;
+        su.uBandWidth.value = (isThermo ? 0.11 : 0.085) + 0.04 * frontNorm;
+        su.uPressureLife.value = pLife;
+        su.uRefractWeight.value = this.age < refractLife ? clamp((refractLife - this.age) / (refractLife * 0.45), 0, 1) : 0;
+        this.shockActive = true;
+      }
     }
 
     this.updateSparks(this.age);
@@ -1718,6 +1789,7 @@ class VolumetricBlast {
 
   dispose() {
     this.shaderMat.dispose();
+    this.shockMat.dispose();
     if (this.sparkGeo) {
       scene.remove(this.sparkMesh);
       this.sparkGeo.dispose();
@@ -2532,8 +2604,10 @@ window.addEventListener('resize', () => {
     renderer.setSize(w, h);
     sceneRT.dispose();
     hdrRT.dispose();
+    sceneCopyRT.dispose();
     sceneRT = createRenderTarget(true);
     hdrRT = createRenderTarget(false);
+    sceneCopyRT = createRenderTarget(false);
     hdrCopyMat.uniforms.uSceneTex.value = sceneRT.texture;
     blitMat.uniforms.uSceneTex.value = hdrRT.texture;
   }
@@ -2543,6 +2617,7 @@ window.addEventListener('resize', () => {
 // Main Frame Loop (4-Pass True Linear HDR + Bloom + Single ACES Filmic)
 // ============================================================================
 let lastTs = performance.now();
+const tmpVP = new THREE.Matrix4();
 const tmpInvVP = new THREE.Matrix4();
 const tmpViewport = new THREE.Vector2();
 let externalCaptureMode = false;
@@ -2615,6 +2690,7 @@ function stepAndRender(rawDt, dt) {
   }
 
   camera.updateMatrixWorld();
+  tmpVP.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
   tmpInvVP.multiplyMatrices(camera.matrixWorld, camera.projectionMatrixInverse);
   renderer.getDrawingBufferSize(tmpViewport);
 
@@ -2644,7 +2720,7 @@ function stepAndRender(rawDt, dt) {
   let oceanBlastRadius = 60.0;
   for (let i = activeBlasts.length - 1; i >= 0; i--) {
     const b = activeBlasts[i];
-    b.update(dt, tmpInvVP, tmpViewport);
+    b.update(dt, tmpVP, tmpInvVP, tmpViewport);
     if (b.expired) {
       if (primaryBlast === b) primaryBlast = activeBlasts[i - 1] || null;
       activeBlasts.splice(i, 1);
@@ -2686,6 +2762,7 @@ function stepAndRender(rawDt, dt) {
   renderer.render(scene, camera);
 
   // Pass 2: Copy Linear HDR scene -> hdrRT (no tonemapping yet!)
+  hdrCopyMat.uniforms.uSceneTex.value = sceneRT.texture;
   renderer.setRenderTarget(hdrRT);
   renderer.clear();
   volumeScene.children.length = 0;
@@ -2693,13 +2770,31 @@ function stepAndRender(rawDt, dt) {
   renderer.render(volumeScene, orthoCam);
 
   // Pass 3: Composite premultiplied Linear HDR volumetric blasts into hdrRT with real DepthTexture soft occlusion
+  let sortedBlasts = null;
   if (activeBlasts.length > 0) {
-    const sorted = [...activeBlasts].sort(
+    sortedBlasts = [...activeBlasts].sort(
       (a, b) => camera.position.distanceToSquared(b.center) - camera.position.distanceToSquared(a.center)
     );
     volumeScene.children.length = 0;
-    for (const b of sorted) volumeScene.add(b.volumeMesh);
+    for (const b of sortedBlasts) volumeScene.add(b.volumeMesh);
     renderer.render(volumeScene, orthoCam);
+
+    // Pass 3b: Real optical screen-space refraction displacement + per-channel RGB chromatic dispersion
+    // + patchy horizontal Prandtl-Glauert dew-point condensation (reading sceneCopyRT captured from hdrRT!)
+    for (const b of sortedBlasts) {
+      if (!b.shockActive) continue;
+      hdrCopyMat.uniforms.uSceneTex.value = hdrRT.texture;
+      renderer.setRenderTarget(sceneCopyRT);
+      renderer.clear();
+      volumeScene.children.length = 0;
+      volumeScene.add(hdrCopyMesh);
+      renderer.render(volumeScene, orthoCam);
+
+      renderer.setRenderTarget(hdrRT);
+      volumeScene.children.length = 0;
+      volumeScene.add(b.shockMesh);
+      renderer.render(volumeScene, orthoCam);
+    }
   }
 
   // Pass 4: Selective bright-core bloom + SINGLE ACES Filmic + subtle vignette + sRGB -> screen
