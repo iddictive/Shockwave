@@ -1,0 +1,147 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 540" width="1080" height="540" fill="none">
+  <defs>
+    <radialGradient id="thermalCoreDark" cx="50%" cy="54%" r="52%">
+      <stop offset="0%" stop-color="#f97316" stop-opacity="0.34"/>
+      <stop offset="52%" stop-color="#f97316" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#f97316" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="domeWashDark" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#e6edf3" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#e6edf3" stop-opacity="0.01"/>
+    </linearGradient>
+    <linearGradient id="waveWashDark" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#e6edf3" stop-opacity="0.07"/>
+      <stop offset="100%" stop-color="#e6edf3" stop-opacity="0.0"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Central vertical datum axis -->
+  <line x1="300" y1="26" x2="300" y2="462" stroke="#30363d" stroke-width="1" stroke-dasharray="3 4"/>
+  <line x1="295" y1="26" x2="305" y2="26" stroke="#6e7681" stroke-width="1"/>
+  <text x="310" y="30" fill="#6e7681" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10">z</text>
+
+  <!-- ==================== LAYER 1: Atmospheric Wilson Condensation Dome ==================== -->
+  <g id="layer-wilson-dome">
+    <!-- Subtle outer optical dispersion front -->
+    <path d="M 92 146 A 208 102 0 0 1 508 146" stroke="#f97316" stroke-width="1" stroke-dasharray="4 4" stroke-opacity="0.62"/>
+    <!-- Primary shock hemisphere -->
+    <path d="M 104 146 A 196 94 0 0 1 496 146" fill="url(#domeWashDark)" stroke="#e6edf3" stroke-width="1.5"/>
+    <!-- Base footprint ellipse -->
+    <ellipse cx="300" cy="146" rx="196" ry="20" stroke="#30363d" stroke-width="1" stroke-dasharray="4 4"/>
+    <!-- Prandtl-Glauert vapor condensation strata -->
+    <path d="M 142 121 Q 300 135 458 121" stroke="#8b949e" stroke-width="1.05" stroke-opacity="0.62"/>
+    <path d="M 184 95 Q 300 107 416 95" stroke="#8b949e" stroke-width="0.95" stroke-opacity="0.45"/>
+    <!-- Radial shock front dimension tick (left flank) -->
+    <line x1="126" y1="90" x2="108" y2="78" stroke="#6e7681" stroke-width="1"/>
+    <path d="M 108 78 L 114 78 M 108 78 L 110 83" stroke="#6e7681" stroke-width="1"/>
+    <text x="82" y="74" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10">R(t)</text>
+
+    <!-- Leader to annotation -->
+    <line x1="486" y1="108" x2="594" y2="108" stroke="#30363d" stroke-width="1"/>
+    <circle cx="486" cy="108" r="3" fill="#0d1117" stroke="#f97316" stroke-width="1.4"/>
+
+    <!-- Borderless typographic annotation -->
+    <text x="610" y="96" fill="#e6edf3" font-family="-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif" font-size="14.5" font-weight="600">Wilson condensation dome</text>
+    <text x="610" y="116" fill="#8b949e" font-family="-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif" font-size="12">Optical RGB shock refraction and Prandtl-Glauert vapor strata</text>
+    <text x="610" y="135" fill="#6e7681" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11">phonk_ordnance_render.hpp</text>
+  </g>
+
+  <!-- ==================== LAYER 2: Raymarched Fireball & Buoyant Plume ==================== -->
+  <g id="layer-volumetric-plume">
+    <!-- Corner 64^3 volumetric lattice registration brackets -->
+    <path d="M 176 184 L 176 176 L 184 176 M 424 184 L 424 176 L 416 176 M 176 286 L 176 294 L 184 294 M 424 286 L 424 294 L 416 294" stroke="#30363d" stroke-width="1"/>
+    <!-- Subtle thermal core glow -->
+    <ellipse cx="300" cy="236" rx="74" ry="44" fill="url(#thermalCoreDark)"/>
+    <!-- Outer buoyant mushroom anvil + maritime stem pinch-off contour -->
+    <path d="M 278 294 C 284 274 288 260 284 246 C 242 248 202 240 194 222 C 186 202 216 182 300 182 C 384 182 414 202 406 222 C 398 240 358 248 316 246 C 312 260 316 274 322 294" stroke="#e6edf3" stroke-width="1.5"/>
+    <!-- Inner toroidal vortex isolines -->
+    <path d="M 218 220 C 214 204 246 192 300 192 C 354 192 386 204 382 220 C 378 232 346 236 314 234 C 306 234 294 234 286 234 C 254 236 222 232 218 220 Z" stroke="#6e7681" stroke-width="0.95" stroke-opacity="0.72"/>
+    <path d="M 244 218 C 242 208 264 202 300 202 C 336 202 358 208 356 218 C 354 226 332 227 300 227 C 268 227 246 226 244 218 Z" stroke="#f97316" stroke-width="1.05" stroke-opacity="0.72"/>
+    <!-- Rising thermal column core streamlines -->
+    <path d="M 294 290 C 296 268 294 252 290 238 M 306 290 C 304 268 306 252 310 238" stroke="#f97316" stroke-width="1" stroke-opacity="0.68"/>
+    <!-- Downwind shear vector -->
+    <line x1="422" y1="204" x2="462" y2="204" stroke="#6e7681" stroke-width="1"/>
+    <path d="M 457 200.5 L 462 204 L 457 207.5" stroke="#6e7681" stroke-width="1"/>
+    <text x="422" y="196" fill="#6e7681" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="9.5">wind</text>
+
+    <!-- Leader to annotation -->
+    <line x1="404" y1="224" x2="594" y2="224" stroke="#30363d" stroke-width="1"/>
+    <circle cx="404" cy="224" r="3" fill="#0d1117" stroke="#f97316" stroke-width="1.4"/>
+
+    <!-- Borderless typographic annotation -->
+    <text x="610" y="216" fill="#e6edf3" font-family="-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif" font-size="14.5" font-weight="600">Raymarched fireball and plume</text>
+    <text x="610" y="236" fill="#8b949e" font-family="-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif" font-size="12">64³ noise lattice, buoyant anvil spread, and maritime stem pinch-off</text>
+    <text x="610" y="255" fill="#6e7681" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11">smoke_plume.hpp</text>
+  </g>
+
+  <!-- ==================== LAYER 3: Dispersive Ocean Cavitation & Analytical Slopes ==================== -->
+  <g id="layer-ocean-cavitation">
+    <!-- Still-water datum z = 0 -->
+    <line x1="78" y1="384" x2="524" y2="384" stroke="#30363d" stroke-width="1" stroke-dasharray="2 3"/>
+    <text x="78" y="376" fill="#6e7681" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10">z = 0</text>
+
+    <!-- Subtle displaced volume wash -->
+    <path d="M 92 384 C 118 384 134 392 152 384 C 170 376 184 392 200 376 C 214 360 226 344 242 350 C 260 358 274 408 300 408 C 326 408 340 358 358 350 C 374 344 386 360 400 376 C 416 392 430 376 448 384 C 466 392 482 384 508 384 Z" fill="url(#waveWashDark)"/>
+
+    <!-- Subtle elevation sample ticks -->
+    <g stroke="#30363d" stroke-width="0.85">
+      <line x1="224" y1="384" x2="224" y2="352"/>
+      <line x1="242" y1="384" x2="242" y2="350"/>
+      <line x1="300" y1="384" x2="300" y2="408"/>
+      <line x1="358" y1="384" x2="358" y2="350"/>
+      <line x1="376" y1="384" x2="376" y2="353"/>
+    </g>
+
+    <!-- Analytical h(r) dispersive cavitation + wave train curve -->
+    <path d="M 92 384 C 118 384 134 391 152 384 C 170 377 184 391 200 376 C 214 362 226 345 242 350 C 260 358 274 408 300 408 C 326 408 340 358 358 350 C 374 345 386 362 400 376 C 416 391 430 377 448 384 C 466 391 482 384 508 384" stroke="#e6edf3" stroke-width="1.55" stroke-linecap="round"/>
+    <!-- Thermal energy peak stress along primary cavitation rim -->
+    <path d="M 228 351 C 236 346 244 349 252 357 M 348 357 C 356 349 364 346 372 351" stroke="#f97316" stroke-width="1.6" stroke-linecap="round"/>
+
+    <!-- Analytical slope tangent vector dh/dx on right wave flank -->
+    <line x1="362" y1="339" x2="416" y2="379" stroke="#8b949e" stroke-width="1" stroke-dasharray="3 2"/>
+    <text x="372" y="332" fill="#8b949e" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10">∂h/∂x</text>
+
+    <!-- Clean orthographic DDG-51 waterline silhouette riding the right wave crest -->
+    <g transform="translate(428, 370) rotate(12)">
+      <path d="M -28 0 L 24 0 L 31 -6 L 16 -6 L 12 -11 L 4 -11 L 2 -16 L -4 -16 L -6 -11 L -15 -11 L -17 -6 L -26 -6 Z" fill="#0d1117" stroke="#e6edf3" stroke-width="1.15" stroke-linejoin="round"/>
+      <line x1="-1" y1="-16" x2="-1" y2="-22" stroke="#8b949e" stroke-width="1"/>
+      <line x1="-4" y1="-19" x2="2" y2="-19" stroke="#8b949e" stroke-width="0.9"/>
+    </g>
+
+    <!-- h(r) amplitude callout tick -->
+    <text x="285" y="422" fill="#6e7681" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10">h(r)</text>
+
+    <!-- Leader to annotation -->
+    <line x1="474" y1="364" x2="594" y2="364" stroke="#30363d" stroke-width="1"/>
+    <circle cx="474" cy="364" r="3" fill="#0d1117" stroke="#e6edf3" stroke-width="1.4"/>
+
+    <!-- Borderless typographic annotation -->
+    <text x="610" y="350" fill="#e6edf3" font-family="-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif" font-size="14.5" font-weight="600">Dispersive ocean cavitation and slopes</text>
+    <text x="610" y="370" fill="#8b949e" font-family="-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif" font-size="12">Exact h(x, z), analytical pitch/roll slopes, and clamped salvo waves</text>
+    <text x="610" y="389" fill="#6e7681" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11">sea_nuclear_wave.hpp   sea_impact_wave.hpp</text>
+  </g>
+
+  <!-- ==================== LAYER 4: Shared C++20 Contract Datum ==================== -->
+  <g id="layer-cpp-contract">
+    <!-- Clean horizontal datum bar with end registration ticks -->
+    <line x1="112" y1="478" x2="488" y2="478" stroke="#6e7681" stroke-width="1.2"/>
+    <line x1="112" y1="472" x2="112" y2="484" stroke="#6e7681" stroke-width="1.2"/>
+    <line x1="488" y1="472" x2="488" y2="484" stroke="#6e7681" stroke-width="1.2"/>
+    <!-- Subtle upward sync ticks -->
+    <line x1="196" y1="478" x2="196" y2="466" stroke="#30363d" stroke-width="1"/>
+    <line x1="300" y1="478" x2="300" y2="462" stroke="#30363d" stroke-width="1"/>
+    <line x1="404" y1="478" x2="404" y2="466" stroke="#30363d" stroke-width="1"/>
+
+    <text x="300" y="500" text-anchor="middle" fill="#e6edf3" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="12.5" font-weight="600">&lt;shockwave/shockwave.hpp&gt;</text>
+    <text x="300" y="518" text-anchor="middle" fill="#6e7681" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10">evaluateNuclearState()   SeaNuclearWave   SeaImpactWaves</text>
+
+    <!-- Leader to annotation -->
+    <line x1="488" y1="478" x2="594" y2="478" stroke="#30363d" stroke-width="1"/>
+    <circle cx="488" cy="478" r="3" fill="#0d1117" stroke="#e6edf3" stroke-width="1.4"/>
+
+    <!-- Borderless typographic annotation -->
+    <text x="610" y="468" fill="#e6edf3" font-family="-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif" font-size="14.5" font-weight="600">Header-only C++20 contract</text>
+    <text x="610" y="488" fill="#8b949e" font-family="-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif" font-size="12">Six calibrated warheads driving CPU buoyancy and GPU shaders</text>
+    <text x="610" y="507" fill="#6e7681" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11">explosion_profiles.hpp   atmosphere.hpp</text>
+  </g>
+</svg>

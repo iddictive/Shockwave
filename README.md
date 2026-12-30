@@ -56,7 +56,11 @@ python3 -m http.server 8080 --directory demo
 ### Architecture
 
 <p align="center">
-  <img src="docs/assets/exploded-blast-layers.svg" alt="Exploded view of Shockwave layers from shared C++20 contract through ocean displacement, fireball raymarching, and Wilson shock dome" width="100%">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/exploded-blast-layers-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/exploded-blast-layers-light.svg">
+    <img src="docs/assets/exploded-blast-layers-dark.svg" alt="Technical physics cross-section of Shockwave layers from shared C++20 contract through dispersive ocean cavitation, raymarched mushroom plume, and Wilson condensation dome" width="100%">
+  </picture>
 </p>
 
 <br />
