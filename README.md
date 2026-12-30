@@ -47,6 +47,16 @@ To run the sandbox locally:
 python3 -m http.server 8080 --directory demo
 ```
 
+## 4K Video Showcase
+
+<p align="center">
+  <a href="https://www.youtube.com/watch?v=E1qjK5J9izE"><img src="docs/assets/promo-video-4k.webp" alt="Watch Shockwave and Apogee 4K60 interactive WebGL2 showcase on YouTube" width="900"></a>
+</p>
+
+<p align="center">
+  Watch in 4K60 on YouTube: <a href="https://www.youtube.com/watch?v=E1qjK5J9izE">English</a> · <a href="https://www.youtube.com/watch?v=Rv-d4ZsxJPg">Русский</a> — paired with companion missile-trajectory library <a href="https://github.com/iddictive/Apogee">Apogee</a>.
+</p>
+
 ## Architecture
 
 <p align="center">
