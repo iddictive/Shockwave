@@ -1,46 +1,42 @@
-<p align="center"><img src="docs/assets/app-icon.png" alt="Shockwave icon" width="88"></p>
-<h1 align="center">Shockwave</h1>
-<p align="center">Header-only C++20 blast physics, dispersive ocean wave trains, and banding-free Metal & WebGL2 volumetric explosion shaders.</p>
-
-<p align="center">
-  <a href="https://iddictive.github.io/Shockwave/">Live 3D Sandbox</a> ·
-  <a href="https://www.youtube.com/watch?v=E1qjK5J9izE">4K60 Film</a> ·
-  <a href="#highlights">Highlights</a> ·
-  <a href="#live-3d-sandbox">Sandbox</a> ·
-  <a href="#quick-start">Quick Start</a> ·
-  <a href="#reference">Reference</a> ·
-  <a href="#license-and-attribution">License</a>
-</p>
-
-<p align="center">
-  <img src="https://img.shields.io/badge/C%2B%2B-20-38bdf8?style=flat-square" alt="C++20">
-  <img src="https://img.shields.io/badge/Shaders-Metal_%26_WebGL2-fb923c?style=flat-square" alt="Apple Metal and WebGL2">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm_Noncommercial_1.0.0-34d399?style=flat-square" alt="PolyForm-Noncommercial-1.0.0 + Commercial"></a>
-  <a href="https://iddictive.github.io/Shockwave/"><img src="https://img.shields.io/badge/Demo-Interactive_3D-f97316?style=flat-square" alt="Interactive 3D Demo"></a>
-</p>
+<div align="center">
+  <img src="docs/assets/app-icon.png" alt="Shockwave icon" width="76">
+  <br />
+  <br />
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/shockwave-wordmark-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/shockwave-wordmark-light.svg">
+    <img alt="Shockwave" src="docs/assets/shockwave-wordmark-dark.svg">
+  </picture>
+  <p>Header-only C++20 blast physics, ocean wave trains, and Metal & WebGL2 volumetric shaders.</p>
+  <p>
+    <a href="https://iddictive.github.io/Shockwave/"><strong>Live 3D Sandbox</strong></a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="https://www.youtube.com/watch?v=E1qjK5J9izE">4K Film</a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="#quick-start">Quick Start</a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="#reference">Reference</a>
+  </p>
+</div>
 
 <p align="center">
   <a href="https://www.youtube.com/watch?v=E1qjK5J9izE"><img src="docs/assets/hero-loop.webp" alt="Animated showcase of Shockwave ocean detonation, optical RGB shockwave dispersion, buoyant velvet nuclear anvil, and heaving USS Arleigh Burke destroyer" width="100%"></a>
+  <br />
+  <sub><i><a href="https://iddictive.github.io/Shockwave/">Launch interactive 3D sandbox →</a> &nbsp;·&nbsp; Watch in 4K60 (<a href="https://www.youtube.com/watch?v=E1qjK5J9izE">EN</a> · <a href="https://www.youtube.com/watch?v=Rv-d4ZsxJPg">RU</a>) &nbsp;·&nbsp; Paired with <a href="https://github.com/iddictive/Apogee">Apogee</a></i></sub>
 </p>
 
-<p align="center">
-  <a href="https://iddictive.github.io/Shockwave/"><strong>Launch Interactive 3D Sandbox →</strong></a> &nbsp;·&nbsp; Watch full 4K60 film with sound: <a href="https://www.youtube.com/watch?v=E1qjK5J9izE">English</a> · <a href="https://www.youtube.com/watch?v=Rv-d4ZsxJPg">Русский</a> &nbsp;·&nbsp; Paired with <a href="https://github.com/iddictive/Apogee">Apogee</a>
-</p>
+<br />
 
-## Highlights
+### Why Shockwave
 
-Game explosions usually split into a disconnected emitter prefab and hardcoded damage or water numbers. **Shockwave** drives CPU gameplay physics and GPU volumetric raymarchers from one zero-dependency C++20 header contract:
+Drive CPU blast physics, ocean wave heave, and GPU volumetric raymarchers from one zero-dependency C++20 header.
 
-- **Shared CPU + GPU truth** — Yield scaling, thermal burn windows, shock speeds, and smoke lifetimes live in `<shockwave/shockwave.hpp>` and feed both gameplay queries and Metal/WebGL2 fragment shaders.
-- **Banding-free volumetric plumes** — Dynamic-bounds 64³ lattice raymarching with 2-stage coarse-to-fine stepping, full IGN dithering, buoyant anvil spread, wind shear, and maritime stem pinch-off.
-- **Optical RGB shock refraction** — Screen-space shock domes refract live scene depth with per-channel chromatic dispersion and Prandtl-Glauert dew-point condensation strata.
-- **Analytical ocean wave heave** — `SeaNuclearWave` and `SeaImpactWaves` return exact heights and slopes (`slopeX`, `slopeZ`) with `tanh` clamping (`±22 m`, `0.55` max slope) and cluster coalescence.
+- **Shared CPU + GPU truth:** Yield scaling, burn windows, and shock speeds live in `<shockwave/shockwave.hpp>`.
+- **Banding-free volumetric plumes:** 64³ lattice raymarching with IGN dithering, buoyant anvil spread, and maritime stem pinch-off.
+- **Optical RGB shock refraction:** Screen-space shock domes refract scene depth with chromatic dispersion and condensation strata.
+- **Analytical ocean heave:** `SeaNuclearWave` and `SeaImpactWaves` output exact heights, slopes, and `tanh`-clamped salvo coalescence.
 
-Pair Shockwave with **[Apogee](https://github.com/iddictive/Apogee)** for a complete header-only C++20 missile-trajectory, air-defense interception, volumetric detonation, and blast-wave stack.
+Pair with **[Apogee](https://github.com/iddictive/Apogee)** for multi-phase missile trajectories and SAM interception.
 
-## Live 3D Sandbox
+<br />
 
-Compare all six warheads across **Sea**, **Cliff**, and **Midair** scenes beside a USS Arleigh Burke DDG-51 destroyer right in your browser. Inspect live `h(r)` wave cross-sections, `Shift + Click` any surface to stack salvos, and copy ready-to-compile C++20 code from `{} C++`.
+### Live 3D Sandbox
+
+Compare all six warheads beside a DDG-51 destroyer in your browser, inspect wave profiles, and copy C++20 from `{} C++`.
 
 <p align="center">
   <a href="https://iddictive.github.io/Shockwave/"><img src="docs/assets/preview-nuclear.png" alt="Buoyant power-law nuclear mushroom cloud with anvil spread, maritime stem pinch-off, cavitation crater, and heaving USS Arleigh Burke destroyer" width="100%"></a>
@@ -55,15 +51,19 @@ Compare all six warheads across **Sea**, **Cliff**, and **Midair** scenes beside
 python3 -m http.server 8080 --directory demo
 ```
 
-## Architecture
+<br />
+
+### Architecture
 
 <p align="center">
   <img src="docs/assets/exploded-blast-layers.svg" alt="Exploded view of Shockwave layers from shared C++20 contract through ocean displacement, fireball raymarching, and Wilson shock dome" width="100%">
 </p>
 
-## Quick Start
+<br />
 
-Add Shockwave as a CMake subdirectory or copy `include/` into your C++20 engine. Zero external dependencies—only the C++20 standard library:
+### Quick Start
+
+Add Shockwave via CMake or copy `include/` directly—zero dependencies beyond the C++20 standard library.
 
 ```cmake
 add_subdirectory(third_party/shockwave)
@@ -93,15 +93,15 @@ const auto precursor = tandemPrecursor(age);
 const auto mainJet = tandemMain(age);
 ```
 
-Run the CPU checks, quickstart CLI, and (on macOS with Apple Metal) shader verification:
-
 ```sh
 clang++ -std=c++20 -O2 -Iinclude tests/test_explosions.cpp -o /tmp/shockwave_tests && /tmp/shockwave_tests
 clang++ -std=c++20 -O2 -Iinclude examples/quickstart.cpp -o /tmp/shockwave_quick && /tmp/shockwave_quick
 clang++ -std=c++20 -fobjc-arc -O2 -Iinclude -framework Metal -framework AppKit tests/test_metal_shaders.mm -o /tmp/shockwave_metal && /tmp/shockwave_metal
 ```
 
-## Reference
+<br />
+
+### Reference
 
 <details>
 <summary><strong>Warhead Profiles (6 calibrated detonation models)</strong></summary>
@@ -137,9 +137,11 @@ All portable simulation headers are included from `<shockwave/shockwave.hpp>` an
 
 </details>
 
-## License and Attribution
+<br />
 
-Licensed under [PolyForm-Noncommercial-1.0.0 + Commercial](LICENSE) with [NOTICE](NOTICE). If you ship a game or simulator with this library, include attribution in your credits or third-party notices:
+### License
+
+Licensed under [PolyForm-Noncommercial-1.0.0 + Commercial](LICENSE) with [NOTICE](NOTICE). Include attribution in your credits or third-party notices when shipping this library:
 
 ```text
 Explosion VFX & blast wave module by iddictive
