@@ -4,6 +4,7 @@
 
 <p align="center">
   <a href="https://iddictive.github.io/Shockwave/">Live 3D Demo</a> ·
+  <a href="https://www.youtube.com/watch?v=E1qjK5J9izE">4K Video</a> ·
   <a href="#why-shockwave">Why Shockwave</a> ·
   <a href="#architecture">Architecture</a> ·
   <a href="#quick-start">Quick start</a> ·
