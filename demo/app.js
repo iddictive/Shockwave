@@ -1678,7 +1678,7 @@ class VolumetricBlast {
         su.uPressureFront.value = ns.pressureFrontM * 0.42;
         su.uBandWidth.value = (8.0 + Math.min(this.age, 8.0) * 2.5) / Math.max(this.renderRadius, 1.0);
         su.uPressureLife.value = opticsLife;
-        // Exact Corsairs refractLife = 1.80s smooth linear ramp to 0.0 (zero pop!)
+        // Exact refractLife = 1.80s smooth linear ramp to 0.0 (zero pop!)
         su.uRefractWeight.value = ns.refractionWeight;
         this.shockActive = true;
       }
@@ -2008,7 +2008,7 @@ function drawCharts() {
     for (const p of pts) if (Math.abs(p.height) > maxAbs) maxAbs = Math.abs(p.height);
     const midY = H * 0.56, scaleY = (H * 0.40) / maxAbs;
 
-    ctx.strokeStyle = 'rgba(148,163,184,0.25)';
+    ctx.strokeStyle = 'rgba(255,255,255,0.14)';
     ctx.lineWidth = 1;
     ctx.setLineDash([3, 3]);
     ctx.beginPath(); ctx.moveTo(0, midY); ctx.lineTo(W, midY); ctx.stroke();
@@ -2017,14 +2017,14 @@ function drawCharts() {
     ctx.beginPath(); ctx.moveTo(0, midY);
     for (let i = 0; i < pts.length; i++) ctx.lineTo((i / (pts.length - 1)) * W, midY - pts[i].height * scaleY);
     ctx.lineTo(W, midY); ctx.closePath();
-    ctx.fillStyle = 'rgba(56,189,248,0.20)'; ctx.fill();
+    ctx.fillStyle = 'rgba(147,197,253,0.18)'; ctx.fill();
 
     ctx.beginPath();
     for (let i = 0; i < pts.length; i++) {
       const x = (i / (pts.length - 1)) * W, y = midY - pts[i].height * scaleY;
       if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
-    ctx.strokeStyle = '#38bdf8'; ctx.lineWidth = 1.8; ctx.stroke();
+    ctx.strokeStyle = '#93c5fd'; ctx.lineWidth = 1.6; ctx.stroke();
     dom.chartWaveMax.textContent = `±${maxAbs.toFixed(1)} m`;
   }
 
@@ -2037,23 +2037,23 @@ function drawCharts() {
     for (let i = 0; i <= N; i++) {
       const t = (i / N) * T;
       const fl = smoothstep(0.01, 0.08, t) * (1 - smoothstep(spec.flameEndSec * 0.35, spec.flameEndSec, t));
-      const x = (i / N) * W, y = H - 8 - fl * (H - 18);
+      const x = (i / N) * W, y = H - 7 - fl * (H - 16);
       if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
-    ctx.strokeStyle = '#fb923c'; ctx.lineWidth = 1.8; ctx.stroke();
+    ctx.strokeStyle = '#ea6d35'; ctx.lineWidth = 1.6; ctx.stroke();
 
     ctx.beginPath();
     for (let i = 0; i <= N; i++) {
       const t = (i / N) * T;
       const sProg = clamp(t / Math.max(0.1, spec.shockMaxSec), 0, 1);
       const env = t <= spec.shockMaxSec ? Math.pow(1 - sProg, 0.7) * smoothstep(0.005, 0.04, t) : 0;
-      const x = (i / N) * W, y = H - 8 - env * (H - 18);
+      const x = (i / N) * W, y = H - 7 - env * (H - 16);
       if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     }
-    ctx.strokeStyle = '#7dd3fc'; ctx.lineWidth = 1.4; ctx.stroke();
+    ctx.strokeStyle = '#d4d4d4'; ctx.lineWidth = 1.3; ctx.stroke();
 
     const cx = clamp(age / T, 0, 1) * W;
-    ctx.strokeStyle = 'rgba(255,255,255,0.65)'; ctx.lineWidth = 1.2;
+    ctx.strokeStyle = 'rgba(255,255,255,0.55)'; ctx.lineWidth = 1.1;
     ctx.beginPath(); ctx.moveTo(cx, 4); ctx.lineTo(cx, H - 4); ctx.stroke();
     dom.chartEnvMax.textContent = isNuc
       ? `Shock ${Math.round(evaluateNuclearState(state.tier, age, state.surface).visibleShockRadiusM)} m`
@@ -2061,18 +2061,18 @@ function drawCharts() {
   }
 }
 
-let lastMobHudMetrics = '0.0s · Wave 0m · 0.00 m';
+let lastMobHudMetrics = '0.0s Wave 0m 0.00 m';
 
 function updateTelemetry() {
   const spec = EXPLOSION_SPECS[state.typeId];
   const age = primaryBlast ? primaryBlast.age : 0;
 
-  let phase = inboundWarheads.length ? 'INBOUND' : 'IDLE';
+  let phase = inboundWarheads.length ? 'Inbound' : 'Idle';
   if (primaryBlast && !primaryBlast.expired) {
-    if (age < 0.22) phase = state.typeId === 'focused' ? 'PRECURSOR' : 'FLASH / CAVITY';
-    else if (age < spec.flameEndSec) phase = state.typeId === 'focused' ? 'MACH LANCE' : 'FIREBALL & SHOCK';
-    else if (age < spec.smokeFadeStartSec) phase = 'BUOYANT ASCENT';
-    else phase = 'DISSIPATING';
+    if (age < 0.22) phase = state.typeId === 'focused' ? 'Precursor' : 'Flash & cavity';
+    else if (age < spec.flameEndSec) phase = state.typeId === 'focused' ? 'Mach lance' : 'Fireball & shock';
+    else if (age < spec.smokeFadeStartSec) phase = 'Buoyant ascent';
+    else phase = 'Dissipating';
   }
   dom.hudPhase.textContent = phase;
   dom.hudTime.textContent = `${age.toFixed(2)} / ${spec.lifetimeSec.toFixed(2)} s`;
@@ -2106,9 +2106,9 @@ function updateTelemetry() {
     dom.hudShock.textContent = shockR > 0 ? `${shockR.toFixed(0)} m` : '0 m';
   }
   dom.mobHudPhase.textContent = phase;
-  lastMobHudMetrics = `${age.toFixed(1)}s Wave ${maxFront.toFixed(0)}m ${dom.hudHeight.textContent}`;
+  lastMobHudMetrics = `${age.toFixed(1)}s  Wave ${maxFront.toFixed(0)}m  ${dom.hudHeight.textContent}`;
   dom.mobHudMetrics.textContent = state.manualTrigger
-    ? `Tap sea/cliff · ${age.toFixed(1)}s · ${maxFront.toFixed(0)}m`
+    ? `Tap sea or cliff  ${age.toFixed(1)}s  ${maxFront.toFixed(0)}m`
     : lastMobHudMetrics;
   drawCharts();
 }
@@ -2118,7 +2118,7 @@ function updateTelemetry() {
 // ============================================================================
 const SHORT_ROLES = {
   thermobaric: '750 kg fuel-air pressure wave',
-  he: '450 kg unitary HE · 5-lobe core',
+  he: '450 kg unitary HE, 5-lobe core',
   cluster: 'Cascading submunition salvo',
   incendiary: '280 kg slow thermal burn',
   focused: 'Tandem precursor + Mach lance',
@@ -2127,21 +2127,21 @@ const SHORT_ROLES = {
 
 const isMobileViewport = () => window.matchMedia('(max-width: 900px)').matches;
 
-function setMobileParamsOpen(open) {
-  dom.inspector.classList.toggle('mobile-open', open);
-  document.body.classList.toggle('mobile-sheet-open', open);
+function setInspectorOpen(open) {
+  dom.inspector.hidden = !open;
+  dom.inspector.classList.toggle('mobile-open', open && isMobileViewport());
+  document.body.classList.toggle('mobile-sheet-open', open && isMobileViewport());
   dom.btnParams.classList.toggle('active', open);
   dom.btnParams.setAttribute('aria-expanded', open ? 'true' : 'false');
 }
 
+function setMobileParamsOpen(open) {
+  setInspectorOpen(open);
+}
+
 function syncCollapseLabel() {
-  if (isMobileViewport()) {
-    dom.btnCollapse.textContent = '✕ Done';
-    dom.btnCollapse.title = 'Close parameters';
-  } else {
-    dom.btnCollapse.textContent = dom.inspector.classList.contains('collapsed') ? '+' : '−';
-    dom.btnCollapse.title = 'Collapse / Expand';
-  }
+  dom.btnCollapse.textContent = isMobileViewport() ? 'Done' : 'Close';
+  dom.btnCollapse.title = 'Close parameters';
 }
 
 function positionTypeMenu() {
@@ -2217,8 +2217,12 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && !dom.typePortalMenu.hidden) closeTypeMenu();
 });
 
+const PAUSE_ICON_SVG = '<svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M5.75 3.75V12.25M10.25 3.75V12.25" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+const PLAY_ICON_SVG = '<svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M5.25 3.75L12.25 8L5.25 12.25V3.75Z" fill="currentColor"/></svg>';
+
 function updatePauseBtn() {
-  dom.btnPause.textContent = state.paused ? '▶' : '⏸';
+  dom.btnPause.innerHTML = state.paused ? PLAY_ICON_SVG : PAUSE_ICON_SVG;
+  dom.btnPause.setAttribute('aria-label', state.paused ? 'Resume simulation' : 'Pause simulation');
   dom.btnPause.classList.toggle('active', state.paused);
 }
 
@@ -2232,7 +2236,7 @@ function updateAimCursorState() {
   if (!aiming) {
     aimReticle.visible = false;
     aimPreviewLine.visible = false;
-    dom.aimReadout.textContent = 'Shift + Click sea/cliff to strike';
+    dom.aimReadout.textContent = 'Shift + Click to strike';
   }
 }
 
@@ -2412,15 +2416,15 @@ dom.btnPause.addEventListener('click', () => { state.paused = !state.paused; upd
 dom.btnParams.addEventListener('click', (e) => {
   e.stopPropagation();
   closeTypeMenu();
-  setMobileParamsOpen(!dom.inspector.classList.contains('mobile-open'));
+  setInspectorOpen(dom.inspector.hidden);
 });
 dom.btnCollapse.addEventListener('click', () => {
-  if (isMobileViewport()) {
-    setMobileParamsOpen(false);
-    return;
+  setInspectorOpen(false);
+});
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !dom.inspector.hidden && dom.cppBackdrop.hidden && dom.typePortalMenu.hidden) {
+    setInspectorOpen(false);
   }
-  dom.inspector.classList.toggle('collapsed');
-  syncCollapseLabel();
 });
 syncCollapseLabel();
 dom.btnReset.addEventListener('click', () => { Object.assign(state, DEFAULT_PARAMS); syncUI(); resetPrimaryBlast(); });
@@ -2536,7 +2540,12 @@ renderer.domElement.addEventListener('pointerup', (e) => {
 });
 
 window.addEventListener('resize', () => {
-  if (!isMobileViewport()) setMobileParamsOpen(false);
+  if (!dom.inspector.hidden) {
+    dom.inspector.classList.toggle('mobile-open', isMobileViewport());
+    document.body.classList.toggle('mobile-sheet-open', isMobileViewport());
+  } else {
+    document.body.classList.remove('mobile-sheet-open');
+  }
   syncCollapseLabel();
   if (!dom.typePortalMenu.hidden) positionTypeMenu();
   const w = dom.viewport.clientWidth, h = dom.viewport.clientHeight;

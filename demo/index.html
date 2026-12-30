@@ -4,8 +4,9 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>Shockwave — Interactive 3D Blast &amp; Wave Sandbox</title>
-  <link rel="icon" type="image/png" href="./favicon.png" />
-  <link rel="stylesheet" href="./style.css?v=10" />
+  <link rel="icon" type="image/png" sizes="64x64" href="./favicon.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
+  <link rel="stylesheet" href="./style.css?v=12" />
   <script type="importmap">
     {
       "imports": {
@@ -21,57 +22,86 @@
   <div class="app">
     <div id="viewport" class="viewport"></div>
 
-    <!-- Top-Left: Brand + Compact Selector Trigger -->
+    <!-- Top-Left: Calm Brand + Warhead Picker + GitHub -->
     <header class="floating-top-left glass">
       <div class="title-group">
-        <span class="pill-badge">C++20 · GLSL + Metal</span>
         <h1>Shockwave</h1>
       </div>
-      <span class="header-sep" aria-hidden="true"></span>
       <button id="type-picker-btn" class="picker-trigger" type="button" aria-expanded="false" aria-haspopup="listbox">
-        <span id="type-picker-dot" class="dot"></span>
+        <span id="type-picker-dot" class="dot" aria-hidden="true"></span>
         <span id="type-picker-name">Thermobaric</span>
-        <span class="picker-chev" aria-hidden="true">▾</span>
+        <svg class="ui-icon picker-chev" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M4.5 6.25L8 9.75L11.5 6.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
       </button>
-      <span class="header-sep" aria-hidden="true"></span>
-      <a class="gh-link" href="https://github.com/iddictive/Shockwave" target="_blank" rel="noopener" title="GitHub Repository">
-        GitHub ↗
+      <a class="gh-link" href="https://github.com/iddictive/Shockwave" target="_blank" rel="noopener" aria-label="GitHub repository">
+        <svg class="ui-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+          <path fill-rule="evenodd" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z" />
+        </svg>
+        <span class="gh-label">GitHub</span>
       </a>
     </header>
 
-    <!-- Mobile Live Telemetry Pill (<= 900px) -->
+    <!-- Mobile Live Telemetry Bar (<= 900px) -->
     <div id="mobile-live-hud" class="mobile-only mobile-live-hud glass" aria-live="polite">
-      <span id="mob-hud-phase" class="phase-pill">INBOUND</span>
-      <span id="mob-hud-metrics" class="mob-hud-metrics">0.00 s · 0.0 m</span>
+      <span id="mob-hud-phase" class="phase-tag">Inbound</span>
+      <span id="mob-hud-metrics" class="mob-hud-metrics">0.0s 0m 0.00 m</span>
     </div>
 
-    <!-- Top-Right: Smart Camera & Actions -->
-    <div class="floating-top-right">
-      <div class="glass seg-group" role="group" aria-label="Camera mode">
-        <button class="seg-btn active" data-cam="overview">Overview</button>
-        <button class="seg-btn" data-cam="follow">Plume</button>
-        <button class="seg-btn" data-cam="wave">Wave Slice</button>
+    <!-- Top-Right: Camera Views & Simulation Controls -->
+    <div class="floating-top-right glass">
+      <div class="seg-group" role="group" aria-label="Camera mode">
+        <button class="seg-btn active" type="button" data-cam="overview">Overview</button>
+        <button class="seg-btn" type="button" data-cam="follow">Plume</button>
+        <button class="seg-btn" type="button" data-cam="wave">Wave Slice</button>
       </div>
-      <div class="glass action-group">
-        <button id="btn-replay" class="icon-btn primary" title="Launch Warhead &amp; Detonate">↻ Detonate</button>
-        <button id="btn-pause" class="icon-btn" title="Pause / Resume">⏸</button>
-        <button id="btn-mobile-aim" class="icon-btn mobile-only" title="Tap-to-Detonate">⌖ Aim</button>
-        <button id="btn-params" class="icon-btn mobile-only" aria-expanded="false" aria-controls="inspector" title="Parameters">⚙ Params</button>
-        <label class="speed-pill desktop-only" title="Simulation Time Scale">
+      <div class="action-group">
+        <button id="btn-replay" class="icon-btn primary" type="button" title="Launch warhead and detonate">
+          <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M12.75 7.75A4.75 4.75 0 1 1 11.1 4.15M11.25 2.25V4.5H9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span>Detonate</span>
+        </button>
+        <button id="btn-pause" class="icon-btn icon-only" type="button" title="Pause or resume" aria-label="Pause simulation">
+          <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M5.75 3.75V12.25M10.25 3.75V12.25" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+          </svg>
+        </button>
+        <button id="btn-mobile-aim" class="icon-btn mobile-only" type="button" title="Tap sea or cliff to strike">
+          <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <circle cx="8" cy="8" r="4.25" stroke="currentColor" stroke-width="1.4" />
+            <path d="M8 2V4.25M8 11.75V14M2 8H4.25M11.75 8H14" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+          </svg>
+          <span>Aim</span>
+        </button>
+        <label class="speed-pill desktop-only" title="Simulation time scale">
           <span id="val-speed">1.0×</span>
-          <input id="ctrl-speed" type="range" min="0.1" max="3.0" step="0.1" value="1.0" />
+          <input id="ctrl-speed" type="range" min="0.1" max="3.0" step="0.1" value="1.0" aria-label="Simulation speed" />
         </label>
-        <button id="btn-cpp" class="icon-btn" title="Open C++20 configuration snippet">{} C++</button>
+        <button id="btn-params" class="icon-btn" type="button" aria-expanded="false" aria-controls="inspector" title="Toggle parameters inspector">
+          <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M3 4.75H6.25M9.75 4.75H13M3 11.25H8.25M11.75 11.25H13" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" />
+            <circle cx="8" cy="4.75" r="1.75" stroke="currentColor" stroke-width="1.45" />
+            <circle cx="10" cy="11.25" r="1.75" stroke="currentColor" stroke-width="1.45" />
+          </svg>
+          <span>Tune</span>
+        </button>
+        <button id="btn-cpp" class="icon-btn" type="button" title="Open C++20 configuration snippet">
+          <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M5.5 4.75L2.5 8L5.5 11.25M10.5 4.75L13.5 8L10.5 11.25" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+          <span>C++</span>
+        </button>
       </div>
     </div>
 
-    <!-- Right: Parameter Inspector -->
-    <aside class="floating-inspector glass" id="inspector">
+    <!-- Collapsible Floating Parameter Inspector (Hidden by default on cold load so canvas owns viewport) -->
+    <aside class="floating-inspector glass" id="inspector" aria-label="Simulation parameters" hidden>
       <div class="inspector-head">
         <span class="section-label">Parameters</span>
-        <div style="display:flex;gap:6px;align-items:center;">
-          <button id="btn-reset" class="text-btn">Reset</button>
-          <button id="btn-collapse" class="text-btn" title="Collapse / Expand">−</button>
+        <div class="inspector-head-actions">
+          <button id="btn-reset" class="text-btn" type="button">Reset</button>
+          <button id="btn-collapse" class="text-btn muted-btn" type="button" title="Close parameters">Close</button>
         </div>
       </div>
 
@@ -79,17 +109,17 @@
         <div class="control-group">
           <div class="group-label">Medium</div>
           <div class="seg-group surface-pills" role="group" aria-label="Surface medium">
-            <button class="surf-btn active" data-surf="0">Sea</button>
-            <button class="surf-btn" data-surf="1">Cliff</button>
-            <button class="surf-btn" data-surf="2">Midair</button>
+            <button class="surf-btn active" type="button" data-surf="0">Sea</button>
+            <button class="surf-btn" type="button" data-surf="1">Cliff</button>
+            <button class="surf-btn" type="button" data-surf="2">Midair</button>
           </div>
           <div class="slider-grid">
             <label class="slider-row" id="row-tier" hidden>
-              <div class="slider-meta"><span>Yield Tier</span><output id="val-tier">1×</output></div>
+              <div class="slider-meta"><span>Yield tier</span><output id="val-tier">1×</output></div>
               <input id="ctrl-tier" type="range" min="1" max="10" step="1" value="1" />
             </label>
             <label class="slider-row" id="row-wscale" hidden>
-              <div class="slider-meta"><span>Wave Scale</span><output id="val-wscale">1.0×</output></div>
+              <div class="slider-meta"><span>Wave scale</span><output id="val-wscale">1.0×</output></div>
               <input id="ctrl-wscale" type="range" min="1.0" max="2.5" step="0.1" value="1.0" />
             </label>
             <label class="slider-row" id="row-radius">
@@ -112,11 +142,11 @@
         </div>
 
         <div class="control-group">
-          <div class="group-label">Weather &amp; Atmosphere</div>
+          <div class="group-label">Atmosphere</div>
           <div class="seg-group surface-pills" role="group" aria-label="Weather preset">
-            <button class="surf-btn weather-btn active" data-weather="clear">Clear</button>
-            <button class="surf-btn weather-btn" data-weather="squall">Squall</button>
-            <button class="surf-btn weather-btn" data-weather="storm">Storm</button>
+            <button class="surf-btn weather-btn active" type="button" data-weather="clear">Clear</button>
+            <button class="surf-btn weather-btn" type="button" data-weather="squall">Squall</button>
+            <button class="surf-btn weather-btn" type="button" data-weather="storm">Storm</button>
           </div>
           <div class="slider-grid">
             <label class="slider-row">
@@ -124,7 +154,7 @@
               <input id="ctrl-rain" type="range" min="0" max="100" step="5" value="0" />
             </label>
             <label class="slider-row">
-              <div class="slider-meta"><span>Aerosol Fog</span><output id="val-fog">20%</output></div>
+              <div class="slider-meta"><span>Aerosol fog</span><output id="val-fog">20%</output></div>
               <input id="ctrl-fog" type="range" min="0" max="100" step="5" value="20" />
             </label>
           </div>
@@ -135,7 +165,7 @@
           <div class="toggles-grid">
             <label class="toggle-tile">
               <input id="ctrl-waves" type="checkbox" checked />
-              <span class="toggle-ui"><span>Sea Waves</span><span class="toggle-switch" aria-hidden="true"></span></span>
+              <span class="toggle-ui"><span>Sea waves</span><span class="toggle-switch" aria-hidden="true"></span></span>
             </label>
             <label class="toggle-tile">
               <input id="ctrl-approach" type="checkbox" checked />
@@ -143,15 +173,15 @@
             </label>
             <label class="toggle-tile">
               <input id="ctrl-shock" type="checkbox" checked />
-              <span class="toggle-ui"><span>Shock Dome</span><span class="toggle-switch" aria-hidden="true"></span></span>
+              <span class="toggle-ui"><span>Shock dome</span><span class="toggle-switch" aria-hidden="true"></span></span>
             </label>
             <label class="toggle-tile">
               <input id="ctrl-rain-layer" type="checkbox" checked />
-              <span class="toggle-ui"><span>Rain Streaks</span><span class="toggle-switch" aria-hidden="true"></span></span>
+              <span class="toggle-ui"><span>Rain streaks</span><span class="toggle-switch" aria-hidden="true"></span></span>
             </label>
             <label class="toggle-tile">
               <input id="ctrl-cliff" type="checkbox" checked />
-              <span class="toggle-ui"><span>Coast Cliff</span><span class="toggle-switch" aria-hidden="true"></span></span>
+              <span class="toggle-ui"><span>Coast cliff</span><span class="toggle-switch" aria-hidden="true"></span></span>
             </label>
             <label class="toggle-tile">
               <input id="ctrl-wire" type="checkbox" />
@@ -162,9 +192,9 @@
 
         <div class="control-group mobile-only" id="mobile-speed-group">
           <div class="group-label">Playback</div>
-          <div class="slider-grid">
+          <div class="slider-grid single-col">
             <label class="slider-row">
-              <div class="slider-meta"><span>Time Scale</span><output id="val-mobile-speed">1.0×</output></div>
+              <div class="slider-meta"><span>Time scale</span><output id="val-mobile-speed">1.0×</output></div>
               <input id="ctrl-mobile-speed" type="range" min="0.1" max="3.0" step="0.1" value="1.0" />
             </label>
           </div>
@@ -172,86 +202,93 @@
 
         <div class="control-group">
           <div class="group-label">Output</div>
-          <div class="spec-grid">
+          <div class="spec-well">
             <div class="spec-item"><span>Lifetime</span><strong id="spec-life">14.0 s</strong></div>
             <div class="spec-item"><span>Yield</span><strong id="spec-tnt">750 kg</strong></div>
             <div class="spec-item"><span>Burn</span><strong id="spec-flame">1.35 s</strong></div>
-            <div class="spec-item"><span>Wave Speed</span><strong id="spec-wspeed">14.4 m/s</strong></div>
+            <div class="spec-item"><span>Wave speed</span><strong id="spec-wspeed">14.4 m/s</strong></div>
           </div>
         </div>
       </div>
     </aside>
 
-    <!-- Bottom Dock: Telemetry + Aim Bar (flex-aligned so panels never collide) -->
+    <!-- Bottom Dock: Compact Telemetry + Quiet Strike Trigger -->
     <div class="bottom-dock">
-      <section class="floating-telemetry glass" id="telemetry-card">
+      <section class="floating-telemetry glass" id="telemetry-card" aria-label="Live blast telemetry">
         <div class="telem-row">
-          <div class="telem-item">
+          <div class="telem-item telem-phase-col">
             <span class="telem-label">Phase</span>
-            <span id="hud-phase" class="phase-pill">INBOUND</span>
+            <span id="hud-phase" class="phase-tag">Inbound</span>
           </div>
           <div class="telem-item">
             <span class="telem-label">Age</span>
             <span id="hud-time" class="telem-val">0.00 / 14.00 s</span>
           </div>
           <div class="telem-item">
-            <span class="telem-label">Wave Front</span>
+            <span class="telem-label">Wave front</span>
             <span id="hud-wfront" class="telem-val">0.0 m</span>
           </div>
           <div class="telem-item">
-            <span class="telem-label">Peak / Cavity</span>
+            <span class="telem-label">Peak / cavity</span>
             <span id="hud-height" class="telem-val">0.00 m</span>
           </div>
           <div class="telem-item">
-            <span class="telem-label">Shock Dome</span>
+            <span class="telem-label">Shock dome</span>
             <span id="hud-shock" class="hud-shock telem-val">0 m</span>
           </div>
         </div>
-        <div class="charts-row">
+        <div class="charts-well">
           <div class="chart-box">
-            <div class="chart-head"><span>Radial Sea Wave h(r)</span><span id="chart-wave-max" class="chart-max">±3.0 m</span></div>
-            <canvas id="chart-wave" width="196" height="62"></canvas>
+            <div class="chart-head"><span>Radial wave h(r)</span><span id="chart-wave-max" class="chart-max">±3.0 m</span></div>
+            <canvas id="chart-wave" width="184" height="52"></canvas>
           </div>
           <div class="chart-box">
-            <div class="chart-head"><span>Thermal &amp; Shock</span><span id="chart-env-max" class="chart-max">1.35 s burn</span></div>
-            <canvas id="chart-env" width="176" height="62"></canvas>
+            <div class="chart-head"><span>Thermal &amp; shock</span><span id="chart-env-max" class="chart-max">1.35 s burn</span></div>
+            <canvas id="chart-env" width="168" height="52"></canvas>
           </div>
         </div>
       </section>
 
       <div class="bottom-aim-slot">
         <div class="floating-fire-bar glass" id="fire-bar">
-          <button id="btn-manual" class="fire-toggle" title="Toggle Click-to-Detonate targeting reticle">
-            <span class="fire-dot"></span>
+          <button id="btn-manual" class="fire-toggle" type="button" title="Toggle click-to-detonate targeting reticle">
+            <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="8" cy="8" r="4.25" stroke="currentColor" stroke-width="1.45" />
+              <path d="M8 2V4.25M8 11.75V14M2 8H4.25M11.75 8H14" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" />
+            </svg>
             <span id="fire-label">Click-to-Detonate: Off</span>
           </button>
-          <span id="aim-readout" class="aim-readout">Shift + Click sea/cliff to strike</span>
+          <span id="aim-readout" class="aim-readout">Shift + Click to strike</span>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- Top-Layer Body Portal Root (above all glass panels & backdrop-filter stacking contexts) -->
+  <!-- Top-Layer Portal Root -->
   <div id="portal-root">
     <div id="type-portal-menu" class="portal-popover glass" role="listbox" aria-label="Explosion model" hidden></div>
     <div id="cpp-modal-backdrop" class="portal-backdrop" hidden>
       <div class="portal-modal glass" role="dialog" aria-modal="true" aria-labelledby="cpp-modal-title">
         <div class="portal-head">
-          <div>
-            <span class="pill-badge">C++20 Header-Only</span>
-            <h2 id="cpp-modal-title">Shockwave Snippet</h2>
+          <div class="portal-head-copy">
+            <span class="modal-subtitle">C++20 header-only</span>
+            <h2 id="cpp-modal-title">Shockwave snippet</h2>
           </div>
           <div class="portal-actions">
-            <button id="btn-cpp-copy" class="icon-btn primary">Copy C++20</button>
-            <button id="btn-cpp-close" class="icon-btn" aria-label="Close">✕</button>
+            <button id="btn-cpp-copy" class="icon-btn primary" type="button">Copy C++20</button>
+            <button id="btn-cpp-close" class="icon-btn icon-only" type="button" aria-label="Close modal">
+              <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+                <path d="M4.25 4.25L11.75 11.75M11.75 4.25L4.25 11.75" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+              </svg>
+            </button>
           </div>
         </div>
         <pre class="portal-code"><code id="cpp-modal-code"></code></pre>
       </div>
     </div>
-    <div id="copy-toast" class="portal-toast glass" hidden>Copied C++20 snippet</div>
+    <div id="copy-toast" class="portal-toast glass" role="status" aria-live="polite" hidden>Copied C++20 snippet</div>
   </div>
 
-  <script type="module" src="./app.js?v=13"></script>
+  <script type="module" src="./app.js?v=14"></script>
 </body>
 </html>
