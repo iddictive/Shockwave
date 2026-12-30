@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/assets/app-icon.png" alt="Shockwave icon" width="88"></p>
 <h1 align="center">Shockwave</h1>
-<p align="center">Drop-in C++20 blast physics, ocean wave-train displacement, warhead phasing, and volumetric GPU explosion shaders.</p>
+<p align="center">Header-only C++20 blast physics, ocean wave-train displacement, warhead phasing, and volumetric GPU explosion shaders.</p>
 
 <p align="center">
   <a href="https://iddictive.github.io/Shockwave/">Live 3D Demo</a> ·
@@ -19,25 +19,25 @@
 </p>
 
 <p align="center">
-  <a href="https://iddictive.github.io/Shockwave/"><img src="docs/assets/preview-nuclear.png" alt="Shockwave interactive WebGL2 sandbox showing a nuclear ocean detonation, Wilson condensation dome, displaced crater, and warship heave" width="100%"></a>
+  <a href="https://iddictive.github.io/Shockwave/"><img src="docs/assets/preview-nuclear.png" alt="Shockwave interactive WebGL2 sandbox showing a buoyant power-law nuclear mushroom cloud with anvil spread, maritime stem pinch-off, cavitation crater, and a heaving USS Arleigh Burke destroyer" width="100%"></a>
 </p>
 
 ## Why Shockwave
 
-Game explosions usually split into two disconnected halves: an emitter prefab that looks fine in isolation, and gameplay water or shock radius numbers tuned in a separate spreadsheet. **Shockwave** ties them together under one C++20 header contract:
+Game explosions often split into disconnected parts: an emitter prefab for visuals and separate hardcoded numbers for water or shock damage. **Shockwave** drives both from one C++20 header contract:
 
-- **One truth across CPU and GPU:** Yield scaling, thermal burn windows, shock speeds, and smoke lifetimes live in `<shockwave/shockwave.hpp>` and drive both CPU queries and raymarched fragment shaders.
-- **Real ship heave from blast waves:** `SeaNuclearWave` and `SeaImpactWaves` evaluate vertical wave displacement and exact analytical slopes (`slopeX`, `slopeZ`) at any `(x, z)` coordinate—giving you dynamic vessel pitch, roll, and foam without an FFT ocean solver.
-- **No mesh folding under salvos:** Multiple simultaneous hits accumulate cleanly into a fixed-capacity ring buffer with `tanh` elevation and slope clamping (`±22 m`, `0.55` max slope), plus automatic coalescence for dense cluster strikes.
-- **Zero-texture volumetric shaders:** Both the native Apple Metal renderer and the WebGL2 GLSL 300 es demo raymarch a deterministic 64³ noise lattice for incandescent fireballs, toroidal mushroom plumes, supersonic Wilson domes with Prandtl-Glauert condensation strata, and shaped-charge Mach lances.
+- **One truth across CPU and GPU:** Yield scaling, thermal burn windows, shock speeds, and smoke lifetimes live in `<shockwave/shockwave.hpp>` and feed both CPU queries and raymarched fragment shaders.
+- **Buoyant volumetric plumes without banding:** Both the Apple Metal renderer and WebGL2 GLSL 300 es demo raymarch a deterministic 64³ periodic noise lattice with dynamic bounding boxes, 2-stage coarse-to-fine stepping, full Interleaved Gradient Noise (IGN) dithering, power-law anvil spread, downwind shear, and maritime stem pinch-off.
+- **Optical shockwave refraction and ship heave:** Screen-space shock refraction adds per-channel RGB chromatic dispersion and Prandtl-Glauert condensation, while `SeaNuclearWave` and `SeaImpactWaves` return exact wave heights and analytical slopes (`slopeX`, `slopeZ`) for dynamic ship pitch and roll without an FFT ocean solver.
+- **Safe multi-hit salvo clamping:** Simultaneous detonations accumulate in a fixed-capacity ring buffer with `tanh` elevation and slope clamping (`±22 m`, `0.55` max slope) plus automatic coalescence for dense cluster strikes.
 
 ## Live 3D Sandbox
 
-Open the **[Interactive 3D Sandbox](https://iddictive.github.io/Shockwave/)** to compare every warhead across **Sea**, **Cliff**, and **Midair** environments, inspect live `h(r)` sea cross-sections, `Shift + Click` any surface to stack salvos, and copy ready-to-paste C++20 code directly from the `{} C++` modal.
+Open the **[Interactive 3D Sandbox](https://iddictive.github.io/Shockwave/)** to compare every warhead across **Sea**, **Cliff**, and **Midair** scenes beside a USS Arleigh Burke DDG-51 destroyer. Inspect live `h(r)` sea cross-sections, `Shift + Click` any surface to stack salvos, and copy C++20 code from the `{} C++` modal.
 
 <p align="center">
-  <img src="docs/assets/preview-waves.png" alt="Displaced 3D ocean cavitation crater lifting the reference destroyer" width="49%">
-  <img src="docs/assets/preview-focused-jet.png" alt="Tandem shaped-charge Mach plasma lance striking water" width="49%">
+  <img src="docs/assets/preview-waves.png" alt="Displaced 3D ocean cavitation crater lifting the USS Arleigh Burke DDG-51 destroyer" width="49%">
+  <img src="docs/assets/preview-focused-jet.png" alt="Tandem shaped-charge Mach plasma lance striking water beside the DDG-51 destroyer" width="49%">
 </p>
 
 To run the sandbox locally:
@@ -59,13 +59,13 @@ All portable simulation headers are included from `<shockwave/shockwave.hpp>` an
 | `include/shockwave/explosion_profiles.hpp` | `shockwave` | Calibration profiles (`Nuclear`, `HighExplosive`, `Cluster`, `Incendiary`, `Thermobaric`, `FocusedJet`) with yields, burn windows, and scale multipliers |
 | `include/shockwave/sea_nuclear_wave.hpp` | `shockwave` | Allocation-free blast cavity and dispersive wave-train solver with `tanh` clamping and analytical slopes |
 | `include/shockwave/sea_impact_wave.hpp` | global | Fixed-capacity ring buffer for conventional and cluster impact wave coalescence |
-| `include/shockwave/phonk_warhead.hpp` | `storm::ship::phonk` | Two-stage tandem shaped-charge phasing (`0.16 s` precursor + `0.22 s` delayed plasma lance) |
+| `include/shockwave/phonk_warhead.hpp` | `shockwave` | Two-stage tandem shaped-charge phasing (`0.16 s` precursor + `0.22 s` delayed plasma lance) |
 | `include/shockwave/weather_engine.hpp` | `shockwave::weather` | Deterministic storm-front advection, wind/rain/mist evolution, gusting, and orographic uplift/shelter |
 | `include/shockwave/rain_field.hpp` | `shockwave::rain` | 8 interleaved coprime rain populations, wind drift, camera-relative wrapping, and 336-byte `Draw` uniform |
 | `include/shockwave/atmosphere.hpp` | `shockwave::atmosphere` | Marine aerosol extinction, Rayleigh spectral transmission, first-order SH sky irradiance, and fog coupling |
 | `include/shockwave/sea_interaction.hpp` | `shockwave::sea` | Unified 6-wave Gerstner swells, hull waterline foam & Kelvin V-wake, splash crowns (`BlastSplashParams`), pressure-front skim response, and buoyancy sampling |
-| `include/shockwave/smoke_plume.hpp` | `shockwave::smoke` | Nuclear mushroom crown geometry/raymarch contract (`104` steps, `64^3` lattice, `hi.y = 4.40`), cluster smoke-flow metadata, and blackbody-to-soot thermal cooling |
-| `include/shockwave/metal/` | `storm_metal` | Native Objective-C++ + Apple Metal raymarchers (`phonk_ordnance_render.hpp`, `cluster_impact_render.hpp`) with scene depth occlusion and shock refraction |
+| `include/shockwave/smoke_plume.hpp` | `shockwave::smoke` | Nuclear mushroom crown geometry/raymarch contract (64³ lattice, dynamic bounds, 2-stage coarse-to-fine march, full IGN dithering), cluster smoke-flow metadata, and blackbody-to-soot cooling |
+| `include/shockwave/metal/` | Metal shaders | Native Objective-C++ + Apple Metal raymarchers (`phonk_ordnance_render.hpp`, `cluster_impact_render.hpp`) with scene depth occlusion and optical RGB shock refraction |
 
 ## Quick Start
 
@@ -111,7 +111,7 @@ clang++ -std=c++20 -fobjc-arc -O2 -Iinclude -framework Metal -framework AppKit t
 
 | Model | Radius | TNT Equiv | Flame Window | Lifetime | Signature Behavior |
 | --- | ---: | ---: | ---: | ---: | --- |
-| `Nuclear` | 220 m · `cbrt(tier)` | 15 kt (tier 1) | 4.20 s | 9.0 s | Toroidal mushroom cap, Wilson dome & 14 m wave train |
+| `Nuclear` | 220 m · `cbrt(tier)` | 15 kt (tier 1) | 4.20 s | 9.0 s | Buoyant anvil mushroom cap, maritime stem pinch-off, optical RGB shock dome & 14 m wave train |
 | `Thermobaric` | 27.3 m (`3.2×`) | 750 kg | 1.35 s | 14.0 s | Sustained fuel-air fireball & expanded pressure dome |
 | `HighExplosive` | 18.0 m (`2.5×`) | 450 kg | 0.84 s | 12.0 s | 5-lobe blast core transitioning to dark soot column |
 | `Cluster` | 15.0 m (`2.0×`) | 18 kg / sub | 0.56 s | 8.5 s | Cascades into coalescing surface ripple rings |
@@ -120,7 +120,7 @@ clang++ -std=c++20 -fobjc-arc -O2 -Iinclude -framework Metal -framework AppKit t
 
 ## License and Attribution
 
-Licensed under [PolyForm-Noncommercial-1.0.0 + Commercial](LICENSE) with [NOTICE](NOTICE). Extracted from sea combat VFX and blast-wave physics originally built for [Corsairs Remaster](https://github.com/iddictive/Corsairs-Remaster).
+Licensed under [PolyForm-Noncommercial-1.0.0 + Commercial](LICENSE) with [NOTICE](NOTICE).
 
 If you ship a game or simulator with this library, include attribution in your credits or third-party notices:
 
