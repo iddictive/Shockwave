@@ -1,6 +1,10 @@
-<p align="center"><img src="docs/assets/app-icon.png" alt="Shockwave icon" width="88"></p>
-<h1 align="center">Shockwave</h1>
-<p align="center">Header-only C++20 blast physics, dispersive ocean wave trains, and banding-free Metal & WebGL2 volumetric explosion shaders.</p>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/editorial-hero-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/editorial-hero-light.webp">
+    <img alt="Shockwave — Header-only C++20 blast physics, dispersive ocean wave trains, and banding-free Apple Metal and WebGL2 volumetric shaders" src="docs/assets/editorial-hero-dark.webp" width="100%">
+  </picture>
+</p>
 
 <p align="center">
   <a href="https://iddictive.github.io/Shockwave/">Live 3D Sandbox</a> ·
@@ -10,13 +14,6 @@
   <a href="#quick-start">Quick Start</a> ·
   <a href="#reference">Reference</a> ·
   <a href="#license-and-attribution">License</a>
-</p>
-
-<p align="center">
-  <img src="https://img.shields.io/badge/C%2B%2B-20-38bdf8?style=flat-square" alt="C++20">
-  <img src="https://img.shields.io/badge/Shaders-Metal_%26_WebGL2-fb923c?style=flat-square" alt="Apple Metal and WebGL2">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-PolyForm_Noncommercial_1.0.0-34d399?style=flat-square" alt="PolyForm-Noncommercial-1.0.0 + Commercial"></a>
-  <a href="https://iddictive.github.io/Shockwave/"><img src="https://img.shields.io/badge/Demo-Interactive_3D-f97316?style=flat-square" alt="Interactive 3D Demo"></a>
 </p>
 
 <p align="center">
@@ -31,28 +28,13 @@
 
 Game explosions usually split into a disconnected emitter prefab and hardcoded damage or water numbers. **Shockwave** drives CPU gameplay physics and GPU volumetric raymarchers from one zero-dependency C++20 header contract:
 
-<table>
-  <tr>
-    <td width="50%" valign="top">
-      <strong>Shared CPU + GPU truth</strong><br>
-      Yield scaling, thermal burn windows, shock speeds, and smoke lifetimes live in <code>&lt;shockwave/shockwave.hpp&gt;</code> and feed both gameplay queries and fragment shaders.
-    </td>
-    <td width="50%" valign="top">
-      <strong>Banding-free volumetric plumes</strong><br>
-      Metal and WebGL2 raymarchers sample a deterministic 64³ lattice with dynamic bounds, 2-stage coarse-to-fine stepping, full IGN dithering, buoyant anvil spread, wind shear, and stem pinch-off.
-    </td>
-  </tr>
-  <tr>
-    <td width="50%" valign="top">
-      <strong>Optical RGB shock refraction</strong><br>
-      Screen-space shock domes refract scene depth with per-channel RGB chromatic dispersion and Prandtl-Glauert dew-point condensation strata.
-    </td>
-    <td width="50%" valign="top">
-      <strong>Real ship heave, safe under salvos</strong><br>
-      <code>SeaNuclearWave</code> and <code>SeaImpactWaves</code> return exact heights and analytical slopes (<code>slopeX</code>, <code>slopeZ</code>) with <code>tanh</code> clamping (±22 m, 0.55 max slope) and cluster coalescence.
-    </td>
-  </tr>
-</table>
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bento-dark.webp">
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/bento-light.webp">
+    <img alt="Shockwave capabilities: 64^3 IGN banding-free volumetric plumes, optical RGB shockwave refraction, ±22 m analytical ocean wave heave, and one shared C++20 header across Metal and WebGL2" src="docs/assets/bento-dark.webp" width="100%">
+  </picture>
+</p>
 
 Pair Shockwave with **[Apogee](https://github.com/iddictive/Apogee)** for a complete header-only C++20 missile-trajectory, air-defense interception, volumetric detonation, and blast-wave stack.
 
