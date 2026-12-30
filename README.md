@@ -1,13 +1,13 @@
 <p align="center"><img src="docs/assets/app-icon.png" alt="Shockwave icon" width="88"></p>
 <h1 align="center">Shockwave</h1>
-<p align="center">Header-only C++20 blast physics, ocean wave-train displacement, warhead phasing, and volumetric GPU explosion shaders.</p>
+<p align="center">Header-only C++20 blast physics, dispersive ocean wave trains, warhead phasing, and banding-free Metal & WebGL2 volumetric shaders.</p>
 
 <p align="center">
-  <a href="https://iddictive.github.io/Shockwave/">Live 3D Demo</a> ·
+  <a href="https://iddictive.github.io/Shockwave/">Live 3D Sandbox</a> ·
   <a href="https://www.youtube.com/watch?v=E1qjK5J9izE">4K Video</a> ·
   <a href="#why-shockwave">Why Shockwave</a> ·
   <a href="#architecture">Architecture</a> ·
-  <a href="#quick-start">Quick start</a> ·
+  <a href="#quick-start">Quick Start</a> ·
   <a href="#warheads">Warheads</a> ·
   <a href="#license-and-attribution">License</a>
 </p>
@@ -20,42 +20,44 @@
 </p>
 
 <p align="center">
-  <a href="https://iddictive.github.io/Shockwave/"><img src="docs/assets/preview-nuclear.png" alt="Shockwave interactive WebGL2 sandbox showing a buoyant power-law nuclear mushroom cloud with anvil spread, maritime stem pinch-off, cavitation crater, and a heaving USS Arleigh Burke destroyer" width="100%"></a>
+  <a href="https://www.youtube.com/watch?v=E1qjK5J9izE"><img src="docs/assets/promo-video-4k.webp" alt="Watch Shockwave and Apogee 4K60 interactive WebGL2 showcase on YouTube" width="100%"></a>
+</p>
+
+<p align="center">
+  Watch in 4K60: <a href="https://www.youtube.com/watch?v=E1qjK5J9izE">English</a> · <a href="https://www.youtube.com/watch?v=Rv-d4ZsxJPg">Русский</a> &nbsp;·&nbsp; <a href="https://iddictive.github.io/Shockwave/"><strong>Launch Interactive 3D Sandbox →</strong></a> &nbsp;·&nbsp; Paired with <a href="https://github.com/iddictive/Apogee">Apogee</a>
 </p>
 
 ## Why Shockwave
 
-Game explosions often split into disconnected parts: an emitter prefab for visuals and separate hardcoded numbers for water or shock damage. **Shockwave** drives both from one C++20 header contract:
+Game explosions usually split into an emitter prefab for visuals and a separate spreadsheet for shock radius or water heave. **Shockwave** unifies CPU gameplay queries and GPU raymarchers under one zero-dependency C++20 header contract:
 
-- **One truth across CPU and GPU:** Yield scaling, thermal burn windows, shock speeds, and smoke lifetimes live in `<shockwave/shockwave.hpp>` and feed both CPU queries and raymarched fragment shaders.
-- **Buoyant volumetric plumes without banding:** Both the Apple Metal renderer and WebGL2 GLSL 300 es demo raymarch a deterministic 64³ periodic noise lattice with dynamic bounding boxes, 2-stage coarse-to-fine stepping, full Interleaved Gradient Noise (IGN) dithering, power-law anvil spread, downwind shear, and maritime stem pinch-off.
-- **Optical shockwave refraction and ship heave:** Screen-space shock refraction adds per-channel RGB chromatic dispersion and Prandtl-Glauert condensation, while `SeaNuclearWave` and `SeaImpactWaves` return exact wave heights and analytical slopes (`slopeX`, `slopeZ`) for dynamic ship pitch and roll without an FFT ocean solver.
-- **Safe multi-hit salvo clamping:** Simultaneous detonations accumulate in a fixed-capacity ring buffer with `tanh` elevation and slope clamping (`±22 m`, `0.55` max slope) plus automatic coalescence for dense cluster strikes.
+| Capability | What ships in `include/shockwave/` |
+| --- | --- |
+| **Shared CPU + GPU truth** | Yield scaling, thermal burn windows, shock speeds, and smoke lifetimes live in `<shockwave/shockwave.hpp>` and drive both gameplay physics and fragment shaders. |
+| **Banding-free volumetric plumes** | Apple Metal and WebGL2 GLSL 300 es raymarchers evaluate a deterministic 64³ lattice with dynamic bounds, 2-stage coarse-to-fine stepping, full IGN dithering, power-law anvil spread, wind shear, and maritime stem pinch-off. |
+| **Optical RGB shock refraction** | Screen-space shock domes refract scene depth with per-channel RGB chromatic dispersion and Prandtl-Glauert dew-point condensation. |
+| **Real ship heave & safe salvos** | `SeaNuclearWave` and `SeaImpactWaves` return exact wave heights and analytical slopes (`slopeX`, `slopeZ`) with `tanh` clamping (`±22 m`, `0.55` max slope) and automatic cluster coalescence. |
+
+Pair Shockwave with **[Apogee](https://github.com/iddictive/Apogee)** for a complete header-only C++20 missile-trajectory, air-defense interception, volumetric detonation, and blast-wave stack.
 
 ## Live 3D Sandbox
 
-Open the **[Interactive 3D Sandbox](https://iddictive.github.io/Shockwave/)** to compare every warhead across **Sea**, **Cliff**, and **Midair** scenes beside a USS Arleigh Burke DDG-51 destroyer. Inspect live `h(r)` sea cross-sections, `Shift + Click` any surface to stack salvos, and copy C++20 code from the `{} C++` modal.
+Open the **[Interactive 3D Sandbox](https://iddictive.github.io/Shockwave/)** to compare all six warheads across **Sea**, **Cliff**, and **Midair** scenes beside a USS Arleigh Burke DDG-51 destroyer. Inspect live `h(r)` sea cross-sections, `Shift + Click` any surface to stack salvos, and copy ready-to-compile C++20 code from the `{} C++` modal.
 
 <p align="center">
-  <img src="docs/assets/preview-waves.png" alt="Displaced 3D ocean cavitation crater lifting the USS Arleigh Burke DDG-51 destroyer" width="49%">
-  <img src="docs/assets/preview-focused-jet.png" alt="Tandem shaped-charge Mach plasma lance striking water beside the DDG-51 destroyer" width="49%">
+  <a href="https://iddictive.github.io/Shockwave/"><img src="docs/assets/preview-nuclear.png" alt="Buoyant power-law nuclear mushroom cloud with anvil spread, maritime stem pinch-off, cavitation crater, and heaving USS Arleigh Burke destroyer" width="100%"></a>
 </p>
 
-To run the sandbox locally:
+<p align="center">
+  <a href="https://iddictive.github.io/Shockwave/"><img src="docs/assets/preview-waves.png" alt="Displaced 3D ocean cavitation crater lifting the USS Arleigh Burke DDG-51 destroyer" width="49%"></a>
+  <a href="https://iddictive.github.io/Shockwave/"><img src="docs/assets/preview-focused-jet.png" alt="Tandem shaped-charge Mach plasma lance striking water beside the DDG-51 destroyer" width="49%"></a>
+</p>
+
+Run the sandbox locally:
 
 ```sh
 python3 -m http.server 8080 --directory demo
 ```
-
-## 4K Video Showcase
-
-<p align="center">
-  <a href="https://www.youtube.com/watch?v=E1qjK5J9izE"><img src="docs/assets/promo-video-4k.webp" alt="Watch Shockwave and Apogee 4K60 interactive WebGL2 showcase on YouTube" width="900"></a>
-</p>
-
-<p align="center">
-  Watch in 4K60 on YouTube: <a href="https://www.youtube.com/watch?v=E1qjK5J9izE">English</a> · <a href="https://www.youtube.com/watch?v=Rv-d4ZsxJPg">Русский</a> — paired with companion missile-trajectory library <a href="https://github.com/iddictive/Apogee">Apogee</a>.
-</p>
 
 ## Architecture
 
