@@ -6,7 +6,7 @@
   <title>Shockwave — Interactive 3D Blast &amp; Wave Sandbox</title>
   <link rel="icon" type="image/png" sizes="64x64" href="./favicon.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
-  <link rel="stylesheet" href="./style.css?v=15" />
+  <link rel="stylesheet" href="./style.css?v=17" />
   <script type="importmap">
     {
       "imports": {
@@ -22,89 +22,92 @@
   <div class="app">
     <div id="viewport" class="viewport"></div>
 
-    <!-- Top-Left: Calm Brand + Warhead Picker + Medium Switcher + Links -->
-    <header class="floating-top-left glass">
-      <div class="header-main-row">
-        <div class="title-group">
-          <h1>Shockwave</h1>
+    <!-- Unified Responsive Top Chrome Row (zero overlap at every width) -->
+    <div class="top-chrome-bar">
+      <!-- Top-Left: Calm Brand + Warhead Picker + Medium Switcher + Links -->
+      <header class="floating-top-left glass">
+        <div class="header-main-row">
+          <div class="title-group">
+            <h1>Shockwave</h1>
+          </div>
+          <button id="type-picker-btn" class="picker-trigger" type="button" aria-expanded="false" aria-haspopup="listbox">
+            <span id="type-picker-dot" class="dot" aria-hidden="true"></span>
+            <span id="type-picker-name">Thermobaric</span>
+            <svg class="ui-icon picker-chev" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M4.5 6.25L8 9.75L11.5 6.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
+          <div class="medium-seg header-medium-seg" role="group" aria-label="Surface medium">
+            <button class="surf-btn active" type="button" data-surf="0">Sea</button>
+            <button class="surf-btn" type="button" data-surf="1">Land</button>
+            <button class="surf-btn" type="button" data-surf="2">Midair</button>
+          </div>
+          <button id="links-menu-btn" class="links-trigger" type="button" aria-expanded="false" aria-haspopup="menu" aria-controls="links-portal-menu" aria-label="Links: iddictive.us and GitHub" title="iddictive.us &amp; GitHub">
+            <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="8" cy="8" r="5.75" stroke="currentColor" stroke-width="1.35" />
+              <ellipse cx="8" cy="8" rx="2.7" ry="5.75" stroke="currentColor" stroke-width="1.25" />
+              <path d="M2.5 8H13.5" stroke="currentColor" stroke-width="1.25" />
+            </svg>
+            <span class="links-label">iddictive</span>
+            <svg class="ui-icon links-chev" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M4.5 6.25L8 9.75L11.5 6.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+          </button>
         </div>
-        <button id="type-picker-btn" class="picker-trigger" type="button" aria-expanded="false" aria-haspopup="listbox">
-          <span id="type-picker-dot" class="dot" aria-hidden="true"></span>
-          <span id="type-picker-name">Thermobaric</span>
-          <svg class="ui-icon picker-chev" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M4.5 6.25L8 9.75L11.5 6.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-        </button>
-        <div class="medium-seg header-medium-seg" role="group" aria-label="Surface medium">
-          <button class="surf-btn active" type="button" data-surf="0">Sea</button>
-          <button class="surf-btn" type="button" data-surf="1">Land</button>
-          <button class="surf-btn" type="button" data-surf="2">Midair</button>
+      </header>
+
+      <!-- Top-Right: Camera Views & Simulation Controls -->
+      <div class="floating-top-right glass">
+        <div class="seg-group" role="group" aria-label="Camera mode">
+          <button class="seg-btn active" type="button" data-cam="overview">Overview</button>
+          <button class="seg-btn" type="button" data-cam="follow">Plume</button>
+          <button class="seg-btn" type="button" data-cam="wave">Wave Slice</button>
         </div>
-        <button id="links-menu-btn" class="links-trigger" type="button" aria-expanded="false" aria-haspopup="menu" aria-controls="links-portal-menu" aria-label="Links: iddictive.us and GitHub" title="iddictive.us &amp; GitHub">
-          <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <circle cx="8" cy="8" r="5.75" stroke="currentColor" stroke-width="1.35" />
-            <ellipse cx="8" cy="8" rx="2.7" ry="5.75" stroke="currentColor" stroke-width="1.25" />
-            <path d="M2.5 8H13.5" stroke="currentColor" stroke-width="1.25" />
-          </svg>
-          <span class="links-label">iddictive</span>
-          <svg class="ui-icon links-chev" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M4.5 6.25L8 9.75L11.5 6.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-        </button>
+        <div class="action-group">
+          <button id="btn-replay" class="icon-btn primary" type="button" title="Launch warhead and detonate">
+            <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M12.75 7.75A4.75 4.75 0 1 1 11.1 4.15M11.25 2.25V4.5H9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>Detonate</span>
+          </button>
+          <button id="btn-pause" class="icon-btn icon-only" type="button" title="Pause or resume" aria-label="Pause simulation">
+            <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M5.75 3.75V12.25M10.25 3.75V12.25" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+            </svg>
+          </button>
+          <button id="btn-mobile-aim" class="icon-btn mobile-only" type="button" title="Tap sea, land, or sky to strike">
+            <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <circle cx="8" cy="8" r="4.25" stroke="currentColor" stroke-width="1.4" />
+              <path d="M8 2V4.25M8 11.75V14M2 8H4.25M11.75 8H14" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+            </svg>
+            <span>Aim</span>
+          </button>
+          <label class="speed-pill desktop-only" title="Simulation time scale">
+            <span id="val-speed">1.0×</span>
+            <input id="ctrl-speed" type="range" min="0.1" max="3.0" step="0.1" value="1.0" aria-label="Simulation speed" />
+          </label>
+          <button id="btn-params" class="icon-btn" type="button" aria-expanded="false" aria-controls="inspector" title="Toggle parameters inspector">
+            <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M3 4.75H6.25M9.75 4.75H13M3 11.25H8.25M11.75 11.25H13" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" />
+              <circle cx="8" cy="4.75" r="1.75" stroke="currentColor" stroke-width="1.45" />
+              <circle cx="10" cy="11.25" r="1.75" stroke="currentColor" stroke-width="1.45" />
+            </svg>
+            <span>Tune</span>
+          </button>
+          <button id="btn-cpp" class="icon-btn" type="button" title="Open C++20 configuration snippet">
+            <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M5.5 4.75L2.5 8L5.5 11.25M10.5 4.75L13.5 8L10.5 11.25" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span>C++</span>
+          </button>
+        </div>
       </div>
-    </header>
+    </div>
 
     <!-- Mobile Live Telemetry Bar (<= 900px) -->
     <div id="mobile-live-hud" class="mobile-only mobile-live-hud glass" aria-live="polite">
       <span id="mob-hud-phase" class="phase-tag">Inbound</span>
       <span id="mob-hud-metrics" class="mob-hud-metrics">0.0s 0m 0.00 m</span>
-    </div>
-
-    <!-- Top-Right: Camera Views & Simulation Controls -->
-    <div class="floating-top-right glass">
-      <div class="seg-group" role="group" aria-label="Camera mode">
-        <button class="seg-btn active" type="button" data-cam="overview">Overview</button>
-        <button class="seg-btn" type="button" data-cam="follow">Plume</button>
-        <button class="seg-btn" type="button" data-cam="wave">Wave Slice</button>
-      </div>
-      <div class="action-group">
-        <button id="btn-replay" class="icon-btn primary" type="button" title="Launch warhead and detonate">
-          <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M12.75 7.75A4.75 4.75 0 1 1 11.1 4.15M11.25 2.25V4.5H9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-          <span>Detonate</span>
-        </button>
-        <button id="btn-pause" class="icon-btn icon-only" type="button" title="Pause or resume" aria-label="Pause simulation">
-          <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M5.75 3.75V12.25M10.25 3.75V12.25" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
-          </svg>
-        </button>
-        <button id="btn-mobile-aim" class="icon-btn mobile-only" type="button" title="Tap sea, land, or sky to strike">
-          <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <circle cx="8" cy="8" r="4.25" stroke="currentColor" stroke-width="1.4" />
-            <path d="M8 2V4.25M8 11.75V14M2 8H4.25M11.75 8H14" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-          </svg>
-          <span>Aim</span>
-        </button>
-        <label class="speed-pill desktop-only" title="Simulation time scale">
-          <span id="val-speed">1.0×</span>
-          <input id="ctrl-speed" type="range" min="0.1" max="3.0" step="0.1" value="1.0" aria-label="Simulation speed" />
-        </label>
-        <button id="btn-params" class="icon-btn" type="button" aria-expanded="false" aria-controls="inspector" title="Toggle parameters inspector">
-          <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M3 4.75H6.25M9.75 4.75H13M3 11.25H8.25M11.75 11.25H13" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" />
-            <circle cx="8" cy="4.75" r="1.75" stroke="currentColor" stroke-width="1.45" />
-            <circle cx="10" cy="11.25" r="1.75" stroke="currentColor" stroke-width="1.45" />
-          </svg>
-          <span>Tune</span>
-        </button>
-        <button id="btn-cpp" class="icon-btn" type="button" title="Open C++20 configuration snippet">
-          <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M5.5 4.75L2.5 8L5.5 11.25M10.5 4.75L13.5 8L10.5 11.25" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" />
-          </svg>
-          <span>C++</span>
-        </button>
-      </div>
     </div>
 
     <!-- Collapsible Floating Parameter Inspector (Hidden by default on cold load so canvas owns viewport) -->
@@ -258,14 +261,14 @@
 
       <div class="bottom-aim-slot">
         <div class="floating-fire-bar glass" id="fire-bar">
-          <button id="btn-manual" class="fire-toggle" type="button" title="Toggle click-to-detonate targeting reticle">
+          <button id="btn-manual" class="fire-toggle" type="button" title="Toggle click targeting (or hold Shift + Click)">
             <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <circle cx="8" cy="8" r="4.25" stroke="currentColor" stroke-width="1.45" />
               <path d="M8 2V4.25M8 11.75V14M2 8H4.25M11.75 8H14" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" />
             </svg>
-            <span id="fire-label">Click-to-Detonate: Off</span>
+            <span id="fire-label">Aim</span>
           </button>
-          <span id="aim-readout" class="aim-readout">Shift + Click to strike</span>
+          <span id="aim-readout" class="aim-readout">Shift+Click</span>
         </div>
       </div>
     </div>
@@ -318,6 +321,6 @@
     <div id="copy-toast" class="portal-toast glass" role="status" aria-live="polite" hidden>Copied C++20 snippet</div>
   </div>
 
-  <script type="module" src="./app.js?v=16"></script>
+  <script type="module" src="./app.js?v=17"></script>
 </body>
 </html>

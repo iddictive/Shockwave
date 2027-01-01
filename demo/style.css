@@ -101,17 +101,31 @@ html, body {
   -webkit-backdrop-filter: blur(14px);
 }
 
-/* Top-Left Floating Lockup */
-.floating-top-left {
+/* Unified Flex Top Bar — impossible for left & right pills to collide at ANY viewport width */
+.top-chrome-bar {
   position: absolute;
   top: 16px;
   left: 16px;
+  right: 16px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  pointer-events: none;
+  z-index: 12;
+}
+
+/* Top-Left Floating Lockup */
+.floating-top-left {
+  position: relative;
   padding: 5px 6px 5px 14px;
   display: inline-flex;
   align-items: center;
   width: max-content;
-  max-width: calc(100vw - 32px);
-  z-index: 10;
+  max-width: 100%;
+  pointer-events: auto;
+  z-index: 12;
 }
 
 .header-main-row {
@@ -248,14 +262,27 @@ html, body {
 
 /* Top-Right Floating Controls (single unified glass bar -> total 2 backdrop-filter surfaces!) */
 .floating-top-right {
-  position: absolute;
-  top: 16px;
-  right: 16px;
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 4px;
-  z-index: 10;
+  max-width: 100%;
+  margin-left: auto;
+  pointer-events: auto;
+  z-index: 12;
+}
+
+/* Mid-width desktop compaction (901px..1260px) so single-row chrome stays crisp without wrapping early */
+@media (max-width: 1260px) and (min-width: 901px) {
+  .links-label { display: none; }
+  .floating-top-left { padding: 4px 5px 4px 11px; }
+  .header-main-row { gap: 6px; }
+  .medium-seg .surf-btn { padding: 4px 8px; }
+  .floating-top-right { gap: 5px; }
+  .seg-btn, .icon-btn { padding: 6px 8px; font-size: 12px; }
+  .speed-pill { padding: 0 7px; gap: 5px; }
+  .speed-pill input[type="range"] { width: 42px; }
 }
 
 .seg-group,
@@ -716,10 +743,10 @@ input[type="range"]::-webkit-slider-thumb {
 
 .floating-fire-bar {
   position: relative;
-  padding: 4px 12px 4px 4px;
+  padding: 4px 10px 4px 4px;
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   pointer-events: auto;
   border-radius: var(--radius-outer);
 }
@@ -948,7 +975,13 @@ input[type="range"]::-webkit-slider-thumb {
   .mobile-only { display: inline-flex; }
   .control-group.mobile-only { display: flex; }
 
+  .top-chrome-bar {
+    position: static;
+    display: contents;
+  }
+
   .floating-top-left {
+    position: absolute;
     top: max(10px, env(safe-area-inset-top));
     left: 10px;
     right: 10px;
@@ -1024,10 +1057,12 @@ input[type="range"]::-webkit-slider-thumb {
   }
 
   .floating-top-right {
+    position: fixed;
     top: auto;
     left: 10px;
     right: 10px;
     bottom: max(10px, env(safe-area-inset-bottom));
+    margin-left: 0;
     flex-direction: column;
     align-items: stretch;
     gap: 6px;
@@ -1096,6 +1131,7 @@ input[type="range"]::-webkit-slider-thumb {
 }
 
 /* Clean full-bleed viewport mode when loaded with ?capture=1 */
+body.capture-mode .top-chrome-bar,
 body.capture-mode .floating-top-left,
 body.capture-mode .floating-top-right,
 body.capture-mode .floating-inspector,

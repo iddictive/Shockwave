@@ -12,7 +12,7 @@ import {
   createSeededRng,
   evaluateTerrainBaseHeight,
   evaluateTerrainBaseNormal,
-} from './explosion_math.js';
+} from './explosion_math.js?v=17';
 
 const MAX_BURSTS_DEFAULT = 12;
 const NO_BOUNCE_PAD = 10.0;

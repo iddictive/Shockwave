@@ -118,11 +118,14 @@ vec3 evalStormSky(vec3 dir, float timeSec, vec3 sunDir, vec3 blastDir, vec3 blas
   vec3 baseSky = mix(horizonCol, midCol, smoothstep(0.0, 0.24, h));
   baseSky = mix(baseSky, zenithCol, smoothstep(0.18, 0.82, h));
 
-  // Crisp silver-blue storm break behind the clouds
+  // Crisp silver-blue storm break behind the clouds (pole-safe at zenith/nadir, zero cone singularity!)
   vec3 sDir = normalize(sunDir);
   float sunCos = max(dot(d, sDir), 0.0);
-  float breakAz = max(dot(normalize(vec2(d.x, d.z) + vec2(1e-5)), normalize(vec2(sDir.x, sDir.z) + vec2(1e-5))), 0.0);
-  vec3 breakGlow = vec3(0.19, 0.31, 0.48) * (pow(breakAz, 3.0) * exp(-h * 3.1) * 0.96 + pow(sunCos, 20.0) * 0.42);
+  float horizLen = length(d.xz);
+  vec2 horizDir = horizLen > 1e-4 ? (d.xz / horizLen) : vec2(0.0);
+  float azMask = smoothstep(0.02, 0.24, horizLen) * smoothstep(-0.06, 0.06, d.y);
+  float breakAz = max(dot(horizDir, normalize(sDir.xz + vec2(1e-5))), 0.0) * azMask;
+  vec3 breakGlow = vec3(0.19, 0.31, 0.48) * (pow(breakAz, 3.0) * exp(-h * 3.1) * 0.96 + pow(sunCos, 20.0) * 0.42 * smoothstep(-0.06, 0.08, d.y));
   baseSky += breakGlow;
 
   // Dramatic layered thundercloud deck with lit undersides
@@ -148,13 +151,15 @@ vec3 evalStormSky(vec3 dir, float timeSec, vec3 sunDir, vec3 blastDir, vec3 blas
   if (blastIntensity > 0.001) {
     vec3 bDir = normalize(blastDir);
     float bCos = max(dot(d, bDir), 0.0);
-    float bAz = max(dot(normalize(vec2(d.x, d.z) + vec2(1e-5)), normalize(vec2(bDir.x, bDir.z) + vec2(1e-5))), 0.0);
+    float bAz = max(dot(horizDir, normalize(bDir.xz + vec2(1e-5))), 0.0) * azMask;
     float tightHalo = pow(bCos, 12.0) * 0.85 + pow(bCos, 34.0) * 1.15;
     float lowScatter = exp(-h * 7.2) * pow(bAz, 16.0) * 0.28;
     float cloudBounce = mix(0.32, 1.25, density * smoothstep(0.0, 0.14, h));
     baseSky += blastColor * (tightHalo + lowScatter) * cloudBounce * blastIntensity * 0.18;
   }
 
+  // Smoothly darken lower hemisphere below horizon so looking down never exposes sky singularities
+  baseSky = mix(baseSky, vec3(0.014, 0.024, 0.038), smoothstep(0.0, -0.22, d.y));
   return baseSky;
 }
 `;

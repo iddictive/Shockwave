@@ -30,7 +30,7 @@ import {
   surfacePlumePalette,
   tandemMain,
   tandemPrecursor,
-} from './explosion_math.js';
+} from './explosion_math.js?v=17';
 import {
   CLIFF_SURF_FS,
   CLIFF_SURF_VS,
@@ -52,9 +52,9 @@ import {
   SPLASH_CROWN_FS,
   SPLASH_CROWN_VS,
   VOLUME_PROXY_VS,
-} from './shaders.js';
-import { SHOCKWAVE_OPTICS_PRO_FS } from './shockwave_optics_shader.js';
-import { SparkSystem } from './sparks_system.js';
+} from './shaders.js?v=17';
+import { SHOCKWAVE_OPTICS_PRO_FS } from './shockwave_optics_shader.js?v=17';
+import { SparkSystem } from './sparks_system.js?v=17';
 import {
   DEBRIS_PRO_FS,
   DEBRIS_PRO_VS,
@@ -62,7 +62,7 @@ import {
   EJECTA_CURTAIN_PRO_VS,
   TERRAIN_PRO_FS,
   TERRAIN_PRO_VS,
-} from './terrain_ejecta_shaders.js';
+} from './terrain_ejecta_shaders.js?v=17';
 
 // ============================================================================
 // State & Presets
@@ -196,15 +196,15 @@ renderer.autoClear = false;
 dom.viewport.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(46, dom.viewport.clientWidth / dom.viewport.clientHeight, 0.5, 4800);
+const camera = new THREE.PerspectiveCamera(46, dom.viewport.clientWidth / dom.viewport.clientHeight, 0.5, 9500);
 camera.position.set(110, 56, 145);
 
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.07;
-controls.maxPolarAngle = Math.PI * 0.492;
+controls.maxPolarAngle = Math.PI * 0.488;
 controls.minDistance = 12;
-controls.maxDistance = 1600;
+controls.maxDistance = 950;
 controls.target.set(0, 14, 0);
 
 let userInteracting = false;
@@ -728,7 +728,7 @@ const sharedSkyBlastUniforms = {
   uBlastIntensity: { value: 0 },
 };
 
-const skyGeo = new THREE.SphereGeometry(3400, 40, 24);
+const skyGeo = new THREE.SphereGeometry(3200, 48, 28);
 const skyMat = new THREE.ShaderMaterial({
   glslVersion: THREE.GLSL3,
   side: THREE.BackSide,
@@ -2592,6 +2592,13 @@ function frameCamera(snap = false) {
     camera.position.copy(desiredPos);
     controls.target.copy(desiredLook);
     controls.update();
+  // Keep camera above surface & keep sky dome camera-centered so horizon never far-clips!
+  const floorH = state.surface === SurfaceKind.Land
+    ? evaluateTerrainBaseHeight(camera.position.x, camera.position.z)
+    : 0.0;
+  if (camera.position.y < floorH + 3.0) camera.position.y = floorH + 3.0;
+  if (controls.target.y < 0.0) controls.target.y = 0.0;
+  skyDome.position.copy(camera.position);
     camGoalPos = null;
     camGoalTarget = null;
   } else {
@@ -2882,7 +2889,7 @@ function updateTelemetry() {
   const mobUnit = state.surface === SurfaceKind.Land ? 'Crater' : state.surface === SurfaceKind.Air ? 'Alt' : 'Wave';
   lastMobHudMetrics = `${age.toFixed(1)}s  ${mobUnit} ${maxFront.toFixed(0)}m  ${dom.hudHeight.textContent}`;
   dom.mobHudMetrics.textContent = state.manualTrigger
-    ? `Tap sea, land, or sky  ${age.toFixed(1)}s`
+    ? `Tap to strike  ${age.toFixed(1)}s`
     : lastMobHudMetrics;
   drawCharts();
 }
@@ -2907,6 +2914,15 @@ function setInspectorOpen(open) {
   document.body.classList.toggle('mobile-sheet-open', open && isMobileViewport());
   dom.btnParams.classList.toggle('active', open);
   dom.btnParams.setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (open && !isMobileViewport()) {
+    const topRight = document.querySelector('.floating-top-right');
+    const bottom = topRight ? Math.round(topRight.getBoundingClientRect().bottom) : 56;
+    dom.inspector.style.top = `${bottom + 10}px`;
+    dom.inspector.style.maxHeight = `calc(100svh - ${bottom + 88}px)`;
+  } else {
+    dom.inspector.style.top = '';
+    dom.inspector.style.maxHeight = '';
+  }
 }
 
 function setMobileParamsOpen(open) {
@@ -3054,12 +3070,14 @@ function updateAimCursorState() {
   dom.viewport.classList.toggle('aiming', aiming);
   dom.btnManual.classList.toggle('active', state.manualTrigger);
   dom.btnMobileAim.classList.toggle('active', state.manualTrigger);
-  dom.fireLabel.textContent = state.manualTrigger ? 'Click-to-Detonate: On' : 'Click-to-Detonate: Off';
-  dom.mobHudMetrics.textContent = state.manualTrigger ? 'Tap sea, land, or sky to strike' : lastMobHudMetrics;
+  dom.fireLabel.textContent = state.manualTrigger ? 'Aiming' : 'Aim';
+  dom.mobHudMetrics.textContent = state.manualTrigger ? 'Tap to detonate' : lastMobHudMetrics;
   if (!aiming) {
     aimReticle.visible = false;
     aimPreviewLine.visible = false;
-    dom.aimReadout.textContent = 'Shift + Click to strike';
+    dom.aimReadout.textContent = 'Shift+Click';
+  } else if (!aimReticle.visible) {
+    dom.aimReadout.textContent = state.surface === SurfaceKind.Land ? 'Land' : state.surface === SurfaceKind.Air ? 'Midair' : 'Sea';
   }
 }
 
@@ -3399,7 +3417,7 @@ renderer.domElement.addEventListener('pointermove', (e) => {
   if (!hit) {
     aimReticle.visible = false;
     aimPreviewLine.visible = false;
-    dom.aimReadout.textContent = 'Move cursor over water or coastal cliff Click to strike';
+    dom.aimReadout.textContent = 'Out of range';
     return;
   }
   const isNuc = state.typeId === 'nuclear';
@@ -3413,8 +3431,7 @@ renderer.domElement.addEventListener('pointermove', (e) => {
   aimLineGeo.setFromPoints([start, hit.point]);
   aimPreviewLine.visible = true;
 
-  const surfLabel = hit.surface === SurfaceKind.Land ? 'Land' : hit.surface === SurfaceKind.Air ? 'Midair' : 'Sea';
-  dom.aimReadout.textContent = `${surfLabel} (${hit.point.x.toFixed(0)}, ${hit.point.z.toFixed(0)}) m R ${Math.round(ringR)} m Click to Detonate`;
+  dom.aimReadout.textContent = hit.surface === SurfaceKind.Land ? 'Land' : hit.surface === SurfaceKind.Air ? 'Midair' : 'Sea';
 });
 
 window.addEventListener('keydown', (e) => { if (e.key === 'Shift') { shiftHeld = true; updateAimCursorState(); } });
@@ -3428,7 +3445,7 @@ renderer.domElement.addEventListener('pointerup', (e) => {
   const hit = pickAimSurface(e.clientX, e.clientY);
   if (!hit) return;
   launchInboundStrike(hit.point, hit.surface, false);
-  dom.aimReadout.textContent = `Strike inbound -> (${hit.point.x.toFixed(0)}, ${hit.point.z.toFixed(0)}) m`;
+  dom.aimReadout.textContent = 'Inbound';
 });
 
 window.addEventListener('resize', () => {
@@ -3453,6 +3470,7 @@ window.addEventListener('resize', () => {
     sceneCopyRT = createRenderTarget(false);
     hdrCopyMat.uniforms.uSceneTex.value = sceneRT.texture;
     blitMat.uniforms.uSceneTex.value = hdrRT.texture;
+    stepAndRender(0.016, 0);
   }
 });
 
@@ -3486,6 +3504,13 @@ function stepAndRender(rawDt, dt) {
     }
   }
   controls.update();
+  // Keep camera above surface & keep sky dome camera-centered so horizon never far-clips!
+  const floorH = state.surface === SurfaceKind.Land
+    ? evaluateTerrainBaseHeight(camera.position.x, camera.position.z)
+    : 0.0;
+  if (camera.position.y < floorH + 3.0) camera.position.y = floorH + 3.0;
+  if (controls.target.y < 0.0) controls.target.y = 0.0;
+  skyDome.position.copy(camera.position);
 
   if (dt > 0) {
     for (let i = inboundWarheads.length - 1; i >= 0; i--) {
@@ -3761,6 +3786,13 @@ window.__shockwave = {
     camera.position.set(pos[0], pos[1], pos[2]);
     controls.target.set(target[0], target[1], target[2]);
     controls.update();
+  // Keep camera above surface & keep sky dome camera-centered so horizon never far-clips!
+  const floorH = state.surface === SurfaceKind.Land
+    ? evaluateTerrainBaseHeight(camera.position.x, camera.position.z)
+    : 0.0;
+  if (camera.position.y < floorH + 3.0) camera.position.y = floorH + 3.0;
+  if (controls.target.y < 0.0) controls.target.y = 0.0;
+  skyDome.position.copy(camera.position);
   },
   step(dt) {
     const steps = Math.max(1, Math.ceil(Math.abs(dt) / 0.05));
