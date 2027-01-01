@@ -6,7 +6,7 @@
   <title>Shockwave — Interactive 3D Blast &amp; Wave Sandbox</title>
   <link rel="icon" type="image/png" sizes="64x64" href="./favicon.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
-  <link rel="stylesheet" href="./style.css?v=13" />
+  <link rel="stylesheet" href="./style.css?v=14" />
   <script type="importmap">
     {
       "imports": {
@@ -22,7 +22,7 @@
   <div class="app">
     <div id="viewport" class="viewport"></div>
 
-    <!-- Top-Left: Calm Brand + Warhead Picker + GitHub -->
+    <!-- Top-Left: Calm Brand + Warhead Picker + Links -->
     <header class="floating-top-left glass">
       <div class="title-group">
         <h1>Shockwave</h1>
@@ -34,19 +34,17 @@
           <path d="M4.5 6.25L8 9.75L11.5 6.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
         </svg>
       </button>
-      <a class="gh-link" href="https://github.com/iddictive/Shockwave" target="_blank" rel="noopener" aria-label="GitHub repository">
-        <svg class="ui-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-          <path fill-rule="evenodd" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z" />
-        </svg>
-        <span class="gh-label">GitHub</span>
-      </a>
-      <a class="author-mobile-link mobile-only" href="https://iddictive.us" target="_blank" rel="noopener noreferrer" aria-label="Built by Mikhail Drozdov — iddictive.us" title="iddictive.us">
+      <button id="links-menu-btn" class="links-trigger" type="button" aria-expanded="false" aria-haspopup="menu" aria-controls="links-portal-menu" aria-label="Links: iddictive.us and GitHub" title="iddictive.us &amp; GitHub">
         <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
           <circle cx="8" cy="8" r="5.75" stroke="currentColor" stroke-width="1.35" />
           <ellipse cx="8" cy="8" rx="2.7" ry="5.75" stroke="currentColor" stroke-width="1.25" />
           <path d="M2.5 8H13.5" stroke="currentColor" stroke-width="1.25" />
         </svg>
-      </a>
+        <span class="links-label">iddictive</span>
+        <svg class="ui-icon links-chev" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <path d="M4.5 6.25L8 9.75L11.5 6.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </button>
     </header>
 
     <!-- Mobile Live Telemetry Bar (<= 900px) -->
@@ -267,14 +265,6 @@
           </button>
           <span id="aim-readout" class="aim-readout">Shift + Click to strike</span>
         </div>
-        <a class="author-badge glass" href="https://iddictive.us" target="_blank" rel="noopener noreferrer" aria-label="Built by Mikhail Drozdov — iddictive.us" title="Built by Mikhail Drozdov — iddictive.us">
-          <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <circle cx="8" cy="8" r="5.75" stroke="currentColor" stroke-width="1.35" />
-            <ellipse cx="8" cy="8" rx="2.7" ry="5.75" stroke="currentColor" stroke-width="1.25" />
-            <path d="M2.5 8H13.5" stroke="currentColor" stroke-width="1.25" />
-          </svg>
-          <span>iddictive.us</span>
-        </a>
       </div>
     </div>
   </div>
@@ -282,6 +272,28 @@
   <!-- Top-Layer Portal Root -->
   <div id="portal-root">
     <div id="type-portal-menu" class="portal-popover glass" role="listbox" aria-label="Explosion model" hidden></div>
+    <div id="links-portal-menu" class="portal-popover portal-links-menu glass" role="menu" aria-label="Project and author links" hidden>
+      <a class="portal-menu-item portal-link-item" role="menuitem" href="https://iddictive.us" target="_blank" rel="noopener noreferrer">
+        <span class="portal-item-main">
+          <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <circle cx="8" cy="8" r="5.75" stroke="currentColor" stroke-width="1.35" />
+            <ellipse cx="8" cy="8" rx="2.7" ry="5.75" stroke="currentColor" stroke-width="1.25" />
+            <path d="M2.5 8H13.5" stroke="currentColor" stroke-width="1.25" />
+          </svg>
+          <span>iddictive.us</span>
+        </span>
+        <span class="portal-item-role">Website ↗</span>
+      </a>
+      <a class="portal-menu-item portal-link-item" role="menuitem" href="https://github.com/iddictive/Shockwave" target="_blank" rel="noopener noreferrer">
+        <span class="portal-item-main">
+          <svg class="ui-icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <path fill-rule="evenodd" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z" />
+          </svg>
+          <span>GitHub</span>
+        </span>
+        <span class="portal-item-role">Source ↗</span>
+      </a>
+    </div>
     <div id="cpp-modal-backdrop" class="portal-backdrop" hidden>
       <div class="portal-modal glass" role="dialog" aria-modal="true" aria-labelledby="cpp-modal-title">
         <div class="portal-head">
@@ -304,6 +316,6 @@
     <div id="copy-toast" class="portal-toast glass" role="status" aria-live="polite" hidden>Copied C++20 snippet</div>
   </div>
 
-  <script type="module" src="./app.js?v=14"></script>
+  <script type="module" src="./app.js?v=15"></script>
 </body>
 </html>

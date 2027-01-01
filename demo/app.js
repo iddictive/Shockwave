@@ -93,6 +93,8 @@ const dom = {
   pickerDot: document.getElementById('type-picker-dot'),
   pickerName: document.getElementById('type-picker-name'),
   typePortalMenu: document.getElementById('type-portal-menu'),
+  linksMenuBtn: document.getElementById('links-menu-btn'),
+  linksPortalMenu: document.getElementById('links-portal-menu'),
   surfBtns: [...document.querySelectorAll('.surf-btn:not(.weather-btn)')],
   weatherBtns: [...document.querySelectorAll('.weather-btn')],
   camBtns: [...document.querySelectorAll('[data-cam]')],
@@ -2163,6 +2165,25 @@ function closeTypeMenu() {
   dom.pickerBtn.setAttribute('aria-expanded', 'false');
 }
 
+function positionLinksMenu() {
+  if (!dom.linksMenuBtn || !dom.linksPortalMenu) return;
+  const rect = dom.linksMenuBtn.getBoundingClientRect();
+  const pad = 12;
+  const vw = window.innerWidth;
+  const menuW = Math.min(214, vw - pad * 2);
+  dom.linksPortalMenu.style.width = `${menuW}px`;
+  const left = Math.max(pad, Math.min(rect.right - menuW, vw - menuW - pad));
+  const top = Math.round(rect.bottom + 8);
+  dom.linksPortalMenu.style.top = `${top}px`;
+  dom.linksPortalMenu.style.left = `${Math.round(left)}px`;
+}
+
+function closeLinksMenu() {
+  if (!dom.linksPortalMenu || !dom.linksMenuBtn) return;
+  dom.linksPortalMenu.hidden = true;
+  dom.linksMenuBtn.setAttribute('aria-expanded', 'false');
+}
+
 function renderTypeButtons() {
   const groups = { Conventional: [], Strategic: [] };
   for (const id of ORDER) groups[EXPLOSION_SPECS[id].group].push(EXPLOSION_SPECS[id]);
@@ -2200,6 +2221,7 @@ dom.pickerBtn.addEventListener('click', (e) => {
   e.stopPropagation();
   const willOpen = dom.typePortalMenu.hidden;
   if (willOpen) {
+    closeLinksMenu();
     setMobileParamsOpen(false);
     positionTypeMenu();
     dom.typePortalMenu.hidden = false;
@@ -2208,13 +2230,42 @@ dom.pickerBtn.addEventListener('click', (e) => {
     closeTypeMenu();
   }
 });
+if (dom.linksMenuBtn && dom.linksPortalMenu) {
+  dom.linksMenuBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const willOpen = dom.linksPortalMenu.hidden;
+    if (willOpen) {
+      closeTypeMenu();
+      setMobileParamsOpen(false);
+      positionLinksMenu();
+      dom.linksPortalMenu.hidden = false;
+      dom.linksMenuBtn.setAttribute('aria-expanded', 'true');
+    } else {
+      closeLinksMenu();
+    }
+  });
+  for (const link of dom.linksPortalMenu.querySelectorAll('a')) {
+    link.addEventListener('click', () => {
+      window.setTimeout(closeLinksMenu, 0);
+    });
+  }
+}
 document.addEventListener('pointerdown', (e) => {
   if (!dom.typePortalMenu.hidden && !dom.typePortalMenu.contains(e.target) && !dom.pickerBtn.contains(e.target)) {
     closeTypeMenu();
   }
+  if (dom.linksPortalMenu && !dom.linksPortalMenu.hidden && !dom.linksPortalMenu.contains(e.target) && !dom.linksMenuBtn.contains(e.target)) {
+    closeLinksMenu();
+  }
 });
 window.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && !dom.typePortalMenu.hidden) closeTypeMenu();
+  if (e.key === 'Escape') {
+    if (!dom.typePortalMenu.hidden) closeTypeMenu();
+    if (dom.linksPortalMenu && !dom.linksPortalMenu.hidden) closeLinksMenu();
+  }
+});
+window.addEventListener('resize', () => {
+  if (dom.linksPortalMenu && !dom.linksPortalMenu.hidden) positionLinksMenu();
 });
 
 const PAUSE_ICON_SVG = '<svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M5.75 3.75V12.25M10.25 3.75V12.25" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
