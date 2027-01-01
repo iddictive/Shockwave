@@ -1094,3 +1094,308 @@ export function sampleWaveCrossSection(nuclearWaves, impactWaves, originX, origi
   }
   return out;
 }
+
+// ============================================================================
+// Seeded PRNG (mulberry32) — zero unseeded Math.random() in simulation/VFX
+// ============================================================================
+export function createSeededRng(seed = 1337) {
+  let a = (seed >>> 0) || 1;
+  return function nextRandom() {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// ============================================================================
+// Land Cratering, Ejecta Curtain, Base Surge, Scorch & Ground Mach Stem
+// 1:1 JS port of include/shockwave/land_interaction.hpp
+// ============================================================================
+export const LAND_CRATER_CAPACITY = 16;
+
+export function surfacePlumePalette(typeId, surface = SurfaceKind.Land) {
+  if (surface === SurfaceKind.Air) {
+    switch (typeId) {
+      case 'nuclear':
+        return { sootShadow: [0.020, 0.022, 0.028], sootLit: [0.36, 0.37, 0.40], baseSurgeDust: [0.28, 0.32, 0.38], emberTint: [1.0, 0.56, 0.18], dustVsSteam: 0, baseSurgeGain: 0, debrisGain: 0, debrisHeat: 0, scorchGain: 0, emberDecaySec: 0, craterDepthRatio: 0, rimHeightRatio: 0 };
+      case 'incendiary':
+        return { sootShadow: [0.012, 0.011, 0.012], sootLit: [0.14, 0.13, 0.13], baseSurgeDust: [0.18, 0.16, 0.15], emberTint: [1.0, 0.42, 0.06], dustVsSteam: 0, baseSurgeGain: 0, debrisGain: 0.15, debrisHeat: 0.90, scorchGain: 0, emberDecaySec: 0, craterDepthRatio: 0, rimHeightRatio: 0 };
+      case 'focused':
+        return { sootShadow: [0.018, 0.022, 0.030], sootLit: [0.32, 0.36, 0.42], baseSurgeDust: [0.35, 0.62, 0.88], emberTint: [0.42, 0.82, 1.0], dustVsSteam: 0, baseSurgeGain: 0, debrisGain: 0.35, debrisHeat: 1.0, scorchGain: 0, emberDecaySec: 0, craterDepthRatio: 0, rimHeightRatio: 0 };
+      case 'cluster':
+        return { sootShadow: [0.018, 0.020, 0.024], sootLit: [0.30, 0.31, 0.34], baseSurgeDust: [0.28, 0.30, 0.34], emberTint: [1.0, 0.54, 0.14], dustVsSteam: 0, baseSurgeGain: 0, debrisGain: 0.25, debrisHeat: 0.55, scorchGain: 0, emberDecaySec: 0, craterDepthRatio: 0, rimHeightRatio: 0 };
+      case 'thermobaric':
+        return { sootShadow: [0.014, 0.015, 0.019], sootLit: [0.24, 0.25, 0.28], baseSurgeDust: [0.26, 0.28, 0.32], emberTint: [1.0, 0.48, 0.10], dustVsSteam: 0, baseSurgeGain: 0, debrisGain: 0.20, debrisHeat: 0.45, scorchGain: 0, emberDecaySec: 0, craterDepthRatio: 0, rimHeightRatio: 0 };
+      default:
+        return { sootShadow: [0.015, 0.017, 0.021], sootLit: [0.28, 0.29, 0.33], baseSurgeDust: [0.26, 0.28, 0.32], emberTint: [1.0, 0.50, 0.12], dustVsSteam: 0, baseSurgeGain: 0, debrisGain: 0.20, debrisHeat: 0.45, scorchGain: 0, emberDecaySec: 0, craterDepthRatio: 0, rimHeightRatio: 0 };
+    }
+  }
+  if (surface === SurfaceKind.Sea) {
+    switch (typeId) {
+      case 'nuclear':
+        return { sootShadow: [0.009, 0.011, 0.015], sootLit: [0.14, 0.15, 0.17], baseSurgeDust: [0.38, 0.46, 0.56], emberTint: [1.0, 0.48, 0.08], dustVsSteam: 0, baseSurgeGain: 1.0, debrisGain: 0, debrisHeat: 0, scorchGain: 0, emberDecaySec: 0, craterDepthRatio: 0, rimHeightRatio: 0 };
+      case 'incendiary':
+        return { sootShadow: [0.008, 0.009, 0.012], sootLit: [0.075, 0.078, 0.088], baseSurgeDust: [0.26, 0.32, 0.38], emberTint: [1.0, 0.38, 0.04], dustVsSteam: 0.08, baseSurgeGain: 0.65, debrisGain: 0, debrisHeat: 0.85, scorchGain: 0, emberDecaySec: 0, craterDepthRatio: 0, rimHeightRatio: 0 };
+      case 'focused':
+        return { sootShadow: [0.010, 0.014, 0.020], sootLit: [0.24, 0.32, 0.40], baseSurgeDust: [0.56, 0.68, 0.80], emberTint: [0.28, 0.78, 1.0], dustVsSteam: 0, baseSurgeGain: 1.15, debrisGain: 0, debrisHeat: 0.30, scorchGain: 0, emberDecaySec: 0, craterDepthRatio: 0, rimHeightRatio: 0 };
+      case 'cluster':
+        return { sootShadow: [0.009, 0.011, 0.015], sootLit: [0.12, 0.14, 0.17], baseSurgeDust: [0.42, 0.50, 0.58], emberTint: [1.0, 0.46, 0.08], dustVsSteam: 0.05, baseSurgeGain: 0.85, debrisGain: 0, debrisHeat: 0.25, scorchGain: 0, emberDecaySec: 0, craterDepthRatio: 0, rimHeightRatio: 0 };
+      case 'thermobaric':
+        return { sootShadow: [0.008, 0.010, 0.014], sootLit: [0.10, 0.11, 0.13], baseSurgeDust: [0.40, 0.48, 0.56], emberTint: [1.0, 0.46, 0.07], dustVsSteam: 0.05, baseSurgeGain: 1.20, debrisGain: 0, debrisHeat: 0.20, scorchGain: 0, emberDecaySec: 0, craterDepthRatio: 0, rimHeightRatio: 0 };
+      default:
+        return { sootShadow: [0.008, 0.010, 0.013], sootLit: [0.10, 0.115, 0.135], baseSurgeDust: [0.38, 0.46, 0.54], emberTint: [1.0, 0.48, 0.08], dustVsSteam: 0.05, baseSurgeGain: 0.90, debrisGain: 0, debrisHeat: 0.20, scorchGain: 0, emberDecaySec: 0, craterDepthRatio: 0, rimHeightRatio: 0 };
+    }
+  }
+  switch (typeId) {
+    case 'nuclear':
+      return { sootShadow: [0.018, 0.014, 0.010], sootLit: [0.26, 0.21, 0.16], baseSurgeDust: [0.36, 0.27, 0.19], emberTint: [1.0, 0.46, 0.09], dustVsSteam: 0.96, baseSurgeGain: 1.35, debrisGain: 1.30, debrisHeat: 0.35, scorchGain: 1.25, emberDecaySec: 14.0, craterDepthRatio: 0.145, rimHeightRatio: 0.078 };
+    case 'thermobaric':
+      return { sootShadow: [0.016, 0.012, 0.009], sootLit: [0.22, 0.17, 0.125], baseSurgeDust: [0.34, 0.26, 0.18], emberTint: [1.0, 0.44, 0.07], dustVsSteam: 0.88, baseSurgeGain: 1.45, debrisGain: 0.90, debrisHeat: 0.32, scorchGain: 1.15, emberDecaySec: 7.5, craterDepthRatio: 0.085, rimHeightRatio: 0.055 };
+    case 'incendiary':
+      return { sootShadow: [0.011, 0.009, 0.008], sootLit: [0.115, 0.095, 0.078], baseSurgeDust: [0.24, 0.18, 0.13], emberTint: [1.0, 0.36, 0.03], dustVsSteam: 0.78, baseSurgeGain: 0.92, debrisGain: 0.65, debrisHeat: 0.95, scorchGain: 1.35, emberDecaySec: 18.0, craterDepthRatio: 0.052, rimHeightRatio: 0.032 };
+    case 'cluster':
+      return { sootShadow: [0.019, 0.015, 0.011], sootLit: [0.29, 0.23, 0.17], baseSurgeDust: [0.39, 0.31, 0.22], emberTint: [1.0, 0.48, 0.09], dustVsSteam: 0.92, baseSurgeGain: 1.05, debrisGain: 1.10, debrisHeat: 0.40, scorchGain: 0.95, emberDecaySec: 4.5, craterDepthRatio: 0.135, rimHeightRatio: 0.072 };
+    case 'focused':
+      return { sootShadow: [0.018, 0.015, 0.012], sootLit: [0.27, 0.22, 0.175], baseSurgeDust: [0.35, 0.28, 0.20], emberTint: [1.0, 0.62, 0.16], dustVsSteam: 0.85, baseSurgeGain: 0.88, debrisGain: 1.40, debrisHeat: 0.92, scorchGain: 1.20, emberDecaySec: 11.0, craterDepthRatio: 0.240, rimHeightRatio: 0.115 };
+    case 'he':
+    default:
+      return { sootShadow: [0.020, 0.015, 0.011], sootLit: [0.28, 0.22, 0.165], baseSurgeDust: [0.38, 0.29, 0.20], emberTint: [1.0, 0.46, 0.08], dustVsSteam: 0.94, baseSurgeGain: 1.12, debrisGain: 1.25, debrisHeat: 0.38, scorchGain: 1.10, emberDecaySec: 6.0, craterDepthRatio: 0.165, rimHeightRatio: 0.090 };
+  }
+}
+
+export function evaluateTerrainBaseHeight(x, z) {
+  const r = Math.hypot(x, z);
+  const padBlend = smooth01((r - 29.0) / (62.0 - 29.0));
+  const rangeBlend = smooth01((r - 145.0) / (295.0 - 145.0));
+
+  const broadRoll =
+    Math.sin(x * 0.0125 + 0.4) * Math.cos(z * 0.0110 - 0.3) * 3.8 +
+    Math.sin(x * 0.024 - z * 0.019 + 1.1) * 1.9;
+  const microUnd =
+    Math.cos(x * 0.056 + z * 0.044) * 0.48 +
+    Math.sin(x * 0.089 - z * 0.072 + 0.7) * 0.26;
+
+  const ang = Math.atan2(z, x);
+  const ridgeMask = 0.55 + 0.45 * Math.sin(ang * 3.0 - 0.9 + Math.cos(ang * 2.0) * 0.55);
+  const frontOpening = 1.0 - 0.76 * smooth01((Math.sin(ang - 0.55) - 0.05) / (0.85 - 0.05));
+  const r1 = 1.0 - Math.abs(Math.sin(x * 0.018 + z * 0.011 + 0.6));
+  const r2 = 1.0 - Math.abs(Math.cos(x * 0.036 - z * 0.027 - 0.8));
+  const ridge = (r1 * r1 * 34.0 + r2 * r2 * 14.0) * rangeBlend * ridgeMask * frontOpening;
+
+  const roadDist = Math.abs(z + 0.62 * x);
+  const roadMask = x < -12.0 && x > -150.0 ? (1.0 - smooth01((roadDist - 4.2) / (11.0 - 4.2))) : 0.0;
+
+  return (broadRoll + microUnd) * padBlend * (1.0 - 0.65 * roadMask) + ridge;
+}
+
+export function evaluateTerrainBaseNormal(x, z) {
+  const eps = 0.6;
+  const hx = evaluateTerrainBaseHeight(x + eps, z) - evaluateTerrainBaseHeight(x - eps, z);
+  const hz = evaluateTerrainBaseHeight(x, z + eps) - evaluateTerrainBaseHeight(x, z - eps);
+  const sx = -hx / (2.0 * eps);
+  const sz = -hz / (2.0 * eps);
+  const invLen = 1 / Math.sqrt(sx * sx + 1.0 + sz * sz);
+  return { x: sx * invLen, y: invLen, z: sz * invLen };
+}
+
+export class LandCraterField {
+  constructor() {
+    this.craters = Array.from({ length: LAND_CRATER_CAPACITY }, () => ({
+      x: 0, y: 0, z: 0,
+      apparentRadius: 0, rimRadius: 0, depth: 0, rimHeight: 0,
+      scorchRadius: 0, age: 0, emberDecaySec: 6.0,
+      scorchStrength: 1.0, emberStrength: 1.0, warheadWireId: 1,
+      seed: 0, active: false,
+    }));
+    this.writeCursor = 0;
+  }
+
+  clear() {
+    for (const c of this.craters) {
+      c.active = false;
+      c.apparentRadius = 0;
+      c.depth = 0;
+      c.age = 0;
+    }
+    this.writeCursor = 0;
+  }
+
+  active() {
+    return this.craters.some((c) => c.active);
+  }
+
+  activeCount() {
+    let n = 0;
+    for (const c of this.craters) if (c.active) n++;
+    return n;
+  }
+
+  static makeRecord(x, y, z, typeId, blastRadiusM, seed = 1.0, scaleOverride = 1.0) {
+    const pal = surfacePlumePalette(typeId, SurfaceKind.Land);
+    const r = clamp(Number.isFinite(blastRadiusM) ? blastRadiusM : 18.0, 3.0, 260.0);
+    const s = clamp(Number.isFinite(scaleOverride) ? scaleOverride : 1.0, 0.25, 3.0);
+    const radiusMul = typeId === 'nuclear' ? 0.24
+      : typeId === 'thermobaric' ? 0.62
+      : typeId === 'focused' ? 0.56
+      : typeId === 'incendiary' ? 0.58
+      : typeId === 'cluster' ? 0.52
+      : 0.72;
+    const apparentRadius = clamp(r * radiusMul * s, 3.2, 52.0);
+    const maxDepth = typeId === 'nuclear' ? 11.5
+      : typeId === 'focused' ? 6.8
+      : typeId === 'thermobaric' ? 3.8
+      : typeId === 'incendiary' ? 2.2
+      : 5.5;
+    const spec = EXPLOSION_SPECS[typeId] || EXPLOSION_SPECS.he;
+    return {
+      x, y, z,
+      apparentRadius,
+      rimRadius: apparentRadius * 1.48,
+      depth: clamp(apparentRadius * pal.craterDepthRatio * 1.65, 0.6, maxDepth),
+      rimHeight: clamp(apparentRadius * pal.rimHeightRatio * 1.25, 0.3, maxDepth * 0.45),
+      scorchRadius: apparentRadius * (typeId === 'incendiary' ? 2.65 : typeId === 'nuclear' ? 3.0 : 2.15),
+      age: 0,
+      emberDecaySec: pal.emberDecaySec,
+      scorchStrength: pal.scorchGain,
+      emberStrength: (typeId === 'incendiary' || typeId === 'focused' || typeId === 'nuclear') ? 1.15 : 0.85,
+      warheadWireId: spec.wireId,
+      seed,
+      active: true,
+    };
+  }
+
+  add(x, y, z, typeId, blastRadiusM, seed = 1.0, scaleOverride = 1.0) {
+    if (!Number.isFinite(x) || !Number.isFinite(z)) return -1;
+    const next = LandCraterField.makeRecord(x, y, z, typeId, blastRadiusM, seed, scaleOverride);
+    for (let i = 0; i < LAND_CRATER_CAPACITY; i++) {
+      const c = this.craters[i];
+      if (!c.active) continue;
+      const dx = c.x - x;
+      const dz = c.z - z;
+      const mergeDist = 0.25 * Math.min(c.apparentRadius, next.apparentRadius);
+      if (dx * dx + dz * dz < mergeDist * mergeDist && c.age < 1.2) {
+        if (next.apparentRadius >= c.apparentRadius) {
+          this.craters[i] = next;
+        } else {
+          c.age = 0;
+          c.depth = Math.min(12.5, c.depth + next.depth * 0.22);
+          c.scorchStrength = Math.min(1.5, c.scorchStrength + 0.15);
+        }
+        return i;
+      }
+    }
+    const idx = this.writeCursor % LAND_CRATER_CAPACITY;
+    this.craters[idx] = next;
+    this.writeCursor = (this.writeCursor + 1) % LAND_CRATER_CAPACITY;
+    return idx;
+  }
+
+  advance(dt) {
+    if (!(dt > 0) || !Number.isFinite(dt)) return;
+    for (const c of this.craters) {
+      if (c.active) c.age += dt;
+    }
+  }
+
+  evaluate(x, z) {
+    let dy = 0, sx = 0, sz = 0, scorch = 0, rimMask = 0, ember = 0;
+    for (const c of this.craters) {
+      if (!c.active || c.apparentRadius <= 0.1) continue;
+      const dx = x - c.x, dz = z - c.z;
+      const maxR = Math.max(c.scorchRadius, c.rimRadius * 1.45);
+      const d2 = dx * dx + dz * dz;
+      if (d2 >= maxR * maxR) continue;
+      const dist = Math.sqrt(d2);
+      const nx = dist > 1e-4 ? dx / dist : 1;
+      const nz = dist > 1e-4 ? dz / dist : 0;
+      const exc = smooth01(c.age / 0.11);
+      const theta = Math.atan2(dz, dx);
+      const asym = 1.0 + 0.09 * Math.sin(theta * 3.0 + c.seed) + 0.06 * Math.cos(theta * 5.0 - c.seed * 1.7);
+      const rApp = c.apparentRadius * asym;
+      const q = dist / Math.max(rApp, 0.5);
+      let localDy = 0, dDyDr = 0;
+      if (q < 1.0) {
+        const bowl = 1.0 - q * q;
+        localDy -= c.depth * bowl * bowl * exc;
+        dDyDr += (c.depth * 4.0 * q * bowl / rApp) * exc;
+      }
+      const rq = (q - 1.12) / 0.34;
+      const rimEnv = Math.exp(-rq * rq);
+      localDy += c.rimHeight * rimEnv * exc;
+      dDyDr += c.rimHeight * rimEnv * (-2.0 * rq / (0.34 * rApp)) * exc;
+      dy += localDy;
+      sx += dDyDr * nx;
+      sz += dDyDr * nz;
+      rimMask = Math.max(rimMask, rimEnv * exc);
+      const sq = dist / Math.max(c.scorchRadius * (0.94 + 0.10 * asym), 0.5);
+      scorch = Math.max(scorch, clamp((1.0 - smoothstep(0.28, 1.0, sq)) * c.scorchStrength * smoothstep(0.02, 0.18, c.age), 0, 1));
+      const cool = Math.exp(-c.age / Math.max(0.5, c.emberDecaySec));
+      const eq = dist / Math.max(rApp * 0.92, 0.5);
+      ember = Math.max(ember, clamp(Math.exp(-eq * eq * 2.1) * c.emberStrength * cool * smoothstep(0.01, 0.08, c.age), 0, 1));
+    }
+    return {
+      dy: Math.abs(dy) > 8.0 ? -14.5 * Math.tanh(-dy / 14.5) : dy,
+      slopeX: sx,
+      slopeZ: sz,
+      scorch: clamp(scorch, 0, 1),
+      rimMask: clamp(rimMask, 0, 1),
+      emberHeat: clamp(ember, 0, 1),
+    };
+  }
+}
+
+export function evaluateEjectaCurtainState(typeId, ageSec, blastRadiusM) {
+  const age = Math.max(0, Number.isFinite(ageSec) ? ageSec : 0);
+  const r = clamp(Number.isFinite(blastRadiusM) ? blastRadiusM : 18.0, 3.0, 260.0);
+  const isNuc = typeId === 'nuclear';
+  const isJet = typeId === 'focused';
+  const isThermo = typeId === 'thermobaric';
+  const isInc = typeId === 'incendiary';
+  const curtainLife = isNuc ? 4.2 : isJet ? 2.1 : isThermo ? 2.8 : isInc ? 1.8 : 2.5;
+  const skirtLife = isNuc ? 8.2 : isThermo ? 7.6 : isInc ? 6.5 : 5.8;
+  const uCurt = clamp(age / curtainLife, 0, 1);
+  const rise = Math.sin(Math.min(1.0, uCurt * 1.48) * Math.PI * 0.5);
+  const slump = Math.pow(1.0 - uCurt, 0.72);
+  const baseR = isNuc ? r * 0.24 : r * (isJet ? 0.56 : 0.68);
+  const maxH = isNuc ? 46.0 : isJet ? 36.0 : isThermo ? 22.0 : isInc ? 14.0 : 28.0;
+  const uSkirt = clamp(age / skirtLife, 0, 1);
+  const skirtGrowth = Math.pow(age + 0.05, 0.62);
+  return {
+    coneAngleRad: isJet ? 0.38 : isNuc ? 0.82 : 0.72,
+    sheetRadius: baseR * (0.42 + 1.45 * Math.sqrt(uCurt)),
+    sheetHeight: maxH * rise * slump * (isInc ? 0.65 : 1.0),
+    curtainAlpha: smoothstep(0.0, 0.06, uCurt) * (1.0 - smoothstep(0.45, 1.0, uCurt)),
+    dustSkirtRadius: baseR * (0.65 + (isNuc ? 1.42 : isThermo ? 1.65 : 1.15) * skirtGrowth),
+    dustSkirtHeight: (isNuc ? 24.0 : isThermo ? 16.0 : 11.5) * (0.35 + 0.65 * smoothstep(0.0, 0.28, uSkirt)) * (1.0 - 0.35 * uSkirt),
+    dustSkirtAlpha: smoothstep(0.03, 0.16, uSkirt) * (1.0 - smoothstep(0.42, 1.0, uSkirt)),
+    debrisSpeedMps: isJet ? 68.0 : isNuc ? 58.0 : isThermo ? 38.0 : isInc ? 28.0 : 44.0,
+  };
+}
+
+export function evaluateGroundMachStem(originX, originZ, frontRadius, width, strength, x, z) {
+  if (!(frontRadius > 0.5) || !(width > 0.5) || !(strength > 0.001)) {
+    return { dustLift: 0, pressureWall: 0, slopeRadial: 0 };
+  }
+  const dist = Math.hypot(x - originX, z - originZ);
+  const q = (dist - frontRadius) / width;
+  if (Math.abs(q) > 3.2) return { dustLift: 0, pressureWall: 0, slopeRadial: 0 };
+  const wall = Math.exp(-q * q * 2.4);
+  const wakeQ = (dist - (frontRadius - width * 0.65)) / (width * 0.95);
+  const wake = dist < frontRadius ? Math.exp(-wakeQ * wakeQ) : Math.exp(-q * q * 4.0);
+  return {
+    pressureWall: clamp(wall * strength, 0, 1),
+    dustLift: clamp(Math.max(wall * 0.85, wake * 0.92) * strength, 0, 1),
+    slopeRadial: (-2.0 * q * 2.4 / width) * wall * strength,
+  };
+}
+
+export function sampleCraterCrossSection(craterField, originX, originZ, maxRadius = 80, samples = 88) {
+  const out = [];
+  for (let i = 0; i <= samples; i++) {
+    const r = (i / samples) * maxRadius;
+    const s = craterField.evaluate(originX + r, originZ);
+    out.push({ r, height: s.dy, scorch: s.scorch, ember: s.emberHeat });
+  }
+  return out;
+}

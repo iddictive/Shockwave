@@ -36,7 +36,7 @@ Pair with **[Apogee](https://github.com/iddictive/Apogee)** for multi-phase miss
 
 ### Live 3D Sandbox
 
-Compare all six warheads beside a DDG-51 destroyer in your browser, inspect wave profiles, and copy C++20 from `{} C++`.
+Compare all six warheads across **Sea**, **Land** (cratering proving range with blast walls, bunkers & ballistic ejecta), and **Midair** right in your browser, inspect radial wave/crater profiles, and copy C++20 from `{} C++`.
 
 <p align="center">
   <a href="https://iddictive.github.io/Shockwave/"><img src="docs/assets/preview-nuclear.png" alt="Buoyant power-law nuclear mushroom cloud with anvil spread, maritime stem pinch-off, cavitation crater, and heaving USS Arleigh Burke destroyer" width="100%"></a>
@@ -136,6 +136,7 @@ All portable simulation headers are included from `<shockwave/shockwave.hpp>` an
 | `include/shockwave/rain_field.hpp` | `shockwave::rain` | 8 interleaved coprime rain populations, wind drift, camera-relative wrapping, and 336-byte `Draw` uniform |
 | `include/shockwave/atmosphere.hpp` | `shockwave::atmosphere` | Marine aerosol extinction, Rayleigh spectral transmission, first-order SH sky irradiance, and fog coupling |
 | `include/shockwave/sea_interaction.hpp` | `shockwave::sea` | Unified 6-wave Gerstner swells, hull waterline foam & Kelvin V-wake, splash crowns (`BlastSplashParams`), pressure-front skim response, and buoyancy sampling |
+| `include/shockwave/land_interaction.hpp` | `shockwave::land` | Proving-range heightfield, persistent 16-slot `LandCraterField` (Maxwell-Z crater/rim/scorch/embers), `evaluateEjectaCurtainState`, `evaluateGroundMachStem`, and per-warhead × per-surface plume palettes |
 | `include/shockwave/smoke_plume.hpp` | `shockwave::smoke` | Nuclear mushroom crown geometry/raymarch contract (64³ lattice, dynamic bounds, 2-stage coarse-to-fine march, full IGN dithering), cluster smoke-flow metadata, and blackbody-to-soot cooling |
 | `include/shockwave/metal/` | Metal shaders | Native Objective-C++ + Apple Metal raymarchers (`phonk_ordnance_render.hpp`, `cluster_impact_render.hpp`) with scene depth occlusion and optical RGB shock refraction |
 

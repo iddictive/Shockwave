@@ -6,7 +6,7 @@
   <title>Shockwave — Interactive 3D Blast &amp; Wave Sandbox</title>
   <link rel="icon" type="image/png" sizes="64x64" href="./favicon.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
-  <link rel="stylesheet" href="./style.css?v=14" />
+  <link rel="stylesheet" href="./style.css?v=15" />
   <script type="importmap">
     {
       "imports": {
@@ -22,29 +22,36 @@
   <div class="app">
     <div id="viewport" class="viewport"></div>
 
-    <!-- Top-Left: Calm Brand + Warhead Picker + Links -->
+    <!-- Top-Left: Calm Brand + Warhead Picker + Medium Switcher + Links -->
     <header class="floating-top-left glass">
-      <div class="title-group">
-        <h1>Shockwave</h1>
+      <div class="header-main-row">
+        <div class="title-group">
+          <h1>Shockwave</h1>
+        </div>
+        <button id="type-picker-btn" class="picker-trigger" type="button" aria-expanded="false" aria-haspopup="listbox">
+          <span id="type-picker-dot" class="dot" aria-hidden="true"></span>
+          <span id="type-picker-name">Thermobaric</span>
+          <svg class="ui-icon picker-chev" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4.5 6.25L8 9.75L11.5 6.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
+        <div class="medium-seg header-medium-seg" role="group" aria-label="Surface medium">
+          <button class="surf-btn active" type="button" data-surf="0">Sea</button>
+          <button class="surf-btn" type="button" data-surf="1">Land</button>
+          <button class="surf-btn" type="button" data-surf="2">Midair</button>
+        </div>
+        <button id="links-menu-btn" class="links-trigger" type="button" aria-expanded="false" aria-haspopup="menu" aria-controls="links-portal-menu" aria-label="Links: iddictive.us and GitHub" title="iddictive.us &amp; GitHub">
+          <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <circle cx="8" cy="8" r="5.75" stroke="currentColor" stroke-width="1.35" />
+            <ellipse cx="8" cy="8" rx="2.7" ry="5.75" stroke="currentColor" stroke-width="1.25" />
+            <path d="M2.5 8H13.5" stroke="currentColor" stroke-width="1.25" />
+          </svg>
+          <span class="links-label">iddictive</span>
+          <svg class="ui-icon links-chev" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+            <path d="M4.5 6.25L8 9.75L11.5 6.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
       </div>
-      <button id="type-picker-btn" class="picker-trigger" type="button" aria-expanded="false" aria-haspopup="listbox">
-        <span id="type-picker-dot" class="dot" aria-hidden="true"></span>
-        <span id="type-picker-name">Thermobaric</span>
-        <svg class="ui-icon picker-chev" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <path d="M4.5 6.25L8 9.75L11.5 6.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-        </svg>
-      </button>
-      <button id="links-menu-btn" class="links-trigger" type="button" aria-expanded="false" aria-haspopup="menu" aria-controls="links-portal-menu" aria-label="Links: iddictive.us and GitHub" title="iddictive.us &amp; GitHub">
-        <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <circle cx="8" cy="8" r="5.75" stroke="currentColor" stroke-width="1.35" />
-          <ellipse cx="8" cy="8" rx="2.7" ry="5.75" stroke="currentColor" stroke-width="1.25" />
-          <path d="M2.5 8H13.5" stroke="currentColor" stroke-width="1.25" />
-        </svg>
-        <span class="links-label">iddictive</span>
-        <svg class="ui-icon links-chev" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-          <path d="M4.5 6.25L8 9.75L11.5 6.25" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
-        </svg>
-      </button>
     </header>
 
     <!-- Mobile Live Telemetry Bar (<= 900px) -->
@@ -72,7 +79,7 @@
             <path d="M5.75 3.75V12.25M10.25 3.75V12.25" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
           </svg>
         </button>
-        <button id="btn-mobile-aim" class="icon-btn mobile-only" type="button" title="Tap sea or cliff to strike">
+        <button id="btn-mobile-aim" class="icon-btn mobile-only" type="button" title="Tap sea, land, or sky to strike">
           <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
             <circle cx="8" cy="8" r="4.25" stroke="currentColor" stroke-width="1.4" />
             <path d="M8 2V4.25M8 11.75V14M2 8H4.25M11.75 8H14" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
@@ -112,12 +119,7 @@
 
       <div id="controls-stack" class="controls-stack">
         <div class="control-group">
-          <div class="group-label">Medium</div>
-          <div class="seg-group surface-pills" role="group" aria-label="Surface medium">
-            <button class="surf-btn active" type="button" data-surf="0">Sea</button>
-            <button class="surf-btn" type="button" data-surf="1">Cliff</button>
-            <button class="surf-btn" type="button" data-surf="2">Midair</button>
-          </div>
+          <div class="group-label">Ordnance</div>
           <div class="slider-grid">
             <label class="slider-row" id="row-tier" hidden>
               <div class="slider-meta"><span>Yield tier</span><output id="val-tier">1×</output></div>
@@ -186,7 +188,7 @@
             </label>
             <label class="toggle-tile">
               <input id="ctrl-cliff" type="checkbox" checked />
-              <span class="toggle-ui"><span>Coast cliff</span><span class="toggle-switch" aria-hidden="true"></span></span>
+              <span class="toggle-ui"><span>Landmarks</span><span class="toggle-switch" aria-hidden="true"></span></span>
             </label>
             <label class="toggle-tile">
               <input id="ctrl-wire" type="checkbox" />
@@ -230,11 +232,11 @@
             <span id="hud-time" class="telem-val">0.00 / 14.00 s</span>
           </div>
           <div class="telem-item">
-            <span class="telem-label">Wave front</span>
+            <span class="telem-label" id="hud-wfront-label">Wave front</span>
             <span id="hud-wfront" class="telem-val">0.0 m</span>
           </div>
           <div class="telem-item">
-            <span class="telem-label">Peak / cavity</span>
+            <span class="telem-label" id="hud-height-label">Peak / cavity</span>
             <span id="hud-height" class="telem-val">0.00 m</span>
           </div>
           <div class="telem-item">
@@ -244,7 +246,7 @@
         </div>
         <div class="charts-well">
           <div class="chart-box">
-            <div class="chart-head"><span>Radial wave h(r)</span><span id="chart-wave-max" class="chart-max">±3.0 m</span></div>
+            <div class="chart-head"><span id="chart-wave-title">Radial wave h(r)</span><span id="chart-wave-max" class="chart-max">±3.0 m</span></div>
             <canvas id="chart-wave" width="184" height="52"></canvas>
           </div>
           <div class="chart-box">
@@ -316,6 +318,6 @@
     <div id="copy-toast" class="portal-toast glass" role="status" aria-live="polite" hidden>Copied C++20 snippet</div>
   </div>
 
-  <script type="module" src="./app.js?v=15"></script>
+  <script type="module" src="./app.js?v=16"></script>
 </body>
 </html>

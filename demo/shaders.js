@@ -848,6 +848,7 @@ vec2 nuclearField(vec3 q, float age, vec4 variant, float surface) {
   float stemMask = 0.0;
   float skirtMask = 0.0;
   float stemErode = 1.0;
+  float wilsonMask = 0.0;
   if (surface < 1.5) {
     bool water = surface < 0.5;
     float together = smoothstep(0.10, 1.05, safeAge);
@@ -855,7 +856,7 @@ vec2 nuclearField(vec3 q, float age, vec4 variant, float surface) {
     float pinch = smoothstep(1.85, 5.40, safeAge);
     float wakeBottom = mix(-0.02, max(0.08, height * 0.36), pinch);
     float wakeT = saturate((qs.y - wakeBottom) / max(crownY - wakeBottom, 0.14));
-    float baseFlare = (1.0 - smoothstep(0.0, water ? 0.30 : 0.22, max(qs.y, 0.0))) * (water ? 0.26 : 0.16) * growth * (1.0 - pinch * 0.85);
+    float baseFlare = (1.0 - smoothstep(0.0, water ? 0.30 : 0.36, max(qs.y, 0.0))) * (water ? 0.26 : 0.38) * growth * (1.0 - pinch * (water ? 0.85 : 0.62));
     float stemProfile = mix(1.0 - 0.14 * sin(wakeT * 3.14159), 0.38 + 0.62 * pow(wakeT, 0.85), pinch);
     float stemR = (0.14 + 0.08 * wakeT) * stemProfile * (0.72 + 0.32 * growth) + baseFlare;
     vec2 sway = vec2(sin(qs.y * 2.6 - safeAge * 0.45 + variant.y * 6.28), cos(qs.y * 3.2 - safeAge * 0.36 + variant.z * 6.28)) * (0.045 + 0.04 * pinch);
@@ -863,14 +864,37 @@ vec2 nuclearField(vec3 q, float age, vec4 variant, float surface) {
     cloud = mix(ball, softUnion(airCloud, stem, 0.18), smoothstep(0.14, 0.85, safeAge));
 
     float lowerStemBand = smoothstep(wakeBottom - 0.10, wakeBottom + 0.15, qs.y) * (1.0 - smoothstep(crownY - 0.55, crownY - 0.10, qs.y));
-    stemErode = 1.0 - pinch * lowerStemBand * (1.0 - smoothstep(0.0, 0.65, wakeT)) * (0.48 + 0.52 * (1.0 - billow));
+    stemErode = 1.0 - pinch * lowerStemBand * (1.0 - smoothstep(0.0, 0.65, wakeT)) * (water ? 0.48 + 0.52 * (1.0 - billow) : 0.30 + 0.40 * (1.0 - billow));
 
-    float surgeSpread = 0.28 + growth * 0.60 + 0.16 * pow(safeAge, 0.82);
-    float surgeH = (0.14 + 0.055 * growth) * (1.0 - 0.45 * smoothstep(2.4, 6.2, safeAge));
-    float surgeFade = 1.0 - smoothstep(2.8, 6.8, safeAge);
-    float surgeDist = length(vec2((radial - surgeSpread * 0.50) / max(surgeSpread * 0.46, 0.1), (qs.y - 0.04) / max(surgeH, 0.04))) - 1.0;
-    skirtMask = (1.0 - smoothstep(-0.18, 0.22, surgeDist + churn * 0.52)) * smoothstep(0.08, 0.55, safeAge) * smoothstep(-0.02, 0.04, contactPt.y) * surgeFade;
+    // Sea: compact whitewater-mist collar. Land: wide, tall continental base-surge dust skirt.
+    float surgeSpread = water
+      ? (0.28 + growth * 0.60 + 0.16 * pow(safeAge, 0.82))
+      : (0.36 + growth * 0.90 + 0.30 * pow(safeAge, 0.84));
+    float surgeH = water
+      ? (0.14 + 0.055 * growth) * (1.0 - 0.45 * smoothstep(2.4, 6.2, safeAge))
+      : (0.24 + 0.125 * growth) * (1.0 - 0.28 * smoothstep(3.4, 7.6, safeAge));
+    float surgeFade = water
+      ? (1.0 - smoothstep(2.8, 6.8, safeAge))
+      : (1.0 - smoothstep(4.2, 8.8, safeAge));
+    float surgeCenterY = water ? 0.04 : 0.095;
+    float surgeDist = length(vec2((radial - surgeSpread * 0.52) / max(surgeSpread * (water ? 0.46 : 0.52), 0.1), (qs.y - surgeCenterY) / max(surgeH, 0.04))) - 1.0;
+    float surgeLobe = water ? churn * 0.52 : churn * 0.64;
+    skirtMask = (1.0 - smoothstep(-0.22, 0.24, surgeDist + surgeLobe)) * smoothstep(0.06, 0.48, safeAge) * smoothstep(-0.02, 0.05, contactPt.y) * surgeFade;
+    if (!water) {
+      // Secondary rolling outer dust apron outrunning the main surge torus
+      float apronDist = length(vec2((radial - surgeSpread * 0.86) / max(surgeSpread * 0.34, 0.1), (qs.y - 0.05) / max(surgeH * 0.62, 0.04))) - 1.0;
+      float apronMask = (1.0 - smoothstep(-0.18, 0.26, apronDist + churn * 0.58)) * smoothstep(0.18, 0.72, safeAge) * smoothstep(-0.02, 0.04, contactPt.y) * surgeFade;
+      skirtMask = max(skirtMask, apronMask * 0.92);
+    }
     stemMask = smoothstep(wakeBottom + 0.04, wakeBottom + 0.42, qs.y) * (1.0 - smoothstep(height - 0.18, height + 0.18, qs.y));
+
+    // Subtle high-altitude Wilson moisture condensation cap hovering just above the anvil dome on land
+    if (!water) {
+      float wY = capY - (crownH * 0.94 + 0.08);
+      float wR = radial / max(spread * 0.96, 0.16);
+      float wBand = exp(-pow(wY / 0.085, 2.0)) * (1.0 - smoothstep(0.68, 1.08, wR));
+      wilsonMask = wBand * smoothstep(0.45, 1.35, safeAge) * (1.0 - smoothstep(3.8, 7.6, safeAge)) * smoothstep(0.24, 0.70, billow);
+    }
   }
 
   float disperse = 1.0 - smoothstep(6.2, 9.6, safeAge);
@@ -878,15 +902,18 @@ vec2 nuclearField(vec3 q, float age, vec4 variant, float surface) {
   float edgeWidth = mix(0.092, 0.148, saturate(safeAge * 0.14));
   float density = 1.0 - smoothstep(-edgeWidth, edgeWidth * 1.15, sdf);
   density *= smoothstep(0.18, 0.66, billow + 0.10) * 2.15 * clamp(stemErode, 0.0, 1.0);
-  density = max(density, skirtMask * (0.38 + 0.52 * billow) * smoothstep(0.32, 0.72, billow) * disperse);
+  float skirtGain = (surface > 0.5 && surface < 1.5) ? 1.85 : 1.0;
+  density = max(density, skirtMask * skirtGain * (0.48 + 0.58 * billow) * smoothstep(0.24, 0.68, billow) * disperse);
+  density = max(density, wilsonMask * 0.72 * disperse);
 
-  float collarFade = 1.0 - smoothstep(2.6, 5.8, safeAge);
-  float collarBand1 = exp(-pow((qs.y - (height * 0.36 + 0.14)) / 0.17, 2.0)) * smoothstep(0.12, 0.36, radial) * (1.0 - smoothstep(0.34, 0.74, radial));
-  float collarBand2 = exp(-pow((qs.y - (height * 0.64 + 0.08)) / 0.22, 2.0)) * smoothstep(0.12, 0.40, radial) * (1.0 - smoothstep(0.38, 0.80, radial));
-  float collarWisp = max(collarBand1, collarBand2 * 0.85) * smoothstep(0.26, 0.74, billow) * smoothstep(0.4, 1.3, safeAge) * collarFade;
-  density = max(density, collarWisp * 1.45 * disperse);
-
+  float collarBand1 = 0.0;
+  float collarBand2 = 0.0;
   if (surface < 1.5) {
+    float collarFade = 1.0 - smoothstep(2.6, 5.8, safeAge);
+    collarBand1 = exp(-pow((qs.y - (height * 0.36 + 0.14)) / 0.17, 2.0)) * smoothstep(0.12, 0.36, radial) * (1.0 - smoothstep(0.34, 0.74, radial));
+    collarBand2 = exp(-pow((qs.y - (height * 0.64 + 0.08)) / 0.22, 2.0)) * smoothstep(0.12, 0.40, radial) * (1.0 - smoothstep(0.38, 0.80, radial));
+    float collarWisp = max(collarBand1, collarBand2 * 0.85) * smoothstep(0.26, 0.74, billow) * smoothstep(0.4, 1.3, safeAge) * collarFade;
+    density = max(density, collarWisp * 1.45 * disperse);
     density *= smoothstep(-0.03, 0.04, contactPt.y + (billow - 0.5) * 0.05);
   }
   density *= smoothstep(0.0, 0.04, safeAge) * disperse;
@@ -901,8 +928,9 @@ vec2 nuclearField(vec3 q, float age, vec4 variant, float surface) {
   float earlyFlash = exp(-safeAge * 1.35) * depthInside;
 
   float heatGeom = max(max(capCore * 1.22, underBell * 1.18), max(throatCore * 0.92, earlyFlash * 1.55));
-  float notSkirt = 1.0 - smoothstep(0.20, 0.02, qs.y) * smoothstep(0.24, 0.48, radial);
-  float fireMask = heatGeom * notSkirt * (1.0 - outerRimCool * 0.85) * (0.14 + 1.08 * innerCrevice + 0.36 * depthInside);
+  float notSkirt = surface < 1.5 ? (1.0 - smoothstep(0.34, 0.04, qs.y) * smoothstep(0.22, 0.48, radial)) : 1.0;
+  float notWilson = 1.0 - clamp(wilsonMask * 1.8, 0.0, 1.0);
+  float fireMask = heatGeom * notSkirt * notWilson * (1.0 - outerRimCool * 0.85) * (0.14 + 1.08 * innerCrevice + 0.36 * depthInside);
   float temp = fireMask * (2.55 * exp(-safeAge * 0.30) + 0.45 * exp(-safeAge * 0.10));
   return vec2(density, temp);
 }
@@ -917,9 +945,13 @@ float nuclearCoarseDist(vec3 p, float safeAge, float dynGrowth, float dynHeight,
   float dBall = length(vec3(qxz.x, p.y - 0.38 * dynGrowth, qxz.y)) - (0.65 + dynGrowth * 0.96);
   float d = min(dCap, dBall);
   if (surface < 1.5) {
-    float dStem = max(r - (0.86 + dynGrowth * 0.25), max(-0.08 - p.y, p.y - (dynHeight + 0.35)));
-    float surgeR = 0.78 + dynGrowth * 0.75 + 0.18 * pow(safeAge, 0.82);
-    float dSkirt = max(r - surgeR, max(-0.08 - p.y, p.y - 0.52));
+    bool land = surface > 0.5;
+    float dStem = max(r - (0.86 + dynGrowth * 0.32), max(-0.08 - p.y, p.y - (dynHeight + 0.45)));
+    float surgeR = land
+      ? (1.05 + dynGrowth * 1.38 + 0.36 * pow(safeAge, 0.84))
+      : (0.78 + dynGrowth * 0.75 + 0.18 * pow(safeAge, 0.82));
+    float surgeMaxY = land ? 0.88 : 0.52;
+    float dSkirt = max(r - surgeR, max(-0.08 - p.y, p.y - surgeMaxY));
     d = min(d, min(dStem, dSkirt));
   }
   return d;
@@ -945,10 +977,14 @@ void main() {
   float dynHeight = 0.24 + 1.20 * pow(safeAge, 0.72);
   float dynSpread = 0.20 + dynGrowth * 1.08 + 0.19 * pow(safeAge, 0.86);
   vec2 windDir = normalize(vec2(0.86, 0.51));
-  float minY = uSurface > 1.5 ? -1.5 : -0.06;
-  float maxY = min(6.40, dynHeight + dynSpread * 0.90 + 0.65);
+  bool isLand = (uSurface > 0.5 && uSurface < 1.5);
+  bool isAir = (uSurface > 1.5);
+  float minY = isAir ? -1.65 : -0.06;
+  float maxY = min(6.40, dynHeight + dynSpread * 0.90 + 0.72);
   vec2 maxWind = windDir * (0.042 * maxY * pow(safeAge, 0.92));
-  float padR = min(3.45, dynSpread * 1.22 + 0.68);
+  float padR = isLand
+    ? min(4.35, max(dynSpread * 1.24 + 0.72, 1.05 + dynGrowth * 1.38 + 0.38 * pow(safeAge, 0.84)))
+    : min(3.45, dynSpread * 1.22 + 0.68);
   vec3 boxLo = vec3(min(0.0, maxWind.x) - padR, minY, min(0.0, maxWind.y) - padR);
   vec3 boxHi = vec3(max(0.0, maxWind.x) + padR, maxY, max(0.0, maxWind.y) + padR);
 
@@ -1009,16 +1045,53 @@ void main() {
       float dCore = nuclearField(p + toCore * 0.13, uAge, variant, uSurface).x;
       float coreBounce = exp(-dCore * 2.4) * exp(-length(p - coreCenter) * 1.80) * exp(-uAge * 0.25);
 
-      // Plush rolling pyrocumulus soot: deep dark charcoal crevices + soft warm-lit storm-sun cloud tops
-      float isMist = (1.0 - smoothstep(0.05, 0.22, p.y)) * smoothstep(0.26, 0.56, length(p.xz));
-      float topCrown = smoothstep(1.4, 2.75, p.y);
-      vec3 sootShadow = mix(vec3(0.009, 0.011, 0.015), vec3(0.11, 0.15, 0.20), isMist);
-      vec3 sootLit    = mix(vec3(0.135, 0.145, 0.168), vec3(0.42, 0.49, 0.58), isMist);
-      sootLit = mix(sootLit, vec3(0.225, 0.235, 0.258), topCrown * 0.55);
-      vec3 sootCol    = mix(sootShadow, sootLit, clamp(sunVis * 0.88 + 0.12 * saturate(p.y * 0.36) * powder, 0.0, 1.0));
+      // Surface-specific pyrocumulus soot & base-surge material palette (mirrors land_interaction.hpp)
+      float lightW = clamp(sunVis * 0.88 + 0.12 * saturate((p.y + (isAir ? 1.0 : 0.0)) * 0.36) * powder, 0.0, 1.0);
+      vec3 sootCol;
+      vec3 internalFireLight;
 
-      // Intense inner molten orange-amber bounce illuminating underside bell & stem crevices
-      vec3 internalFireLight = vec3(2.65, 0.44, 0.022) * coreBounce * (1.0 - isMist * 0.92) * (0.42 + 0.58 * (1.0 - saturate(p.y * 0.36)));
+      if (isAir) {
+        // High-altitude airburst: clean stemless cool-charcoal -> silver-white anvil cap
+        vec3 airShadow = vec3(0.020, 0.022, 0.028);
+        vec3 airLit    = vec3(0.36, 0.37, 0.40);
+        float topSheen = smoothstep(0.6, 2.2, p.y);
+        airLit = mix(airLit, vec3(0.43, 0.44, 0.47), topSheen * 0.45);
+        sootCol = mix(airShadow, airLit, lightW);
+        internalFireLight = vec3(2.85, 0.62, 0.048) * coreBounce * (0.45 + 0.55 * (1.0 - saturate(p.y * 0.34)));
+      } else if (isLand) {
+        // Continental ground detonation: thick ochre-umber base-surge dust skirt,
+        // warm brown-charcoal lower stem -> ash-grey/slate anvil cap + subtle Wilson cap.
+        float dustBand = 1.0 - smoothstep(0.08, 0.62, p.y);
+        float radialXZ = length(p.xz);
+        float isDustSkirt = dustBand * smoothstep(0.18, 0.58, radialXZ);
+        float stemDust = 1.0 - smoothstep(0.25, 1.85, p.y);
+        float topCrown = smoothstep(dynHeight + 0.10, dynHeight + 0.68, p.y);
+        float wilsonTint = smoothstep(dynHeight + 0.38, dynHeight + 0.72, p.y) * (1.0 - smoothstep(dynSpread * 0.55, dynSpread * 1.05, radialXZ));
+
+        vec3 baseShadow = mix(vec3(0.015, 0.015, 0.018), vec3(0.018, 0.014, 0.010), stemDust);
+        vec3 baseLit    = mix(vec3(0.22, 0.21, 0.215), vec3(0.26, 0.21, 0.16), stemDust);
+        vec3 dustShadow = vec3(0.042, 0.032, 0.022);
+        vec3 dustLit    = vec3(0.36, 0.27, 0.19);
+        vec3 sootShadow = mix(baseShadow, dustShadow, isDustSkirt);
+        vec3 sootLit    = mix(baseLit, dustLit, isDustSkirt);
+        sootLit = mix(sootLit, vec3(0.34, 0.34, 0.35), wilsonTint * 0.68);
+        sootLit = mix(sootLit, vec3(0.27, 0.255, 0.24), topCrown * (1.0 - wilsonTint) * 0.45);
+        sootCol = mix(sootShadow, sootLit, lightW);
+
+        // Warm earthen bounce underneath cloud base & sunlit dust apron
+        float earthBounce = (1.0 - smoothstep(0.0, 1.45, p.y)) * (0.28 + 0.72 * sunVis);
+        sootCol += vec3(0.11, 0.070, 0.038) * earthBounce * (0.35 + 0.65 * stemDust);
+        internalFireLight = vec3(2.85, 0.52, 0.026) * coreBounce * (1.0 - isDustSkirt * 0.86) * (0.45 + 0.55 * (1.0 - saturate(p.y * 0.34)));
+      } else {
+        // Sea detonation: crisp maritime slate anvil + whitewater-mist skirt
+        float isMist = (1.0 - smoothstep(0.05, 0.22, p.y)) * smoothstep(0.26, 0.56, length(p.xz));
+        float topCrown = smoothstep(1.4, 2.75, p.y);
+        vec3 sootShadow = mix(vec3(0.009, 0.011, 0.015), vec3(0.11, 0.15, 0.20), isMist);
+        vec3 sootLit    = mix(vec3(0.135, 0.145, 0.168), vec3(0.42, 0.49, 0.58), isMist);
+        sootLit = mix(sootLit, vec3(0.225, 0.235, 0.258), topCrown * 0.55);
+        sootCol = mix(sootShadow, sootLit, lightW);
+        internalFireLight = vec3(2.65, 0.44, 0.022) * coreBounce * (1.0 - isMist * 0.92) * (0.42 + 0.58 * (1.0 - saturate(p.y * 0.36)));
+      }
 
       // Direct blackbody emission inside core, crevices, underside bell & throat
       vec3 emission = vec3(0.0);
@@ -1097,6 +1170,7 @@ void main() {
   float width = max(uBandWidth, 0.045);
   bool isSurface = uSurface < 1.5;
   bool onWater = uSurface < 0.5;
+  bool onLand = (uSurface > 0.5 && uSurface < 1.5);
 
   float hVal = fract(sin(uSeed * 12.9898 + 78.233) * 43758.5453);
   vec4 variant = fract(sin(vec4(hVal, hVal + 1.3, hVal + 2.7, hVal + 4.1)) * 43758.5453);
@@ -1197,8 +1271,8 @@ void main() {
   //    (Corsairs phonkPressureField: translucent maritime vapor ONLY in the
   //    low-pressure trough behind the front — ZERO self-illuminated glow!)
   // --------------------------------------------------------------------------
-  float outerR = front + width * 0.65;
-  float innerR = max(0.0, front - width * 1.25);
+  float outerR = front + width * (onLand ? 0.85 : 0.65);
+  float innerR = max(0.0, front - width * (onLand ? 1.85 : 1.25));
   vec2 outerHit = intersectSphereShell(origin, ray, outerR);
 
   vec4 haze = vec4(0.0);
@@ -1237,6 +1311,7 @@ void main() {
 
       float trans = 1.0;
       vec3 hazeCol = vec3(0.0);
+      float ringWeightMax = 0.0;
       const int SHELL_STEPS = 10;
 
       for (int seg = 0; seg < 2; ++seg) {
@@ -1274,9 +1349,9 @@ void main() {
           // Keep dew-point strata patchy across flanks rather than painting a uniform cap on the crown
           float zenithRelief = 1.0 - 0.58 * pow(clamp(domeDir.y, 0.0, 1.0), 2.2);
           float vaporVeil = wakeBand * altBands * patchMask * zenithRelief * (0.18 + 0.82 * fresnel) * 0.68;
-          float domeDensity = vaporVeil * domeMask * (onWater ? 0.85 : 1.0);
+          float domeDensity = vaporVeil * domeMask * (onWater ? 0.85 : onLand ? 0.62 : 1.0);
 
-          // Water-only surface Mach-stem spray/mist collar hugging sea level
+          // Surface Mach-stem ring: cool whitewater mist on Sea, thick rolling ochre-ash dust curtain on Land, none in Air.
           float ringDensity = 0.0;
           vec3 ringNormal = domeDir;
           if (onWater && p.y < width * 0.55) {
@@ -1286,19 +1361,39 @@ void main() {
             ringDensity = collarBand * (1.0 - smoothstep(0.01, 0.44 * width, p.y)) * smoothstep(-0.008, 0.045, p.y) * collarTex * (0.25 + 0.75 * patchMask) * 0.92;
             vec2 axisXZ = p.xz / max(radialXZ, 0.001);
             ringNormal = normalize(vec3(axisXZ.x * 0.85, 0.52, axisXZ.y * 0.85));
+          } else if (onLand && p.y < width * 1.15) {
+            float radialXZ = length(p.xz);
+            // Steep front dust wall + wide trailing rolling dust wake behind the shock
+            float frontQ = (radialXZ - perturbedFront) / (width * 0.38);
+            float wakeQ = (radialXZ - (perturbedFront - width * 0.72)) / (width * 0.88);
+            float dustBand = radialXZ < perturbedFront
+              ? max(exp(-frontQ * frontQ * 1.4), exp(-wakeQ * wakeQ) * 0.88)
+              : exp(-frontQ * frontQ * 3.4);
+            float billowTex = fbm3Smooth(vec3(p.x * 2.2, p.y * 3.1 - uAge * 0.35, p.z * 2.2) / max(width, 0.12) + variant.xyz * 4.0, uNoiseTex);
+            float dustClump = smoothstep(0.20, 0.76, billowTex);
+            float heightEnv = (1.0 - smoothstep(0.18 * width, 1.05 * width, p.y)) * smoothstep(-0.015, 0.05, p.y);
+            ringDensity = dustBand * heightEnv * dustClump * (0.45 + 0.55 * humidity) * 3.10;
+            vec2 axisXZ = p.xz / max(radialXZ, 0.001);
+            ringNormal = normalize(vec3(axisXZ.x * 0.72, 0.69, axisXZ.y * 0.72));
           }
 
           float dens = max(domeDensity, ringDensity);
           if (dens > 0.001) {
-            float alpha = (1.0 - exp(-dens * stepLen / width * 0.52)) * depthFade;
+            float optK = (onLand && ringDensity > domeDensity) ? 0.92 : 0.52;
+            float alpha = (1.0 - exp(-dens * stepLen / width * optK)) * depthFade;
             if (alpha > 0.0005) {
               float ringWeight = ringDensity / (ringDensity + domeDensity + 1e-5);
+              if (onLand) ringWeightMax = max(ringWeightMax, ringWeight);
               vec3 nrm = normalize(mix(domeDir, ringNormal, ringWeight));
-              // Strictly cool storm-sky ambient/sun scattering (linear HDR <= 0.25, ZERO self-glow!)
               float sunLit = 0.35 + 0.65 * saturate(dot(nrm, lightDir) * 0.5 + 0.5);
+              // Cool maritime vapor dome vs warm ochre-ash earthen dust Mach-stem ring (zero cyan tint on land dust!)
               vec3 mistShadow = vec3(0.042, 0.058, 0.080);
               vec3 mistLit    = vec3(0.185, 0.240, 0.305);
-              vec3 vaporCol   = mix(mistShadow, mistLit, sunLit);
+              vec3 domeCol    = mix(mistShadow, mistLit, sunLit);
+              vec3 dustShadow = vec3(0.068, 0.050, 0.036);
+              vec3 dustLit    = vec3(0.38, 0.29, 0.20);
+              vec3 ringCol    = onLand ? mix(dustShadow, dustLit, sunLit) : domeCol;
+              vec3 vaporCol   = mix(domeCol, ringCol, ringWeight);
               hazeCol += trans * vaporCol * alpha;
               trans *= 1.0 - alpha;
             }
@@ -1307,8 +1402,9 @@ void main() {
       }
 
       float rawHazeA = 1.0 - trans;
-      float hazeLimit = rawHazeA > 0.001 ? inversesqrt(1.0 + (rawHazeA / 0.24) * (rawHazeA / 0.24)) : 0.0;
-      float hazeFade = fade * (0.30 + 0.70 * exp(-uAge * 0.55));
+      float capA = onLand ? mix(0.24, 0.62, ringWeightMax) : 0.24;
+      float hazeLimit = rawHazeA > 0.001 ? inversesqrt(1.0 + (rawHazeA / capA) * (rawHazeA / capA)) : 0.0;
+      float hazeFade = fade * (0.30 + 0.70 * exp(-uAge * (onLand ? 0.38 : 0.55)));
       haze = vec4(hazeCol, rawHazeA) * (hazeLimit * hazeFade);
     }
   }
@@ -1491,18 +1587,21 @@ vec4 evalCumulativeJet(vec3 origin, vec3 ray, float stopNorm, float age, float l
         float breachFlash = exp(-breachDist * breachDist * 22.0) * (flash * 1.2 + jetLife * 0.95);
 
         // Vivid electric cyan-white HDR plasma (ZERO flat white blob!)
-        vec3 coreCol   = vec3(3.2, 8.8, 15.0);
+        vec3 coreCol   = vec3(2.8, 7.6, 13.5);
         vec3 sheathCol = vec3(0.14, 1.85, 6.80);
-        vec3 flashCol  = vec3(4.2, 9.2, 14.5);
+        vec3 flashCol  = vec3(2.8, 6.2, 10.0);
 
-        float emitD = coreLance * 6.5 + ionizedSheath * 2.4 + breachFlash * 4.2;
-        sampleRad += (coreCol * coreLance * (5.2 + 3.4 * machWave)
-                   +  sheathCol * ionizedSheath * 2.2
-                   +  flashCol * breachFlash * 3.4);
+        float emitD = coreLance * 6.5 + ionizedSheath * 2.4 + breachFlash * 3.1;
+        sampleRad += (coreCol * coreLance * (4.5 + 3.8 * machWave)
+                   +  sheathCol * ionizedSheath * 1.9
+                   +  flashCol * breachFlash * 1.95);
         sampleDens += emitD;
       }
 
-      // 2) Tall, slender, ragged feathery whitewater spray crown (keeps camera view of plasma lance open!)
+      // 2) Surface-differentiated impact plume:
+      //    Sea = feathery whitewater spray crown with cyan glow
+      //    Land = violent dark basalt/ochre dirt crater cone + molten amber-copper slag breach glow
+      //    Air = clean stemless flak-smoke pinch around s ~ 0 (zero ground crown)
       if (water && plumeLife > 0.002 && p.y > -0.02 && p.y < 1.65) {
         float xzR = length(p.xz);
         float hFrac = clamp(p.y / (0.62 + 0.85 * smoothstep(0.02, 0.45, age)), 0.0, 1.35);
@@ -1527,6 +1626,52 @@ vec4 evalCumulativeJet(vec3 origin, vec3 ray, float stopNorm, float age, float l
                         + vec3(0.18, 0.95, 2.25) * plasmaGlow * 0.65;
           sampleRad += sprayCol * sprayDens;
           sampleDens += sprayDens;
+        }
+      } else if (!water && !air && plumeLife > 0.002 && p.y > -0.02 && p.y < 1.85) {
+        float xzR = length(p.xz);
+        float hFrac = clamp(p.y / (0.72 + 0.95 * smoothstep(0.02, 0.50, age)), 0.0, 1.35);
+        float coneRadius = 0.12 + 0.29 * hFrac + 0.15 * smoothstep(0.04, 0.65, age);
+        float shellThick = 0.10 + 0.13 * hFrac;
+        float crownDist = abs(xzR - coneRadius) / shellThick;
+        float vMask = smoothstep(0.0, 0.05, p.y) * (1.0 - smoothstep(0.54, 1.18, hFrac));
+
+        vec3 dPos = curlWarp3(p * 1.95 - vec3(0.0, age * 1.4, 0.0), uNoiseTex, 0.42);
+        float dirtNoise = billowFbm3(dPos * 1.55, uNoiseTex);
+        float ang = atan(p.z, p.x);
+        float clods = 0.52 + 0.48 * sin(ang * 9.0 + dirtNoise * 4.1) * cos(ang * 6.0 - age * 1.8);
+        float coneEdge = exp(-crownDist * crownDist * 2.2) * vMask * smoothstep(0.20, 0.76, clods);
+        // Ground-hugging ochre dust apron around the bedrock crater rim
+        float apronR = (0.34 + 0.58 * smoothstep(0.04, 0.85, age));
+        float apron = exp(-pow((xzR - apronR * 0.72) / max(apronR * 0.55, 0.12), 2.0)) * (1.0 - smoothstep(0.02, 0.34, p.y)) * smoothstep(-0.01, 0.04, p.y);
+        float dirtDens = (coneEdge * smoothstep(0.24, 0.74, dirtNoise) * 3.10 + apron * smoothstep(0.26, 0.76, dirtNoise) * 1.95) * plumeLife;
+
+        // Blistering molten amber-copper slag/spall breach glow at the crater throat
+        float throatDist = length(vec3(p.xz * 1.35, max(0.0, p.y) * 1.95));
+        float spallHeat = exp(-throatDist * throatDist * 7.5) * (0.35 + 0.65 * (1.0 - smoothstep(0.15, 1.35, age))) * (0.55 + 0.45 * (1.0 - dirtNoise));
+
+        if (dirtDens > 0.004 || spallHeat > 0.02) {
+          float sunLit = 0.25 + 0.75 * saturate(dot(normalize(p + vec3(0.0, 0.25, 0.0)), sunDir) * 0.5 + 0.5);
+          // Dark basalt/ochre rock-dust column (land_interaction.hpp FocusedJet × Land)
+          vec3 basaltCol = mix(vec3(0.018, 0.015, 0.012), vec3(0.27, 0.22, 0.175), sunLit);
+          vec3 dustCol   = mix(vec3(0.036, 0.028, 0.020), vec3(0.35, 0.28, 0.20), sunLit);
+          vec3 rockCol   = mix(basaltCol, dustCol, saturate(apron * 1.4 + hFrac * 0.35));
+          // Copper-amber molten slag throat lighting + direct incandescent core
+          vec3 slagGlow  = vec3(5.8, 1.65, 0.18) * spallHeat * 1.35 + vec3(8.2, 3.2, 0.48) * pow(spallHeat, 2.2) * 1.15;
+          float dEff = dirtDens + spallHeat * 1.35;
+          sampleRad += rockCol * dirtDens + slagGlow * max(dirtDens * 0.55, spallHeat * 1.15);
+          sampleDens += dEff;
+        }
+      } else if (air && plumeLife > 0.002) {
+        float pinchDist = length(vec3(px * 1.4, py * 1.4, s * 1.1));
+        float pNoise = billowFbm3(curlWarp3(p * 2.1, uNoiseTex, 0.32) * 1.5, uNoiseTex);
+        float pinchSmoke = exp(-pinchDist * pinchDist * 2.8) * smoothstep(0.28, 0.78, pNoise) * plumeLife * 1.45;
+        if (pinchSmoke > 0.004) {
+          float sunLit = 0.35 + 0.65 * saturate(dot(normalize(p + vec3(0.0, 0.2, 0.0)), sunDir) * 0.5 + 0.5);
+          float ionGlow = exp(-pinchDist * 3.0) * jetLife;
+          vec3 airSmoke = mix(vec3(0.018, 0.022, 0.030), vec3(0.32, 0.36, 0.42), sunLit)
+                        + vec3(0.35, 0.62, 0.88) * ionGlow * 0.90;
+          sampleRad += airSmoke * pinchSmoke;
+          sampleDens += pinchSmoke;
         }
       }
 
@@ -1565,6 +1710,7 @@ void main() {
   bool isCluster = uWarhead > 1.5 && uWarhead < 2.5;
   bool isIncendiary = uWarhead > 3.5 && uWarhead < 4.5;
   bool isThermo = uWarhead > 5.5 && uWarhead < 6.5;
+  bool land = !water && !air;
 
   float flameEnd = isIncendiary ? 2.85 : isThermo ? 2.35 : isCluster ? 0.78 : 1.15;
   float smokeFadeStart = isIncendiary ? 7.2 : isThermo ? 6.4 : isCluster ? 2.8 : 4.6;
@@ -1589,7 +1735,9 @@ void main() {
   vec3 side = vec3(-sa, 0.0, ca);
   vec3 noiseOff = vec3(fract(uSeed * 0.137), fract(uSeed * 0.293), fract(uSeed * 0.541)) * 7.0;
 
-  float boxXZ = (isThermo ? 1.85 : isIncendiary ? 1.45 : 1.25) * (0.48 + 0.62 * spread);
+  // Per-surface bounding box (wider on Land for the rolling base-surge dust apron)
+  float baseXZ = (isThermo ? 1.85 : isIncendiary ? 1.45 : isCluster ? 1.30 : 1.25) * (0.48 + 0.62 * spread);
+  float boxXZ = land ? baseXZ * (isThermo ? 1.34 : isIncendiary ? 1.16 : 1.26) : baseXZ;
   float boxMinY = air ? -boxXZ : -0.02;
   float boxTop = air ? boxXZ : (isThermo ? 2.75 : isIncendiary ? 2.25 : 2.10) * (0.48 + 0.72 * lift);
 
@@ -1602,11 +1750,32 @@ void main() {
     float stepLen = (span.y - span.x) / float(STEPS);
     vec3 sunDir = normalize(vec3(0.68, 0.42, -0.62));
 
-    // Rolling dense fuel-air soot ring + rising cauliflower fireball center
+    // Per-surface palettes mirroring shockwave/land_interaction.hpp
+    vec3 palShadow, palLit, palDust, palBounce;
+    if (air) {
+      palShadow = isIncendiary ? vec3(0.012, 0.011, 0.012) : isThermo ? vec3(0.014, 0.015, 0.019) : isCluster ? vec3(0.018, 0.020, 0.024) : vec3(0.015, 0.017, 0.021);
+      palLit    = isIncendiary ? vec3(0.14, 0.13, 0.13)    : isThermo ? vec3(0.24, 0.25, 0.28)    : isCluster ? vec3(0.30, 0.31, 0.34)    : vec3(0.28, 0.29, 0.33);
+      palDust   = isIncendiary ? vec3(0.18, 0.16, 0.15)    : isThermo ? vec3(0.26, 0.28, 0.32)    : isCluster ? vec3(0.28, 0.30, 0.34)    : vec3(0.26, 0.28, 0.32);
+      palBounce = isIncendiary ? vec3(3.8, 0.46, 0.022)    : vec3(3.4, 0.56, 0.028);
+    } else if (land) {
+      palShadow = isIncendiary ? vec3(0.011, 0.009, 0.008) : isThermo ? vec3(0.016, 0.012, 0.009) : isCluster ? vec3(0.019, 0.015, 0.011) : vec3(0.020, 0.015, 0.011);
+      palLit    = isIncendiary ? vec3(0.115, 0.095, 0.078) : isThermo ? vec3(0.22, 0.17, 0.125)   : isCluster ? vec3(0.29, 0.23, 0.17)    : vec3(0.28, 0.22, 0.165);
+      palDust   = isIncendiary ? vec3(0.24, 0.18, 0.13)    : isThermo ? vec3(0.34, 0.26, 0.18)    : isCluster ? vec3(0.39, 0.31, 0.22)    : vec3(0.38, 0.29, 0.20);
+      palBounce = isIncendiary ? vec3(4.2, 0.44, 0.018)    : isThermo ? vec3(3.8, 0.72, 0.032)    : vec3(3.3, 0.58, 0.026);
+    } else {
+      palShadow = isIncendiary ? vec3(0.008, 0.009, 0.012) : isThermo ? vec3(0.008, 0.010, 0.014) : isCluster ? vec3(0.009, 0.011, 0.015) : vec3(0.008, 0.010, 0.013);
+      palLit    = isIncendiary ? vec3(0.075, 0.078, 0.088) : isThermo ? vec3(0.10, 0.11, 0.13)    : isCluster ? vec3(0.12, 0.14, 0.17)    : vec3(0.10, 0.115, 0.135);
+      palDust   = isIncendiary ? vec3(0.26, 0.32, 0.38)    : isThermo ? vec3(0.40, 0.48, 0.56)    : isCluster ? vec3(0.42, 0.50, 0.58)    : vec3(0.38, 0.46, 0.54);
+      palBounce = isIncendiary ? vec3(3.6, 0.44, 0.020)    : vec3(3.4, 0.56, 0.025);
+    }
+
+    // Rolling dense soot ring + rising cauliflower fireball center
     float coreY = air ? 0.0 : (isThermo ? 0.28 + 0.78 * lift : 0.20 + 0.68 * lift);
     vec3 coreCenter = vec3(0.0, coreY, 0.0);
     float blobR = (isThermo ? 0.52 : isIncendiary ? 0.38 : 0.34) * (0.72 + 0.78 * open);
     float ringR = (isThermo ? 0.68 : 0.46) * (0.65 + 0.85 * spread);
+    float skirtR = (isThermo ? 0.96 : isIncendiary ? 0.64 : isCluster ? 0.72 : 0.80) * (0.48 + 1.05 * spread);
+    float skirtH = (isThermo ? 0.34 : isIncendiary ? 0.20 : 0.28) * (0.65 + 0.55 * lift);
 
     for (int i = 0; i < STEPS; ++i) {
       if (trans < 0.02) break;
@@ -1620,41 +1789,67 @@ void main() {
       float ridge = texture(uNoiseTex, warped * 0.75).a;
       float turb = (billow - 0.46) * 0.56 + (ridge - 0.48) * 0.24;
 
-      // Primary billowing fireball + brutal low rolling fuel-air soot ring
       float dBall = length(p - coreCenter) - blobR;
       float xzR = length(p.xz);
       float dRing = length(vec2(xzR - ringR, p.y - (air ? 0.0 : 0.14 + 0.16 * lift))) - (isThermo ? 0.28 : 0.19) * (0.7 + 0.55 * spread);
-      float sdf = min(dBall, dRing + (isThermo ? -0.04 : 0.10)) - turb * 0.54;
+      float sdf = air
+        ? (dBall - turb * 0.56)
+        : (min(dBall, dRing + (isThermo ? -0.04 : 0.10)) - turb * 0.54);
+
+      // Ground-hugging base-surge skirt (prominent billowing dust on Land, crisp steam collar on Sea, none in Air)
+      float dSkirt = 10.0;
+      float skirtMask = 0.0;
+      if (land) {
+        dSkirt = length(vec2((xzR - skirtR * 0.62) / max(skirtR * 0.58, 0.12), (p.y - skirtH * 0.36) / max(skirtH, 0.08))) - 1.0;
+        skirtMask = (1.0 - smoothstep(-0.20, 0.26, dSkirt + turb * 0.65)) * smoothstep(-0.02, 0.05, p.y) * (1.0 - smoothstep(skirtH * 0.78, skirtH * 1.45, p.y));
+        sdf = min(sdf, dSkirt * max(skirtH, 0.18) - turb * 0.28);
+      } else if (water) {
+        float wSkirtR = ringR * 1.15;
+        float wSkirtH = isThermo ? 0.16 : 0.12;
+        dSkirt = length(vec2((xzR - wSkirtR * 0.68) / max(wSkirtR * 0.46, 0.12), (p.y - 0.04) / wSkirtH)) - 1.0;
+        skirtMask = (1.0 - smoothstep(-0.16, 0.22, dSkirt + turb * 0.52)) * smoothstep(-0.02, 0.04, p.y) * (1.0 - smoothstep(0.08, 0.24, p.y));
+      }
 
       float groundClip = air ? 1.0 : smoothstep(-0.02, 0.06, p.y + (billow - 0.5) * 0.05);
       float edgeW = mix(0.022, 0.058, saturate(uAge * 0.22));
       float shape = (1.0 - smoothstep(-edgeW, edgeW * 1.15, sdf)) * groundClip;
-      float dens = shape * smoothstep(0.24, 0.70, billow + 0.08) * (isThermo ? 5.2 : isIncendiary ? 4.8 : 4.2);
+      float baseDens = shape * smoothstep(0.24, 0.70, billow + 0.08) * (isThermo ? 5.2 : isIncendiary ? 4.8 : 4.2);
+      float skirtGain = land ? (isThermo ? 3.8 : isIncendiary ? 2.6 : 3.2) : 1.55;
+      float dens = max(baseDens, skirtMask * smoothstep(0.24, 0.74, billow) * skirtGain * groundClip);
       dens *= max(ashLife, lightLife * 0.90);
       if (dens < 0.004) continue;
 
-      // Directional self-shadowing across dark billowing carbon folds
+      // Directional self-shadowing across dark billowing carbon/soil folds
       vec3 sunSample = world + sunDir * 0.14;
       float sunB = billowFbm3(curlWarp3(sunSample * 1.25 - vec3(0.0, uAge * 0.28, 0.0) + noiseOff, uNoiseTex, 0.32) * 1.28, uNoiseTex);
       float sunVis = clamp(0.14 + 0.86 * (1.0 - sunB * 0.94), 0.08, 1.0);
 
-      // Stark blackbody-to-soot contrast: crisp pitch-charcoal billowing soot shell
-      // torn open by blazing white-gold / molten amber / crimson fuel-air cracks!
+      // Stark blackbody-to-soot contrast: dark soot/earth shell torn open by incandescent fireball crevices
       float depthInside = clamp(-sdf * 3.0, 0.0, 1.0);
       float crevice = smoothstep(0.56, 0.22, billow);
       float distFromCore = length(p - coreCenter) / max(blobR * 1.08, 0.12);
       float coreHeat = exp(-distFromCore * distFromCore * 1.55);
 
       float sootTemp = max(coreHeat * (0.28 + 1.45 * crevice + 0.55 * depthInside), pulse * exp(-distFromCore * 2.8) * 2.1);
-      float ringSootBias = smoothstep(0.32, 0.82, xzR / max(ringR, 0.1)) * (1.0 - smoothstep(0.04, 0.52, p.y));
-      sootTemp *= lightLife * (isThermo ? 2.40 : isIncendiary ? 2.05 : 1.90) * (1.0 - 0.58 * ringSootBias);
+      float ringSootBias = air ? 0.0 : smoothstep(0.32, 0.82, xzR / max(ringR, 0.1)) * (1.0 - smoothstep(0.04, 0.56, p.y));
+      float dustSuppress = land ? clamp(skirtMask * 0.88, 0.0, 0.88) : 0.0;
+      sootTemp *= lightLife * (isThermo ? 2.40 : isIncendiary ? 2.05 : 1.90) * (1.0 - 0.58 * ringSootBias) * (1.0 - dustSuppress);
 
-      vec3 sootShadow = vec3(0.008, 0.009, 0.012);
-      vec3 sootLit    = isIncendiary ? vec3(0.075, 0.078, 0.088) : vec3(0.095, 0.105, 0.122);
-      vec3 colSoot    = mix(sootShadow, sootLit, sunVis);
+      float dustMix = air ? 0.0 : clamp(skirtMask * (land ? 1.15 : 0.92), 0.0, 1.0);
+      vec3 sootLitEff = mix(palLit, palDust, dustMix);
+      vec3 sootShadowEff = mix(palShadow, palDust * (land ? 0.16 : 0.24), dustMix);
+      vec3 colSoot = mix(sootShadowEff, sootLitEff, sunVis);
+      if (land) {
+        // Warm earthen ground-bounce glow along bottom of soil column & dust skirt
+        float underSoil = (1.0 - smoothstep(0.0, 0.65, p.y)) * sunVis;
+        colSoot += vec3(0.09, 0.055, 0.028) * underSoil * (0.4 + 0.6 * dustMix);
+      } else if (air) {
+        // Subtle cool storm-sky rim illumination on midair flak smoke
+        colSoot += vec3(0.032, 0.042, 0.058) * smoothstep(0.15, 0.95, sunVis);
+      }
 
       // Fiery internal molten bounce illuminating crevices inside the dark rolling soot shell
-      vec3 innerBounce = vec3(3.4, 0.56, 0.025) * coreHeat * crevice * lightLife * (isThermo ? 1.85 : 1.15);
+      vec3 innerBounce = palBounce * coreHeat * crevice * lightLife * (isThermo ? 1.85 : isIncendiary ? 1.55 : 1.15) * (1.0 - dustSuppress * 0.78);
       vec3 emission = sootTemp > 0.12 ? blackbodyRamp(sootTemp) * smoothstep(0.12, 0.96, sootTemp) * 1.24 : vec3(0.0);
 
       vec3 sampleRad = colSoot + innerBounce + emission;
@@ -1905,5 +2100,683 @@ void main() {
   vec3 col = mix(vec3(0.46, 0.58, 0.68), vec3(0.88, 0.94, 1.00), clamp(h * 0.55 + pat * 0.45, 0.0, 1.0));
   col += uBlastColor * (uBlastIntensity * 0.20 * (1.0 - h * 0.5));
   fragColor = vec4(col, alpha);
+}
+`;
+
+// ============================================================================
+// Proving-Range Volcanic-Basalt & Arid-Loess Terrain (16 Persistent GPU Craters)
+// ============================================================================
+export const TERRAIN_VS = /* glsl */ `
+precision highp float;
+precision highp int;
+
+uniform float uTime;
+uniform vec4 uCraterPosRad[16];  // x, z, apparentRadius, depth
+uniform vec4 uCraterShape[16];   // rimHeight, scorchRadius, excavation01, seed
+uniform vec4 uCraterEmber[16];   // scorchStrength, emberHeat, warheadWireId, activeFlag
+uniform int uCraterCount;
+
+out vec3 vWorldPos;
+out vec3 vNormal;
+out float vScorch;
+out float vRim;
+out float vEmber;
+out float vExposedBedrock;
+
+void main() {
+  vec4 baseWp = modelMatrix * vec4(position, 1.0);
+  vec3 baseN = normalize(mat3(modelMatrix) * normal);
+
+  float dy = 0.0;
+  float sx = 0.0;
+  float sz = 0.0;
+  float scorch = 0.0;
+  float rimMask = 0.0;
+  float ember = 0.0;
+  float bedrock = 0.0;
+
+  for (int i = 0; i < 16; ++i) {
+    if (i >= uCraterCount) break;
+    if (uCraterEmber[i].w < 0.5 || uCraterPosRad[i].z <= 0.1) continue;
+
+    vec2 cPos = uCraterPosRad[i].xy;
+    float apparentR = uCraterPosRad[i].z;
+    float depth = uCraterPosRad[i].w;
+    float rimHeight = uCraterShape[i].x;
+    float scorchRadius = uCraterShape[i].y;
+    float exc = clamp(uCraterShape[i].z, 0.0, 1.0);
+    float seed = uCraterShape[i].w;
+    float scorchStr = uCraterEmber[i].x;
+    float emberHeat = uCraterEmber[i].y;
+
+    float dx = baseWp.x - cPos.x;
+    float dz = baseWp.z - cPos.y;
+    float rimRadius = apparentR * 1.48;
+    float maxR = max(scorchRadius, rimRadius * 1.45);
+    float d2 = dx * dx + dz * dz;
+    if (d2 >= maxR * maxR) continue;
+
+    float dist = sqrt(d2);
+    float nx = dist > 1e-4 ? dx / dist : 1.0;
+    float nz = dist > 1e-4 ? dz / dist : 0.0;
+    float theta = dist > 1e-4 ? atan(dz, dx) : 0.0;
+
+    // Azimuthal irregularity matching shockwave/land_interaction.hpp
+    float asym = 1.0 + 0.09 * sin(theta * 3.0 + seed) + 0.06 * cos(theta * 5.0 - seed * 1.7);
+    float rApp = max(apparentR * asym, 0.5);
+    float q = dist / rApp;
+
+    float localDy = 0.0;
+    float dDyDr = 0.0;
+    if (q < 1.0) {
+      float bowl = 1.0 - q * q;
+      float bowlShape = bowl * bowl;
+      localDy -= depth * bowlShape * exc;
+      dDyDr += (depth * 4.0 * q * bowl / rApp) * exc;
+      bedrock = max(bedrock, smoothstep(1.02, 0.42, q) * exc);
+    }
+
+    float rimCenter = 1.12;
+    float rimW = 0.34;
+    float rq = (q - rimCenter) / rimW;
+    float rimEnv = exp(-rq * rq);
+    localDy += rimHeight * rimEnv * exc;
+    dDyDr += rimHeight * rimEnv * (-2.0 * rq / (rimW * rApp)) * exc;
+
+    dy += localDy;
+    sx += dDyDr * nx;
+    sz += dDyDr * nz;
+    rimMask = max(rimMask, rimEnv * exc);
+
+    float sq = dist / max(scorchRadius * (0.94 + 0.10 * asym), 0.5);
+    float scorchFalloff = (1.0 - smoothstep(0.28, 1.0, sq)) * scorchStr * smoothstep(0.0, 0.35, exc);
+    scorch = max(scorch, clamp(scorchFalloff, 0.0, 1.0));
+
+    float eq = dist / max(rApp * 0.92, 0.5);
+    float heatCore = exp(-eq * eq * 2.1) * emberHeat * smoothstep(0.0, 0.25, exc);
+    ember = max(ember, clamp(heatCore, 0.0, 1.0));
+  }
+
+  // Smooth saturation above |dy| > 8m matching land_interaction.hpp
+  float satDy = abs(dy) > 8.0 ? -14.5 * tanh(-dy / 14.5) : dy;
+  float slopeScale = abs(dy) > 8.0 ? clamp(1.0 / pow(cosh(min(abs(dy) / 14.5, 4.0)), 2.0), 0.20, 1.0) : 1.0;
+
+  vec3 wp = baseWp.xyz;
+  wp.y += satDy;
+
+  float baseNy = max(baseN.y, 0.08);
+  vec3 pertN = normalize(vec3(baseN.x / baseNy - sx * slopeScale, 1.0, baseN.z / baseNy - sz * slopeScale));
+
+  vWorldPos = wp;
+  vNormal = pertN;
+  vScorch = scorch;
+  vRim = clamp(rimMask, 0.0, 1.0);
+  vEmber = ember;
+  vExposedBedrock = clamp(bedrock, 0.0, 1.0);
+  gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+}
+`;
+
+export const TERRAIN_FS = /* glsl */ `
+precision highp float;
+precision highp int;
+
+in vec3 vWorldPos;
+in vec3 vNormal;
+in float vScorch;
+in float vRim;
+in float vEmber;
+in float vExposedBedrock;
+
+out vec4 fragColor;
+
+uniform float uTime;
+uniform vec3 uEye;
+uniform vec3 uSunDir;
+uniform vec3 uBlastPos;
+uniform vec3 uBlastColor;
+uniform float uBlastIntensity;
+uniform float uBlastRadius;
+uniform float uFogDensity;
+uniform float uRainIntensity;
+uniform float uMarineAerosol;
+uniform vec4 uCraterPosRad[16];  // x, z, apparentRadius, depth
+uniform vec4 uCraterShape[16];   // rimHeight, scorchRadius, excavation01, seed
+uniform vec4 uCraterEmber[16];   // scorchStrength, emberHeat, warheadWireId, activeFlag
+uniform int uCraterCount;
+uniform vec3 uMachOrigin;        // x, z, activeStrength
+uniform vec2 uMachFront;         // frontRadius, width
+
+${STORM_SKY_GLSL}
+
+float terrainRidged(vec2 p) {
+  float v = 0.0;
+  float a = 0.52;
+  mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+  for (int i = 0; i < 4; ++i) {
+    float n = 1.0 - abs(skyValueNoise(p) * 2.0 - 1.0);
+    v += a * n * n;
+    p = rot * p * 2.11 + vec2(7.3, -11.9);
+    a *= 0.48;
+  }
+  return v;
+}
+
+float terrainGGX(float nh, float rough) {
+  float a = rough * rough;
+  float a2 = a * a;
+  float d = nh * nh * (a2 - 1.0) + 1.0;
+  return a2 / max(3.14159265 * d * d, 1e-5);
+}
+
+float terrainFresnel(float nv, float f0) {
+  float g = 1.0 - clamp(nv, 0.0, 1.0);
+  float g2 = g * g;
+  return f0 + (1.0 - f0) * g2 * g2 * g;
+}
+
+void main() {
+  vec3 toEye = uEye - vWorldPos;
+  float dist = length(toEye);
+  vec3 eye = toEye / max(dist, 1e-4);
+  vec2 xz = vWorldPos.xz;
+  float rOrigin = length(xz);
+  vec3 macroN = normalize(vNormal);
+  float flatMask = clamp(macroN.y, 0.0, 1.0);
+  float steepMask = smoothstep(0.90, 0.56, flatMask);
+
+  // Multi-octave procedural soil, gravel, and fractured volcanic-basalt strata
+  float fBroad = skyFbm(xz * 0.022 + vec2(3.7, -5.1));
+  float fMid   = skyFbm(xz * 0.095 - vec2(8.2, 2.4));
+  float fFine  = skyFbm(xz * 0.42 + vec2(1.9, 6.3));
+  float rGrain = terrainRidged(xz * 0.58 + vec2(fMid * 1.4));
+  float detailFade = 1.0 - smoothstep(140.0, 620.0, dist);
+
+  // Pseudo-triplanar rock strata sampling on steep basalt ridges
+  float strataCoord = vWorldPos.y * 0.44 + fBroad * 1.65 + fMid * 0.55;
+  float strataBand = 0.5 + 0.5 * sin(strataCoord * 6.283185 * 0.45);
+  float verticalCrack = terrainRidged(vec2((xz.x + xz.z) * 0.14, vWorldPos.y * 0.22));
+  float basaltMicro = mix(strataBand, verticalCrack, 0.52);
+
+  // Base terrain albedo: arid ochre loess + damp heather scrub/gravel vs fractured dark volcanic basalt
+  vec3 loessCol  = mix(vec3(0.185, 0.142, 0.098), vec3(0.285, 0.222, 0.152), fBroad * 0.65 + fMid * 0.35);
+  vec3 scrubCol  = vec3(0.088, 0.094, 0.068);
+  vec3 gravelCol = mix(vec3(0.128, 0.114, 0.096), vec3(0.205, 0.180, 0.148), fFine);
+  float scrubPatch = smoothstep(0.46, 0.78, skyFbm(xz * 0.036 + vec2(-12.4, 9.1))) * (1.0 - steepMask) * smoothstep(32.0, 56.0, rOrigin);
+  vec3 flatCol = mix(loessCol, scrubCol, scrubPatch * 0.68);
+  flatCol = mix(flatCol, gravelCol, smoothstep(0.50, 0.85, rGrain) * 0.42);
+
+  vec3 basaltDark = vec3(0.044, 0.042, 0.046);
+  vec3 basaltMid  = vec3(0.105, 0.098, 0.094);
+  vec3 basaltCol  = mix(basaltDark, basaltMid, basaltMicro * 0.78 + fFine * 0.22);
+
+  vec3 albedo = mix(flatCol, basaltCol, steepMask);
+  float roughness = mix(0.90, 0.78, steepMask);
+
+  // Subtle concrete proving-range circular pad (r <= 32m) with weathered expansion joints
+  float padMask = 1.0 - smoothstep(31.2, 33.4, rOrigin);
+  if (padMask > 0.001) {
+    vec2 slabUV = xz / 6.0;
+    vec2 slabGrid = abs(fract(slabUV - 0.5) - 0.5) / max(fwidth(slabUV) * 1.15, vec2(0.015));
+    float joint = 1.0 - clamp(min(slabGrid.x, slabGrid.y), 0.0, 1.0);
+    float slabVar = skyHash21(floor(slabUV)) * 0.045 - 0.022;
+    vec3 concrete = vec3(0.185, 0.180, 0.172) + vec3(slabVar) + (fFine - 0.5) * 0.036;
+    concrete = mix(concrete, vec3(0.068, 0.064, 0.060), joint * 0.72);
+    // Faint dust wind-drift creeping onto pad edges
+    float padDust = smoothstep(22.0, 32.5, rOrigin) * smoothstep(0.35, 0.82, fMid);
+    concrete = mix(concrete, loessCol * 0.92, padDust * 0.55);
+    albedo = mix(albedo, concrete, padMask);
+    roughness = mix(roughness, mix(0.84, 0.94, joint), padMask);
+  }
+
+  // Gravel access track along -X toward (-68, -42) bunker (z + 0.62*x == 0)
+  if (xz.x < -11.0 && xz.x > -152.0) {
+    float roadDist = abs(xz.y + 0.62 * xz.x);
+    float endFade = smoothstep(-152.0, -138.0, xz.x) * (1.0 - smoothstep(-18.0, -11.5, xz.x));
+    float roadMask = (1.0 - smoothstep(3.6, 7.2, roadDist)) * endFade * (1.0 - padMask * 0.85);
+    if (roadMask > 0.001) {
+      float rut = exp(-pow((roadDist - 1.35) / 0.52, 2.0));
+      vec3 roadCol = mix(vec3(0.145, 0.128, 0.110), vec3(0.102, 0.090, 0.078), rut * 0.65);
+      roadCol += (fFine - 0.5) * 0.032;
+      albedo = mix(albedo, roadCol, roadMask * 0.85);
+      roughness = mix(roughness, 0.92, roadMask * 0.8);
+    }
+  }
+
+  // Subtle weathered proving-range scale markings: rings at 32m, 55m, 95m, 150m + crosshairs
+  float wear = smoothstep(0.18, 0.72, fMid * 0.6 + fFine * 0.4);
+  float ring32  = exp(-pow((rOrigin - 32.0) / 0.34, 2.0));
+  float ring55  = exp(-pow((rOrigin - 55.0) / 0.42, 2.0));
+  float ring95  = exp(-pow((rOrigin - 95.0) / 0.58, 2.0));
+  float ring150 = exp(-pow((rOrigin - 150.0) / 0.78, 2.0));
+  float ringMask = clamp(ring32 * 0.95 + ring55 * 0.82 + ring95 * 0.72 + ring150 * 0.65, 0.0, 1.0);
+
+  // Cardinal range crosshairs (dashed gently beyond pad)
+  float axisDist = min(abs(xz.x), abs(xz.y));
+  float axisLine = (1.0 - smoothstep(0.12, 0.32, axisDist)) * smoothstep(3.5, 6.0, rOrigin) * (1.0 - smoothstep(148.0, 154.0, rOrigin));
+  float dash = rOrigin < 32.0 ? 1.0 : smoothstep(0.32, 0.48, fract(rOrigin * 0.12));
+  float markAlpha = max(ringMask * (0.38 + 0.42 * wear), axisLine * dash * 0.46) * (1.0 - steepMask * 0.85);
+  vec3 paintAmber = vec3(0.42, 0.30, 0.14);
+  vec3 paintSlate = vec3(0.30, 0.29, 0.27);
+  vec3 markCol = mix(paintSlate, paintAmber, clamp(ring32 + ring95 + axisLine * 0.4, 0.0, 1.0));
+  albedo = mix(albedo, markCol, markAlpha * 0.68 * (1.0 - smoothstep(0.25, 0.82, vScorch)));
+
+  // High-resolution per-pixel crater excavation, ejecta rays, scorch & molten fissure embers
+  float pxScorch = vScorch;
+  float pxRim = vRim;
+  float pxBedrock = vExposedBedrock;
+  float pxEmber = vEmber;
+  float jetPitBlend = 0.0;
+  float crackEmber = 0.0;
+  float craterRay = 0.0;
+
+  for (int i = 0; i < 16; ++i) {
+    if (i >= uCraterCount) break;
+    if (uCraterEmber[i].w < 0.5 || uCraterPosRad[i].z <= 0.1) continue;
+
+    vec2 cPos = uCraterPosRad[i].xy;
+    float apparentR = uCraterPosRad[i].z;
+    float scorchR = uCraterShape[i].y;
+    float exc = clamp(uCraterShape[i].z, 0.0, 1.0);
+    float seed = uCraterShape[i].w;
+    float scorchStr = uCraterEmber[i].x;
+    float emberHeat = uCraterEmber[i].y;
+    float wireId = uCraterEmber[i].z;
+
+    float dx = xz.x - cPos.x;
+    float dz = xz.y - cPos.y;
+    float maxR = max(scorchR * 1.15, apparentR * 2.2);
+    float d2 = dx * dx + dz * dz;
+    if (d2 >= maxR * maxR) continue;
+
+    float d = sqrt(d2);
+    float ang = d > 1e-4 ? atan(dz, dx) : 0.0;
+    float asym = 1.0 + 0.09 * sin(ang * 3.0 + seed) + 0.06 * cos(ang * 5.0 - seed * 1.7);
+    float rApp = max(apparentR * asym, 0.5);
+    float q = d / rApp;
+
+    // Ragged radial ejecta & scorch rays breaking up smooth circular rings
+    float rayPat = 0.5 + 0.5 * sin(ang * 13.0 + seed * 3.1 + fMid * 4.2) * cos(ang * 7.0 - seed * 1.9 + fFine * 2.4);
+    float rayMask = smoothstep(0.32, 0.90, rayPat);
+
+    float sq = d / max(scorchR * (0.90 + 0.22 * rayMask), 0.5);
+    float localScorch = (1.0 - smoothstep(0.24, 1.0, sq)) * scorchStr * smoothstep(0.0, 0.35, exc);
+    pxScorch = max(pxScorch, clamp(localScorch, 0.0, 1.0));
+
+    float rimEnv = exp(-pow((q - 1.12) / 0.34, 2.0)) * exc;
+    pxRim = max(pxRim, rimEnv * (0.72 + 0.45 * rayMask));
+    craterRay = max(craterRay, exp(-pow((q - 1.55) / 0.65, 2.0)) * rayMask * exc);
+
+    if (q < 1.05) {
+      pxBedrock = max(pxBedrock, smoothstep(1.04, 0.42, q) * exc);
+    }
+
+    if (emberHeat > 0.005 && q < 1.15) {
+      float eq = d / max(rApp * 0.92, 0.5);
+      float heatCore = exp(-eq * eq * 2.1) * emberHeat * smoothstep(0.0, 0.25, exc);
+      pxEmber = max(pxEmber, clamp(heatCore, 0.0, 1.0));
+      // Incandescent molten fissure cracks deep in crater bowl
+      float fissures = terrainRidged(xz * 0.95 + vec2(seed * 1.7, -seed * 0.9));
+      float hotCracks = smoothstep(0.56, 0.94, fissures) * heatCore;
+      crackEmber = max(crackEmber, hotCracks);
+      if (wireId > 6.5 && wireId < 7.5) {
+        jetPitBlend = max(jetPitBlend, smoothstep(0.65, 0.05, eq) * heatCore);
+      }
+    }
+  }
+
+  // Apply charred carbon scorch, then break up rim with dusty overturned ejecta soil & dark shattered bedrock
+  vec3 charCol = vec3(0.014, 0.011, 0.009);
+  albedo = mix(albedo, charCol, clamp(pxScorch * 0.90, 0.0, 0.94));
+  roughness = mix(roughness, 0.96, pxScorch * 0.65);
+
+  vec3 ejectaCol = mix(vec3(0.20, 0.155, 0.112), vec3(0.29, 0.225, 0.155), fFine * 0.6 + rGrain * 0.4);
+  albedo = mix(albedo, ejectaCol, clamp(pxRim * 0.68 + craterRay * 0.34, 0.0, 0.80) * (1.0 - pxScorch * 0.42));
+
+  vec3 shatteredBedrock = mix(vec3(0.026, 0.024, 0.026), vec3(0.068, 0.062, 0.058), rGrain * 0.7 + basaltMicro * 0.3);
+  albedo = mix(albedo, shatteredBedrock, pxBedrock * 0.92);
+  roughness = mix(roughness, 0.82, pxBedrock * 0.6);
+
+  // Subtle finite-difference micro-normal bump from surface grain & rock strata
+  float bumpScale = mix(0.14, 0.32, steepMask + pxBedrock * 0.5) * detailFade;
+  float hMicro = fFine * 0.52 + rGrain * 0.48 + basaltMicro * steepMask * 0.35;
+  vec3 dPx = dFdx(vWorldPos);
+  vec3 dPy = dFdy(vWorldPos);
+  float dhx = dFdx(hMicro);
+  float dhy = dFdy(hMicro);
+  vec3 tVec = cross(dPy, macroN);
+  vec3 bVec = cross(macroN, dPx);
+  float det = dot(dPx, tVec);
+  vec3 microGrad = abs(det) > 1e-6 ? ((tVec * dhx + bVec * dhy) / det) : vec3(0.0);
+  vec3 n = normalize(macroN - microGrad * bumpScale);
+
+  // Rain darkening + wet specular puddles on flat concrete/loess
+  float wetness = clamp(uRainIntensity, 0.0, 1.0);
+  float puddleMask = 0.0;
+  if (wetness > 0.01) {
+    float flatPuddle = smoothstep(0.95, 0.995, flatMask) * smoothstep(0.46, 0.76, fBroad * 0.55 + fMid * 0.45);
+    puddleMask = flatPuddle * wetness * (1.0 - pxBedrock * 0.4);
+    albedo *= mix(1.0, 0.56, wetness * (0.65 + 0.35 * puddleMask));
+    roughness = mix(roughness, 0.28, wetness * 0.72);
+    roughness = mix(roughness, 0.07, puddleMask);
+    n = normalize(mix(n, vec3(0.0, 1.0, 0.0), puddleMask * 0.72));
+  }
+
+  // Ground Mach stem shock passage: subtle dusty brighten & grazing shear glint
+  float machDustGlow = 0.0;
+  if (uMachOrigin.z > 0.001 && uMachFront.x > 0.5 && uMachFront.y > 0.5) {
+    float md = length(xz - uMachOrigin.xy);
+    float mq = (md - uMachFront.x) / uMachFront.y;
+    if (abs(mq) < 3.2) {
+      float wall = exp(-mq * mq * 2.4);
+      float wakeQ = (md - (uMachFront.x - uMachFront.y * 0.65)) / (uMachFront.y * 0.95);
+      float wake = md < uMachFront.x ? exp(-wakeQ * wakeQ) : exp(-mq * mq * 4.0);
+      machDustGlow = clamp(max(wall * 0.95, wake * 0.80) * uMachOrigin.z, 0.0, 1.0);
+      albedo = mix(albedo, vec3(0.32, 0.245, 0.175), machDustGlow * 0.32 * (1.0 - steepMask * 0.5));
+    }
+  }
+
+  // Lighting: brooding North-Atlantic storm skylight + sun break + GGX wet spec + dynamic blast light
+  vec3 sunL = normalize(uSunDir);
+  vec3 blastSkyDir = normalize(vec3(uBlastPos.x - uEye.x, max(28.0, uBlastPos.y + 42.0 - uEye.y), uBlastPos.z - uEye.z));
+
+  float nlSun = max(dot(n, sunL), 0.0);
+  vec3 sunH = normalize(eye + sunL);
+  float nv = max(dot(n, eye), 0.001);
+  float sunSpec = terrainGGX(max(dot(n, sunH), 0.0), max(roughness, 0.06)) * terrainFresnel(max(dot(eye, sunH), 0.0), 0.035);
+
+  float hemi = 0.42 + 0.58 * clamp(n.y, 0.0, 1.0);
+  vec3 ambientCol = mix(vec3(0.032, 0.028, 0.024), vec3(0.115, 0.148, 0.195), hemi);
+  vec3 sunLight = vec3(0.62, 0.72, 0.82) * nlSun;
+  vec3 lit = albedo * (ambientCol + sunLight * 0.92) + vec3(0.55, 0.74, 0.96) * sunSpec * nlSun * (0.14 + 0.65 * wetness);
+
+  // Subtle wet sky Fresnel reflection on puddles during storm rain
+  if (wetness > 0.01) {
+    vec3 reflDir = reflect(-eye, n);
+    reflDir.y = max(reflDir.y, 0.015);
+    vec3 skyRefl = evalStormSky(reflDir, uTime, uSunDir, blastSkyDir, uBlastColor, uBlastIntensity);
+    float wetF = terrainFresnel(nv, 0.03) * (0.15 * wetness + 0.70 * puddleMask);
+    lit += skyRefl * wetF * 0.55;
+  }
+
+  // Dynamic inverse-square blast fireball illumination on surrounding terrain & craters
+  if (uBlastIntensity > 0.001) {
+    vec3 bCore = uBlastPos + vec3(0.0, max(10.0, uBlastRadius * 0.44), 0.0);
+    vec3 toBlast = bCore - vWorldPos;
+    float d2 = dot(toBlast, toBlast);
+    float bDist = sqrt(max(d2, 1.0));
+    vec3 bL = toBlast / bDist;
+    float rangeR = max(195.0, uBlastRadius * 5.2);
+    float atten = 1.0 / (1.0 + d2 / (rangeR * rangeR * 0.18));
+    float nlBlast = clamp(dot(n, bL) * 0.88 + 0.12, 0.0, 1.0);
+    vec3 bH = normalize(eye + bL);
+    float bSpec = terrainGGX(max(dot(n, bH), 0.0), max(roughness, 0.07)) * terrainFresnel(max(dot(eye, bH), 0.0), 0.04);
+    lit += (albedo * uBlastColor * nlBlast * 1.15 + uBlastColor * bSpec * nlBlast * (0.10 + 0.72 * wetness)) * atten * uBlastIntensity * 0.85;
+  }
+
+  // Incandescent cooling embers & molten rock cracks deep in the crater floor
+  if (pxEmber > 0.004) {
+    float flicker = 0.88 + 0.12 * sin(uTime * 6.5 + xz.x * 0.9 - xz.y * 0.7);
+    vec3 warmCore = mix(vec3(1.85, 0.24, 0.015), vec3(5.6, 1.85, 0.20), clamp(crackEmber * 1.35 + pxEmber * 0.35, 0.0, 1.0));
+    vec3 jetTint  = mix(vec3(4.8, 1.45, 0.16), vec3(2.2, 5.4, 7.8), clamp(jetPitBlend * 1.4, 0.0, 1.0));
+    vec3 emberCol = mix(warmCore, jetTint, jetPitBlend * 0.72);
+    float emberPow = pxEmber * 0.36 + crackEmber * 1.55;
+    lit += emberCol * emberPow * flicker;
+  }
+
+  // Subtle dusty sheen brighten when Mach stem sweeps over dry ground
+  lit += vec3(0.24, 0.19, 0.14) * machDustGlow * (0.28 + 0.72 * nlSun) * (1.0 - wetness * 0.65);
+
+  // Seamless horizon fog matching OCEAN_FS storm atmosphere
+  float rainMix = clamp((uMarineAerosol - 30e-6) / 240e-6, 0.0, 1.0);
+  float scaleH = mix(200.0, 420.0, rainMix);
+  float marineCol = (scaleH * scaleH) / ((scaleH + max(uEye.y, 0.0)) * (scaleH + max(vWorldPos.y, 0.0)));
+  float aerosolFactor = uMarineAerosol * mix(marineCol, 1.0, mix(0.40, 0.75, rainMix));
+  float effFogDens = max(uFogDensity, aerosolFactor * 4.2 + 0.00042);
+  float fogFactor = 1.0 - exp(-pow(dist * effFogDens, 1.24));
+  vec3 horizonDir = normalize(vec3(-eye.x, 0.0, -eye.z));
+  vec3 fogCol = evalStormSky(horizonDir, uTime, uSunDir, blastSkyDir, uBlastColor, uBlastIntensity);
+  lit = mix(lit, fogCol, clamp(fogFactor, 0.0, 1.0));
+
+  fragColor = vec4(lit, 1.0);
+}
+`;
+
+// ============================================================================
+// Ballistic Soil / Rock / Clod Ejecta Curtain (Double-Sided Transparent Cone)
+// ============================================================================
+export const EJECTA_CURTAIN_VS = /* glsl */ `
+precision highp float;
+
+out vec2 vUv;
+out vec3 vWorldPos;
+out vec3 vNormal;
+
+void main() {
+  vUv = uv;
+  vec4 wp = modelMatrix * vec4(position, 1.0);
+  vWorldPos = wp.xyz;
+  vNormal = normalize(mat3(modelMatrix) * normal);
+  gl_Position = projectionMatrix * viewMatrix * wp;
+}
+`;
+
+export const EJECTA_CURTAIN_FS = /* glsl */ `
+precision highp float;
+
+in vec2 vUv;
+in vec3 vWorldPos;
+in vec3 vNormal;
+
+out vec4 fragColor;
+
+uniform float uTime;
+uniform float uLifeFrac;
+uniform float uStrength;
+uniform vec3 uDustColor;
+uniform vec3 uEmberColor;
+uniform float uHeat;
+uniform sampler2D uFoamTex;
+uniform vec3 uBlastColor;
+uniform float uBlastIntensity;
+uniform float uSeed;
+
+void main() {
+  float life = clamp(uLifeFrac, 0.0, 1.0);
+  if (life >= 0.999) discard;
+
+  float h = clamp(vUv.y, 0.0, 1.0); // 0 = crater lip, 1 = ballistic tips
+  float ang = vUv.x * 6.2831853;
+
+  // Seamless azimuthal tall ragged dirt/gravel fingers around full 360° cone
+  float fingerHarm = 0.50
+    + 0.24 * sin(ang * 7.0 + uSeed * 2.1 + sin(ang * 3.0 - uSeed) * 1.4)
+    + 0.16 * cos(ang * 13.0 - uSeed * 3.7 + h * 1.6)
+    + 0.10 * sin(ang * 19.0 + uSeed * 5.3 - life * 2.2);
+
+  // Seam-free cellular noise sampling using cylindrical sin/cos coords + integer wrap
+  vec2 ringUV = vec2(cos(ang) * 0.85 + uSeed * 0.17, sin(ang) * 0.85 - uSeed * 0.11);
+  float n1 = texture(uFoamTex, ringUV * 1.4 + vec2(0.0, -h * 1.15 + life * 0.72)).r;
+  float n2 = texture(uFoamTex, vec2(vUv.x * 6.0 + uSeed * 0.23, h * 2.4 - life * 1.15 + uTime * 0.04)).r;
+  float n3 = texture(uFoamTex, vec2(vUv.x * 12.0 - uSeed * 0.41, h * 4.2 - life * 1.65)).r;
+  float clodTex = n1 * 0.44 + n2 * 0.36 + n3 * 0.20;
+
+  // Porous torn dirt curtain fading softly to wispy dust tips
+  float fingerHeight = clamp(fingerHarm + (n1 - 0.5) * 0.34, 0.18, 0.98);
+  float tipMask = 1.0 - smoothstep(fingerHeight * 0.34, fingerHeight, h);
+  float baseMask = smoothstep(0.0, 0.085, h);
+  float density = smoothstep(0.20, 0.74, clodTex + (1.0 - h) * 0.30);
+
+  // Strictly reaches alpha = 0 by uLifeFrac = 1.0
+  float env = smoothstep(0.0, 0.065, life) * pow(max(1.0 - life, 0.0), 1.35);
+  float alpha = clamp(baseMask * tipMask * density * env * min(uStrength, 1.6) * 0.92, 0.0, 0.90);
+  if (alpha <= 0.004) discard;
+
+  vec3 n = normalize(gl_FrontFacing ? vNormal : -vNormal);
+  vec3 sunL = normalize(vec3(0.68, 0.42, -0.62));
+  float sunWrap = 0.28 + 0.72 * clamp(dot(n, sunL) * 0.55 + 0.45, 0.0, 1.0);
+
+  // Dark heavy basalt clods near base rising into lighter dusty ochre plumes at tips
+  vec3 rockDark = uDustColor * 0.22;
+  vec3 dustBright = uDustColor * 1.18;
+  vec3 col = mix(rockDark, dustBright, clamp(h * 0.62 + clodTex * 0.42, 0.0, 1.0)) * sunWrap;
+
+  // Warm incandescent crater-throat bounce near base (uv.y < 0.35) when uHeat > 0
+  if (uHeat > 0.001 && h < 0.40) {
+    float throat = pow(1.0 - smoothstep(0.0, 0.38, h), 1.65);
+    float heatEnv = uHeat * (1.0 - smoothstep(0.22, 0.92, life));
+    col += uEmberColor * throat * heatEnv * (0.45 + 0.85 * (1.0 - clodTex)) * 2.4;
+  }
+
+  col += uBlastColor * (uBlastIntensity * 0.24 * (1.0 - h * 0.55));
+  fragColor = vec4(col, alpha);
+}
+`;
+
+// ============================================================================
+// GPU-Instanced Ballistic Rock / Clod / Molten Slag Debris Shards
+// ============================================================================
+export const DEBRIS_VS = /* glsl */ `
+precision highp float;
+
+in vec3 aOrigin;
+in vec3 aVel;
+in vec4 aMeta; // spawnDelaySec, lifetimeSec, scale, heat01
+in vec4 aSpin; // axisX, axisY, axisZ, angSpeedRad
+
+uniform float uAge;
+uniform float uGravity;
+uniform float uDrag;
+uniform float uFloorY;
+uniform float uAirMode;
+
+out vec3 vWorldPos;
+out vec3 vNormal;
+out vec3 vLocalPos;
+out float vHeat;
+out float vSeed;
+
+void main() {
+  float t = uAge - aMeta.x;
+  float life = max(aMeta.y, 0.001);
+  float baseScale = aMeta.z;
+
+  float tPos = max(t, 0.0);
+  float drag = max(uDrag, 0.001);
+  float travel = (1.0 - exp(-drag * tPos)) / drag;
+  vec3 center = aOrigin + aVel * travel + vec3(0.0, -0.5 * uGravity * tPos * tPos, 0.0);
+
+  bool dead = (t <= 0.0) || (t >= life) || (uAirMode < 0.5 && center.y < uFloorY - baseScale);
+  if (dead) {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    vWorldPos = vec3(0.0);
+    vNormal = vec3(0.0, 1.0, 0.0);
+    vLocalPos = vec3(0.0);
+    vHeat = 0.0;
+    vSeed = 0.0;
+    return;
+  }
+
+  float endFade = 1.0 - smoothstep(life * 0.78, life, t);
+  float effScale = baseScale * endFade;
+
+  // Rodrigues rotation around aSpin.xyz by aSpin.w * t
+  float axisLen = length(aSpin.xyz);
+  vec3 k = axisLen > 1e-4 ? (aSpin.xyz / axisLen) : vec3(0.0, 1.0, 0.0);
+  float ang = aSpin.w * t;
+  float c = cos(ang);
+  float s = sin(ang);
+
+  vec3 pScaled = position * effScale;
+  vec3 pRot = pScaled * c + cross(k, pScaled) * s + k * dot(k, pScaled) * (1.0 - c);
+  vec3 nRot = normal * c + cross(k, normal) * s + k * dot(k, normal) * (1.0 - c);
+
+  vec3 wp = center + pRot;
+  vWorldPos = wp;
+  vNormal = normalize(nRot);
+  vLocalPos = position;
+  vHeat = clamp(aMeta.w, 0.0, 1.0) * exp(-t * 1.4);
+  vSeed = fract(sin(dot(aOrigin.xz + aSpin.xy, vec2(12.9898, 78.233))) * 43758.5453);
+  gl_Position = projectionMatrix * viewMatrix * vec4(wp, 1.0);
+}
+`;
+
+export const DEBRIS_FS = /* glsl */ `
+precision highp float;
+
+in vec3 vWorldPos;
+in vec3 vNormal;
+in vec3 vLocalPos;
+in float vHeat;
+in float vSeed;
+
+out vec4 fragColor;
+
+uniform vec3 uSunDir;
+uniform vec3 uBaseColor;
+uniform vec3 uEmberColor;
+uniform vec3 uBlastPos;
+uniform vec3 uBlastColor;
+uniform float uBlastIntensity;
+
+float debrisHash31(vec3 p) {
+  p = fract(p * 0.1031);
+  p += dot(p, p.zyx + 31.32);
+  return fract((p.x + p.y) * p.z);
+}
+
+float debrisNoise3(vec3 p) {
+  vec3 i = floor(p);
+  vec3 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  float n000 = debrisHash31(i);
+  float n100 = debrisHash31(i + vec3(1.0, 0.0, 0.0));
+  float n010 = debrisHash31(i + vec3(0.0, 1.0, 0.0));
+  float n110 = debrisHash31(i + vec3(1.0, 1.0, 0.0));
+  float n001 = debrisHash31(i + vec3(0.0, 0.0, 1.0));
+  float n101 = debrisHash31(i + vec3(1.0, 0.0, 1.0));
+  float n011 = debrisHash31(i + vec3(0.0, 1.0, 1.0));
+  float n111 = debrisHash31(i + vec3(1.0, 1.0, 1.0));
+  float nx00 = mix(n000, n100, f.x);
+  float nx10 = mix(n010, n110, f.x);
+  float nx01 = mix(n001, n101, f.x);
+  float nx11 = mix(n011, n111, f.x);
+  return mix(mix(nx00, nx10, f.y), mix(nx01, nx11, f.y), f.z);
+}
+
+void main() {
+  vec3 n = normalize(vNormal);
+  vec3 pObj = vLocalPos * 4.2 + vec3(vSeed * 13.7, -vSeed * 7.3, vSeed * 5.1);
+  float grain = debrisNoise3(pObj) * 0.65 + debrisNoise3(pObj * 2.3 + vec3(3.1)) * 0.35;
+
+  // Matte dark basalt/loess shard color variation (never flat uniform plastic!)
+  vec3 albedo = uBaseColor * mix(0.45, 1.32, grain);
+
+  vec3 sunL = normalize(uSunDir);
+  float nlSun = max(dot(n, sunL), 0.0);
+  vec3 skyBounce = vec3(0.068, 0.088, 0.118) * (0.45 + 0.55 * clamp(n.y, 0.0, 1.0));
+  vec3 groundBounce = vec3(0.055, 0.042, 0.028) * (1.0 - clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
+  vec3 col = albedo * (skyBounce + groundBounce + vec3(0.58, 0.68, 0.78) * nlSun);
+
+  // Dynamic blast point light on flying ejecta
+  if (uBlastIntensity > 0.001) {
+    vec3 toBlast = uBlastPos - vWorldPos;
+    float d2 = dot(toBlast, toBlast);
+    vec3 bL = toBlast / max(sqrt(d2), 1.0);
+    float atten = 1.0 / (1.0 + d2 * 0.00018);
+    col += albedo * uBlastColor * clamp(dot(n, bL) * 0.78 + 0.22, 0.0, 1.0) * atten * uBlastIntensity * 1.15;
+  }
+
+  // Hot incandescent cooling cracks & edges (HDR > 1.5 so selective bloom catches molten slag/sparks only!)
+  if (vHeat > 0.015) {
+    float crack = 1.0 - abs(grain * 2.0 - 1.0);
+    float hotMask = smoothstep(0.46, 0.92, crack);
+    vec3 viewDir = normalize(cameraPosition - vWorldPos);
+    float rim = 1.0 - max(dot(n, viewDir), 0.0);
+    float glow = vHeat * (0.42 + 1.45 * hotMask + 0.35 * rim);
+    col += uEmberColor * glow * 4.2;
+  }
+
+  fragColor = vec4(col, 1.0);
 }
 `;

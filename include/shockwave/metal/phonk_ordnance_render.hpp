@@ -10,6 +10,7 @@
 #include "phonk_ordnance_shaders.hpp"
 #include "smoke_lighting.hpp"
 #include "phonk_nuclear_smoke_data.hpp"
+#include "../explosion_profiles.hpp"
 
 namespace storm_metal
 {
@@ -101,6 +102,25 @@ class PhonkNuclearRenderer
         return true;
     }
   public:
+    static constexpr unsigned surfaceKindToWire(shockwave::SurfaceKind surface) noexcept
+    {
+        switch (surface) {
+        case shockwave::SurfaceKind::Sea:  return 1u;
+        case shockwave::SurfaceKind::Land: return 2u;
+        case shockwave::SurfaceKind::Air:  return 0u;
+        }
+        return 0u;
+    }
+
+    bool encode(id<MTLDevice> device,id<MTLCommandBuffer> command,id<MTLTexture> target,id<MTLTexture> depth,
+                const simd_float4x4 &view,const simd_float4x4 &projection,simd_float3 worldOrigin,
+                simd_float4 viewport,const float *center,float radius,float age,float seed,float pressureFront,float pressureLife,
+                shockwave::SurfaceKind surface,bool light=false,float stemFloor=0.f,SmokeLighting lighting={})
+    {
+        return encode(device,command,target,depth,view,projection,worldOrigin,viewport,center,radius,age,seed,
+                      pressureFront,pressureLife,light,surfaceKindToWire(surface),stemFloor,lighting);
+    }
+
     bool encode(id<MTLDevice> device,id<MTLCommandBuffer> command,id<MTLTexture> target,id<MTLTexture> depth,
                 const simd_float4x4 &view,const simd_float4x4 &projection,simd_float3 worldOrigin,
                 simd_float4 viewport,const float *center,float radius,float age,float seed,float pressureFront,float pressureLife,
@@ -127,8 +147,9 @@ class PhonkNuclearRenderer
         // Refractive screen distortion fades smoothly to zero by 1.8s so skipping the
         // scene blit afterward never pops the visual wave; condensation lives out cleanly.
         constexpr float refractLife = 1.80f;
-        const float refractWeight = (!light && age < refractLife) ? std::clamp((refractLife - age) / .70f, 0.f, 1.f) : 0.f;
-        const float opticsLife = smokeSurface==1u ? std::min(pressureLife, 5.5f) : pressureLife;
+        const float opticsLife = smokeSurface==2u ? std::min(pressureLife, 5.5f) : pressureLife;
+        const float activeRefractLife = std::min(refractLife, opticsLife);
+        const float refractWeight = (!light && age < activeRefractLife) ? std::clamp((refractLife - age) / .70f, 0.f, 1.f) : 0.f;
         uniform.params = {age,pressureFront/radius,light ? -opticsLife : opticsLife,seed};
         uniform.viewport = viewport;
         // The perspective projection passed here must match the attached depth.
@@ -139,7 +160,7 @@ class PhonkNuclearRenderer
         bool crossesNear=false;
         const float band=uniform.eye.w;
         const float shockBound=age<opticsLife?pressureFront/radius+2.0f*band:0.f;
-        const float horizontal=std::max(1.70f,shockBound);
+        const float horizontal=std::max(smokeSurface==2u ? 2.45f : 1.70f,shockBound);
         const float plumeLowY=clampedStemFloor-0.30f;
         const float lowY=smokeSurface==1u?std::min(plumeLowY,clampedStemFloor-0.25f*band):std::min(plumeLowY,-shockBound);
         const float highY=std::max(3.25f,clampedStemFloor+shockBound);

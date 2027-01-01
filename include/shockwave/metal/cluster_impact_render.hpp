@@ -311,36 +311,76 @@ float4 ciSphericalShock(float3 origin, float3 ray, float stop, float age, float 
     float yieldBoost = clamp((renderRadius - 8.f) / 36.f, 0.28f, 1.f);
     float alpha = (thermo ? 0.24f : 0.15f) * optical * env * yieldBoost;
     if (alpha <= 0.001f) return 0.f;
-    float3 col = water ? float3(0.82f, 0.90f, 0.94f) : float3(0.88f, 0.84f, 0.78f);
+    float3 col = water ? float3(0.80f, 0.90f, 0.97f) : float3(0.88f, 0.78f, 0.66f);
     return float4(col * alpha, saturate(alpha));
 }
 
-// Ground-hugging shock / spray / dust blast ring + spherical shock front.
-float4 ciSurfaceShockAccent(float3 origin, float3 ray, float stop, float age,
+// Ground-hugging shock / spray / Mach-stem dust blast ring + spherical shock front.
+float4 ciSurfaceShockAccent(float3 origin, float3 ray, float3 safe, float stop, float age,
                             float ca, float sa, bool water, bool thermo, float scale, float renderRadius,
-                            float seed, texture3d<float> noise) {
+                            float seed, float3 smokeLight, texture3d<float> noise) {
     float4 sphere = ciSphericalShock(origin, ray, stop, age, renderRadius, thermo, water, seed, noise);
-    const float maxAge = thermo ? 0.44f : 0.34f;
-    if (age >= maxAge || abs(ray.y) < 1e-4f) return sphere;
-    const float ringHeight = thermo ? 0.14f : 0.08f;
-    float tPlane = (ringHeight * scale - origin.y) / ray.y;
-    if (tPlane <= 0.f || tPlane >= stop) return sphere;
-    float3 p = origin + ray * tPlane;
-    float rHoriz = length(p.xz);
-    float front = (0.14f + age * (thermo ? 3.25f : 2.15f)) * max(scale, 0.55f);
-    float width = (thermo ? 0.11f : 0.075f) + 0.085f * front;
-    float edge = (rHoriz - front) / width;
-    if (abs(edge) > 2.8f) return sphere;
-    float3 drift = float3(p.xz * (7.5f / max(scale, 0.55f)), age * 3.5f) + ciCloudOffset(seed);
-    float breakUp = 0.24f + 1.22f * smoothstep(0.22f, 0.78f, ciNoise(drift, noise));
-    float azim = 0.72f + 0.28f * (p.x * ca + p.z * sa) / max(rHoriz, 0.05f);
-    float env = smoothstep(0.008f, 0.045f, age) * (1.f - smoothstep(0.11f, maxAge, age));
-    float strength = (thermo ? 0.26f : 0.14f) * exp(-edge * edge) * breakUp * saturate(azim) * env;
-    if (strength <= 0.002f) return sphere;
-    float3 cool = water ? float3(0.76f, 0.86f, 0.90f) : float3(0.78f, 0.70f, 0.60f);
-    float3 warm = float3(1.18f, 0.54f, 0.18f) * (1.f - smoothstep(0.05f, 0.18f, age));
-    float3 col = mix(cool, cool + warm * 0.45f, thermo ? 0.55f : 0.25f);
-    float4 ring = float4(col * strength, saturate(strength));
+    const float maxAge = water ? (thermo ? 0.48f : 0.36f) : (thermo ? 0.84f : 0.68f);
+    if (age >= maxAge) return sphere;
+    if (water) {
+        if (abs(ray.y) < 1e-4f) return sphere;
+        const float ringHeight = thermo ? 0.14f : 0.08f;
+        float tPlane = (ringHeight * scale - origin.y) / ray.y;
+        if (tPlane <= 0.f || tPlane >= stop) return sphere;
+        float3 p = origin + ray * tPlane;
+        float rHoriz = length(p.xz);
+        float front = (0.14f + age * (thermo ? 3.25f : 2.15f)) * max(scale, 0.55f);
+        float width = (thermo ? 0.11f : 0.075f) + 0.085f * front;
+        float edge = (rHoriz - front) / width;
+        if (abs(edge) > 2.8f) return sphere;
+        float3 drift = float3(p.xz * (7.5f / max(scale, 0.55f)), age * 3.5f) + ciCloudOffset(seed);
+        float breakUp = 0.24f + 1.22f * smoothstep(0.22f, 0.78f, ciNoise(drift, noise));
+        float azim = 0.72f + 0.28f * (p.x * ca + p.z * sa) / max(rHoriz, 0.05f);
+        float env = smoothstep(0.008f, 0.045f, age) * (1.f - smoothstep(0.11f, maxAge, age));
+        float strength = (thermo ? 0.26f : 0.16f) * exp(-edge * edge) * breakUp * saturate(azim) * env;
+        if (strength <= 0.002f) return sphere;
+        float3 cool = float3(0.74f, 0.88f, 0.98f) * smokeLight;
+        float3 warm = float3(1.10f, 0.52f, 0.18f) * (1.f - smoothstep(0.05f, 0.18f, age));
+        float3 col = mix(cool, cool + warm * 0.35f, thermo ? 0.35f : 0.15f);
+        float4 ring = float4(col * strength, saturate(strength));
+        return ring + sphere * (1.f - ring.a);
+    }
+
+    // Dry-terrain volumetric ground Mach-stem dust ring with vertical lift & trailing rolling wake.
+    const float sc = max(scale, 0.65f);
+    const float front = (0.16f + age * (thermo ? 3.15f : 2.18f)) * sc;
+    const float width = ((thermo ? 0.14f : 0.105f) + 0.095f * front);
+    const float maxR = front + width * 1.45f;
+    const float liftH = (thermo ? 0.36f : 0.26f) * sc;
+    float2 span = ciIntersectBox(origin, safe, float3(-maxR, 0.006f, -maxR), float3(maxR, liftH, maxR), stop);
+    if (span.y <= span.x) return sphere;
+    const float env = smoothstep(0.008f, 0.045f, age) * (1.f - smoothstep(maxAge * 0.28f, maxAge, age));
+    const float step = (span.y - span.x) / 6.f;
+    const float3 seedOff = ciCloudOffset(seed);
+    float trans = 1.f;
+    float3 sum = 0.f;
+    for (uint i = 0u; i < 6u && trans > 0.08f; ++i) {
+        float t = span.x + (float(i) + 0.5f) * step;
+        float3 p = origin + ray * t;
+        float rHoriz = length(p.xz);
+        float q = (rHoriz - front) / width;
+        if (abs(q) > 2.6f) continue;
+        float wakeQ = (rHoriz - (front - width * 0.65f)) / (width * 0.98f);
+        float wall = exp(-q * q * 2.4f);
+        float wake = rHoriz < front ? exp(-wakeQ * wakeQ) : exp(-q * q * 4.0f);
+        float band = max(wall * 0.88f, wake * 0.96f);
+        float localLift = liftH * (0.48f + 0.52f * wake);
+        float vert = smoothstep(0.004f, 0.045f, p.y) * (1.f - smoothstep(localLift * 0.35f, localLift, p.y));
+        float turb = smoothstep(0.18f, 0.80f, ciNoise(p * (6.2f / sc) - float3(0.f, age * 1.8f, 0.f) + seedOff, noise));
+        float dens = band * vert * (0.42f + 1.05f * turb) * env * (thermo ? 2.45f : 1.95f);
+        float alpha = 1.f - exp(-dens * step);
+        if (alpha <= 0.002f) continue;
+        float3 dustCol = mix(float3(0.46f, 0.36f, 0.27f), float3(0.72f, 0.51f, 0.30f), saturate(wall * 0.72f + p.y / max(localLift, 0.05f) * 0.35f)) * smokeLight;
+        float3 shockGlint = float3(1.15f, 0.52f, 0.16f) * (1.f - smoothstep(0.04f, 0.20f, age)) * wall * (thermo ? 0.45f : 0.20f);
+        sum += trans * alpha * (dustCol + shockGlint);
+        trans *= 1.f - alpha;
+    }
+    float4 ring = float4(sum, 1.f - trans);
     return ring + sphere * (1.f - ring.a);
 }
 
@@ -466,12 +506,24 @@ float4 ciSurfaceUnified(constant ClusterImpactUniforms& u, float3 origin, float3
         ash[4] = { wind * 0.36f + float3(0.f, 0.15f + 0.43f * lift, 0.f), 1.f / float3(0.19f + 0.11f * spread, 0.29f + 0.20f * lift, 0.21f + 0.08f * spread), 0.65f * heatFoot, 2.01f };
     }
 
+    // Ground-hugging rolling base-surge density skirt (earthen ochre-umber dust on Land, cool mist collar on Sea).
+    const float skirtGain = water
+        ? (isThermo ? 1.20f : isHE ? 0.90f : isCluster ? 0.85f : 0.65f)
+        : (isThermo ? 1.45f : isHE ? 1.12f : isCluster ? 1.05f : 0.92f);
+    const float skirtLifeMax = isThermo ? 7.6f : isIncendiary ? 6.5f : 5.8f;
+    const float skirtEnv = smoothstep(0.02f, 0.16f, age) * (1.f - smoothstep(skirtLifeMax * 0.38f, skirtLifeMax, age)) * outerFade;
+    const float skirtGrowth = pow(max(age, 0.f) + 0.05f, 0.60f);
+    const float skirtRadius = (0.36f + (isThermo ? 0.58f : isHE ? 0.44f : isCluster ? 0.38f : 0.32f) * skirtGrowth) * max(widthScale, 0.85f);
+    const float skirtHeight = (water ? 0.18f : (isThermo ? 0.30f : isHE ? 0.26f : isCluster ? 0.22f : 0.18f)) * max(heightScale, 0.85f);
+
     const float ashXZ = ashLife > 0.002f ? (isThermo ? 0.95f + 0.85f * spread : isIncendiary ? 0.78f + 0.62f * spread : isCluster ? 0.64f + 0.48f * spread : 0.72f + 0.65f * spread) : 0.f;
     const float ashTop = ashLife > 0.002f ? (isThermo ? 1.10f + 1.75f * lift : isIncendiary ? 0.95f + 1.45f * lift : isCluster ? 0.72f + 1.15f * lift : 0.85f + 1.50f * lift) : 0.f;
     const float flameXZ = (lightLife > 0.002f || pulse > 0.002f) ? ((isThermo ? 1.42f : isIncendiary ? 1.30f : 0.95f) * flameScale) : 0.f;
     const float flameTop = (lightLife > 0.002f || pulse > 0.002f) ? ((isThermo ? 1.72f : isIncendiary ? 1.32f : 1.22f) * flameScale) : 0.f;
-    const float boxXZ = max(ashXZ, flameXZ);
-    const float boxTop = max(ashTop, flameTop);
+    const float skirtXZ = skirtEnv > 0.002f ? (skirtRadius * 1.18f) : 0.f;
+    const float skirtTop = skirtEnv > 0.002f ? (skirtHeight * 1.55f) : 0.f;
+    const float boxXZ = max(max(ashXZ, flameXZ), skirtXZ);
+    const float boxTop = max(max(ashTop, flameTop), skirtTop);
     if (boxXZ <= 1e-4f || boxTop <= 1e-4f) return 0.f;
 
     float2 span = ciIntersectBox(origin, safe, float3(-boxXZ, 0.006f, -boxXZ), float3(boxXZ, boxTop, boxXZ), stop);
@@ -490,14 +542,22 @@ float4 ciSurfaceUnified(constant ClusterImpactUniforms& u, float3 origin, float3
         : mix(12.f, 16.f, smoothstep(0.10f, 0.36f, projected));
     const float baseStep = max((f - n) / wanted, 0.010f);
 
-    float3 sky = water ? float3(0.415f, 0.465f, 0.495f) : float3(0.45f, 0.422f, 0.388f);
-    float3 dark = water ? float3(0.068f, 0.084f, 0.104f) : float3(0.075f, 0.062f, 0.054f);
-    if (isIncendiary) {
-        sky = water ? float3(0.28f, 0.30f, 0.32f) : float3(0.24f, 0.21f, 0.19f);
-        dark = float3(0.025f, 0.022f, 0.022f);
+    // Calibrated per-warhead x per-surface palettes synced with shockwave::land::surfacePlumePalette.
+    float3 sky = water ? float3(0.36f, 0.43f, 0.50f) : float3(0.56f, 0.43f, 0.31f);
+    float3 dark = water ? float3(0.055f, 0.074f, 0.102f) : float3(0.095f, 0.068f, 0.046f);
+    float3 surgeTint = water ? float3(0.44f, 0.54f, 0.65f) : float3(0.64f, 0.47f, 0.30f);
+    if (isCluster) {
+        sky = water ? float3(0.39f, 0.46f, 0.53f) : float3(0.58f, 0.45f, 0.32f);
+        dark = water ? float3(0.060f, 0.078f, 0.106f) : float3(0.096f, 0.070f, 0.048f);
+        surgeTint = water ? float3(0.48f, 0.58f, 0.68f) : float3(0.66f, 0.50f, 0.33f);
+    } else if (isIncendiary) {
+        sky = water ? float3(0.26f, 0.30f, 0.34f) : float3(0.32f, 0.24f, 0.18f);
+        dark = water ? float3(0.024f, 0.028f, 0.036f) : float3(0.024f, 0.018f, 0.015f);
+        surgeTint = water ? float3(0.34f, 0.41f, 0.49f) : float3(0.44f, 0.32f, 0.22f);
     } else if (isThermo) {
-        sky = water ? float3(0.46f, 0.49f, 0.51f) : float3(0.50f, 0.46f, 0.41f);
-        dark = water ? float3(0.068f, 0.078f, 0.090f) : float3(0.072f, 0.060f, 0.050f);
+        sky = water ? float3(0.40f, 0.47f, 0.54f) : float3(0.48f, 0.36f, 0.25f);
+        dark = water ? float3(0.058f, 0.074f, 0.098f) : float3(0.080f, 0.056f, 0.038f);
+        surgeTint = water ? float3(0.46f, 0.56f, 0.66f) : float3(0.54f, 0.39f, 0.25f);
     }
     const float3 lightDir = u.toLight.xyz;
 
@@ -531,7 +591,9 @@ float4 ciSurfaceUnified(constant ClusterImpactUniforms& u, float3 origin, float3
         if (ashLife > 0.002f) {
             for (uint j = 0u; j < ashCount; ++j) ashDist = min(ashDist, ciFrontDist(p, ash[j]));
         }
-        if (heatDist > 1.50f && ashDist > 1.52f && (pulse < 0.002f || dot(p / flameScale, p / flameScale) > 0.25f)) continue;
+        float rSkirtNorm = length(p.xz) / max(skirtRadius, 0.10f);
+        bool inSkirt = skirtEnv > 0.002f && p.y < skirtHeight * 1.50f && rSkirtNorm < 1.18f;
+        if (heatDist > 1.50f && ashDist > 1.52f && !inSkirt && (pulse < 0.002f || dot(p / flameScale, p / flameScale) > 0.25f)) continue;
 
         float3 world = float3(dot(p, axis), p.y, dot(p, side));
         float3 sampleCoord = world * float3(5.2f, 4.4f, 5.2f) - float3(0.025f, 0.14f, 0.02f) * age + noiseOffset;
@@ -604,11 +666,37 @@ float4 ciSurfaceUnified(constant ClusterImpactUniforms& u, float3 origin, float3
             float soot = shape * ashLife * smoothstep(0.018f, 0.115f, p.y);
             float selfShadow = exp(-max(0.f, 0.85f - p.y) * 0.42f);
             float relief = smoothstep(0.04f, 0.92f, (lit / max(total, 0.001f)) * (0.48f + 0.52f * selfShadow) + .42f * curl);
-            ashTone = mix(dark, sky, relief) * u.smoke.rgb;
+            float3 plumeSky = sky;
+            float3 plumeDark = dark;
+            if (!water && isIncendiary) {
+                // Darker charred core soot near ground center transitioning outward to warm earth ash.
+                float coreChar = (1.f - smoothstep(0.12f, 0.58f, length(p.xz))) * (1.f - smoothstep(0.08f, 0.65f, p.y));
+                plumeSky = mix(sky, float3(0.14f, 0.10f, 0.085f), coreChar * 0.62f);
+                plumeDark = mix(dark, float3(0.010f, 0.009f, 0.009f), coreChar * 0.55f);
+            }
+            ashTone = mix(plumeDark, plumeSky, relief) * u.smoke.rgb;
             float scatterGain = isIncendiary ? 0.56f : isThermo ? 0.42f : isCluster ? 0.24f : 0.30f;
             ashTone += float3(1.0f, 0.38f, 0.07f) * scatterGain * lightLife * (1.f - smoothstep(0.08f, 0.68f, p.y)) * (0.45f + 0.45f * relief);
             density += soot * sootScale;
             ashTone *= soot * sootScale;
+        }
+
+        if (inSkirt) {
+            float noseLift = smoothstep(0.32f, 0.88f, rSkirtNorm) * (1.f - smoothstep(0.88f, 1.15f, rSkirtNorm));
+            float envH = skirtHeight * (0.68f + 0.62f * noseLift);
+            float radialMask = smoothstep(0.08f, 0.28f, rSkirtNorm) * (1.f - smoothstep(0.76f, 1.12f, rSkirtNorm));
+            float vertMask = smoothstep(0.006f, 0.045f, p.y) * (1.f - smoothstep(envH * 0.38f, envH, p.y));
+            float skirtTurb = smoothstep(0.20f, 0.78f, ciFbm2(world * float3(5.6f, 7.2f, 5.6f) - float3(0.f, age * 0.55f, 0.f) + noiseOffset, noise));
+            // Billowing soil ejecta collar for HE / Cluster on dry terrain.
+            float ejectaBoost = (!water && (isHE || isCluster)) ? (1.f - smoothstep(0.4f, 2.3f, age)) * smoothstep(0.25f, 0.55f, rSkirtNorm) * (1.f - smoothstep(0.55f, 0.88f, rSkirtNorm)) * 0.85f : 0.f;
+            float skirtVal = radialMask * vertMask * (0.38f + 1.02f * skirtTurb) * skirtEnv * skirtGain * (water ? 0.95f : (1.55f + ejectaBoost));
+            if (skirtVal > 0.002f) {
+                float skirtLight = saturate(0.42f + 0.44f * (p.y / max(envH, 0.05f)) + 0.28f * dot(normalize(float3(p.x, 0.1f, p.z)), lightDir) + rough * 0.45f);
+                float3 skirtCol = mix(dark * 1.15f, surgeTint, smoothstep(0.10f, 0.92f, skirtLight)) * u.smoke.rgb;
+                skirtCol += float3(1.0f, 0.42f, 0.09f) * (isIncendiary ? 0.36f : 0.24f) * lightLife * (1.f - smoothstep(0.25f, 0.85f, rSkirtNorm));
+                density += skirtVal;
+                ashTone += skirtCol * skirtVal;
+            }
         }
 
         float init = 0.f;
@@ -623,8 +711,8 @@ float4 ciSurfaceUnified(constant ClusterImpactUniforms& u, float3 origin, float3
         float3 radiance = ashTone + flameTone * flame * 2.90f + flashCol * init * 7.0f;
         // The interval already ends at scene depth. Fading a second time
         // across 28% of the volume let every ripple cut a stripe in the
-        // foreground plume. Soften just the contact at the waterline.
-        const float feather = water ? max(0.012f, segLen * 0.65f) : max(0.28f, segLen * 2.0f);
+        // foreground plume. Soften just the contact at the waterline/ground plane.
+        const float feather = water ? max(0.012f, segLen * 0.65f) : max(0.04f, segLen * 0.85f);
         const float depthFade = smoothstep(0.f, feather, stop - (tCursor - segLen * 0.5f));
         const float opticalDepth = water ? ext + 2.1f * flame + 4.f * init : ext;
         const float alpha = (1.f - exp(-opticalDepth * segLen)) * depthFade;
@@ -708,8 +796,8 @@ float4 ciAirBody(constant ClusterImpactUniforms& u, float3 origin, float3 ray, f
                 : mix(11.f, 16.f, smoothstep(0.10f, 0.36f, projected));
             const float baseStep = max((f - n) / wanted, 0.010f);
 
-            const float3 sky = isIncendiary ? float3(0.28f, 0.26f, 0.24f) : float3(0.56f, 0.59f, 0.62f);
-            const float3 dark = isIncendiary ? float3(0.032f, 0.028f, 0.026f) : float3(0.090f, 0.100f, 0.114f);
+            const float3 sky = isIncendiary ? float3(0.28f, 0.26f, 0.26f) : float3(0.54f, 0.58f, 0.64f);
+            const float3 dark = isIncendiary ? float3(0.030f, 0.028f, 0.030f) : float3(0.082f, 0.094f, 0.116f);
             const float3 lightDir = u.toLight.xyz;
 
             float trans = 1.f;
@@ -925,10 +1013,10 @@ float4 ciCumulativeJet(constant ClusterImpactUniforms& u, float3 origin, float3 
 
                 float3 coreCol = float3(3.2f, 4.1f, 5.2f);
                 float3 copperCol = float3(3.6f, 1.55f, 0.25f);
-                float3 spallCol = float3(2.8f, 0.85f, 0.10f);
+                float3 spallCol = (!water && !air) ? float3(3.4f, 1.28f, 0.16f) : (water ? float3(2.2f, 2.4f, 2.6f) : float3(2.8f, 0.85f, 0.10f));
                 float3 rad = coreCol * (coreLance * (2.6f + 1.4f * machDiamonds) + focal * 2.4f) +
                              copperCol * (outerSheath * 1.45f) +
-                             spallCol * (spall * 1.35f);
+                             spallCol * (spall * ((!water && !air) ? 1.75f : 1.35f));
                 float density = (coreLance * 2.2f + outerSheath * 1.6f + spall * 1.2f + focal * 2.0f) / max(jetScale, 0.15f);
                 float alpha = 1.f - exp(-density * segLen * 2.4f);
                 light += trans * alpha * (rad / max(density, 1e-3f));
@@ -938,20 +1026,40 @@ float4 ciCumulativeJet(constant ClusterImpactUniforms& u, float3 origin, float3 
         }
     }
 
-    if (age < 0.28f) {
-        float denom = dot(ray, incomingAxis);
-        if (abs(denom) > 1e-4f) {
-            float tPlane = -dot(origin, incomingAxis) / denom;
-            if (tPlane > 0.f && tPlane < stop) {
-                float3 hitP = origin + ray * tPlane;
-                float rPlane = length(hitP - incomingAxis * dot(hitP, incomingAxis)) / jetScale;
-                float front = 0.08f + age * 2.85f;
-                float ring = exp(-pow((rPlane - front) / (0.038f + 0.07f * front), 2.f));
-                float env = smoothstep(0.004f, 0.032f, age) * (1.f - smoothstep(0.09f, 0.28f, age));
-                float mist = ciNoise(hitP * (7.5f / max(jetScale, 0.35f)) + ciCloudOffset(seed), noise);
-                float strength = 0.22f * ring * env * (.42f + 1.16f * mist);
-                float4 collar = float4(float3(1.15f, 0.92f, 0.65f) * strength, strength);
-                jetCol = jetCol + collar * (1.f - jetCol.a);
+    if (!air && age < 0.42f) {
+        if (!water) {
+            // Dry-terrain crater-mouth earthen dust breach ring on the ground plane.
+            if (abs(ray.y) > 1e-4f) {
+                float tPlane = (0.04f - origin.y) / ray.y;
+                if (tPlane > 0.f && tPlane < stop) {
+                    float3 hitP = origin + ray * tPlane;
+                    float rPlane = length(hitP.xz) / max(jetScale, 0.35f);
+                    float front = 0.10f + age * 2.65f;
+                    float ring = exp(-pow((rPlane - front) / (0.065f + 0.09f * front), 2.f));
+                    float env = smoothstep(0.004f, 0.032f, age) * (1.f - smoothstep(0.14f, 0.42f, age));
+                    float mist = ciNoise(hitP * (6.8f / max(jetScale, 0.35f)) + ciCloudOffset(seed), noise);
+                    float strength = 0.44f * ring * env * (.45f + 1.10f * mist);
+                    float3 ringCol = mix(float3(0.68f, 0.48f, 0.28f), float3(1.65f, 0.72f, 0.18f), 1.f - smoothstep(0.04f, 0.18f, age)) * u.smoke.rgb;
+                    float4 collar = float4(ringCol * strength, saturate(strength));
+                    jetCol = jetCol + collar * (1.f - jetCol.a);
+                }
+            }
+        } else {
+            // Maritime blue-white surface breach spray collar.
+            float denom = dot(ray, incomingAxis);
+            if (abs(denom) > 1e-4f) {
+                float tPlane = -dot(origin, incomingAxis) / denom;
+                if (tPlane > 0.f && tPlane < stop) {
+                    float3 hitP = origin + ray * tPlane;
+                    float rPlane = length(hitP - incomingAxis * dot(hitP, incomingAxis)) / jetScale;
+                    float front = 0.08f + age * 2.85f;
+                    float ring = exp(-pow((rPlane - front) / (0.045f + 0.075f * front), 2.f));
+                    float env = smoothstep(0.004f, 0.032f, age) * (1.f - smoothstep(0.09f, 0.34f, age));
+                    float mist = ciNoise(hitP * (7.5f / max(jetScale, 0.35f)) + ciCloudOffset(seed), noise);
+                    float strength = 0.32f * ring * env * (.42f + 1.16f * mist);
+                    float4 collar = float4(float3(0.64f, 0.80f, 0.94f) * u.smoke.rgb * strength, saturate(strength));
+                    jetCol = jetCol + collar * (1.f - jetCol.a);
+                }
             }
         }
     }
@@ -979,9 +1087,12 @@ float4 ciCumulativeJet(constant ClusterImpactUniforms& u, float3 origin, float3 
         if (sSpan.y > sSpan.x) {
             const float wanted = mix(18.f, 24.f, smoothstep(0.10f, 0.36f, projected));
             const float sStep = max((sSpan.y - sSpan.x) / wanted, 0.012f);
-            const float3 sky = water ? float3(0.39f, 0.43f, 0.46f) : float3(0.36f, 0.34f, 0.31f);
-            const float3 dark = float3(0.052f, 0.050f, 0.052f);
+            const float3 sky = air ? float3(0.46f, 0.50f, 0.58f)
+                                   : (water ? float3(0.36f, 0.46f, 0.56f) : float3(0.50f, 0.38f, 0.27f));
+            const float3 dark = air ? float3(0.065f, 0.078f, 0.098f)
+                                    : (water ? float3(0.048f, 0.068f, 0.092f) : float3(0.074f, 0.054f, 0.039f));
             const float3 lightDir = u.toLight.xyz;
+            const float coneEnv = air ? 0.f : (smoothstep(0.01f, 0.07f, age) * (1.f - smoothstep(0.65f, water ? 2.15f : 2.35f, age)));
             float trans = 1.f;
             float3 res = 0.f;
             for (uint i = 0u; i < 26u && trans > 0.03f; ++i) {
@@ -990,29 +1101,64 @@ float4 ciCumulativeJet(constant ClusterImpactUniforms& u, float3 origin, float3 
                 float3 p = origin + ray * t;
                 float ashDist = 8.f;
                 for (uint j = 0u; j < 5u; ++j) ashDist = min(ashDist, ciFrontDist(p, ash[j]));
-                if (ashDist > 1.5f) continue;
 
-                float fbm = ciFbm2(p * (4.8f / max(jetScale, 0.35f)) - ventDir * (age * 1.4f) + ciCloudOffset(seed), noise);
-                float rough = fbm - 0.50f;
-                float curl = ciNoise(p * (11.f / max(jetScale, 0.35f)) - ventDir * (age * 1.1f) + ciCloudOffset(seed), noise) - 0.5f;
-                float lit = 0.f, total = 0.f;
-                for (uint j = 0u; j < 5u; ++j) {
-                    float3 local = (p - ash[j].o) * ash[j].inv;
-                    float edge = dot(local, local) + rough * 1.38f + curl * 0.34f;
-                    float shell = 1.f - smoothstep(0.42f, 1.05f, edge);
-                    float w = shell * ash[j].opacity;
-                    float phase = saturate(dot(local, lightDir) * 0.85f + 0.38f);
-                    lit += w * saturate(phase + clamp(edge * 0.20f + 0.14f, 0.f, 0.32f) + rough * 0.5f);
-                    total += w;
+                float coneDensity = 0.f;
+                float3 coneTone = 0.f;
+                if (coneEnv > 0.002f && p.y > 0.005f && p.y < 1.35f) {
+                    float rH = length(p.xz) / max(jetScale, 0.35f);
+                    float yN = p.y / max(jetScale, 0.35f);
+                    float coneR = (water ? 0.16f : 0.14f) + yN * (water ? 0.62f : 0.72f) + age * (water ? 0.20f : 0.24f);
+                    float coneW = 0.10f + yN * 0.18f;
+                    float shell = exp(-pow((rH - coneR) / coneW, 2.f)) * smoothstep(0.005f, 0.08f, yN) * (1.f - smoothstep(0.55f, 1.35f, yN));
+                    if (shell > 0.02f) {
+                        float clod = smoothstep(0.20f, 0.78f, ciFbm2(p * (6.2f / max(jetScale, 0.35f)) - float3(0.f, age * (water ? 1.8f : 2.2f), 0.f) + ciCloudOffset(seed), noise));
+                        if (water) {
+                            coneDensity = shell * (0.42f + 1.05f * clod) * coneEnv * 2.15f;
+                            coneTone = mix(float3(0.24f, 0.36f, 0.48f), float3(0.68f, 0.82f, 0.94f), clod) * u.smoke.rgb;
+                        } else {
+                            coneDensity = shell * (0.48f + 1.25f * clod) * coneEnv * 2.65f;
+                            float3 rock = mix(float3(0.14f, 0.10f, 0.07f), float3(0.54f, 0.38f, 0.24f), clod) * u.smoke.rgb;
+                            float slagRim = (1.f - smoothstep(0.08f, 0.52f, age)) * (1.f - smoothstep(0.10f, 0.65f, yN)) * smoothstep(0.45f, 0.85f, clod);
+                            coneTone = rock + float3(2.8f, 1.15f, 0.16f) * slagRim * 0.85f;
+                        }
+                    }
                 }
-                float shape = 1.f - exp(-total * 1.30f);
-                float soot = shape * ashLife;
-                float relief = smoothstep(0.05f, 0.90f, lit / max(total, 0.001f));
-                float3 tone = mix(dark, sky, relief) * u.smoke.rgb;
-                float craterGlow = (1.f - smoothstep(0.15f, 1.05f, age)) * exp(-dot(p / max(jetScale, 0.3f), p / max(jetScale, 0.3f)) * 4.5f);
-                tone += float3(1.4f, 0.52f, 0.10f) * craterGlow * (0.5f + 0.5f * relief);
-                float alpha = 1.f - exp(-soot * 2.45f * sStep);
-                res += trans * alpha * tone;
+                if (ashDist > 1.5f && coneDensity <= 0.002f) continue;
+
+                float totalExt = coneDensity;
+                float3 totalRad = coneTone * coneDensity;
+                if (ashDist <= 1.5f) {
+                    float fbm = ciFbm2(p * (4.8f / max(jetScale, 0.35f)) - ventDir * (age * 1.4f) + ciCloudOffset(seed), noise);
+                    float rough = fbm - 0.50f;
+                    float curl = ciNoise(p * (11.f / max(jetScale, 0.35f)) - ventDir * (age * 1.1f) + ciCloudOffset(seed), noise) - 0.5f;
+                    float lit = 0.f, total = 0.f;
+                    for (uint j = 0u; j < 5u; ++j) {
+                        float3 local = (p - ash[j].o) * ash[j].inv;
+                        float edge = dot(local, local) + rough * 1.38f + curl * 0.34f;
+                        float shell = 1.f - smoothstep(0.42f, 1.05f, edge);
+                        float w = shell * ash[j].opacity;
+                        float phase = saturate(dot(local, lightDir) * 0.85f + 0.38f);
+                        lit += w * saturate(phase + clamp(edge * 0.20f + 0.14f, 0.f, 0.32f) + rough * 0.5f);
+                        total += w;
+                    }
+                    float shape = 1.f - exp(-total * 1.30f);
+                    float soot = shape * ashLife;
+                    float relief = smoothstep(0.05f, 0.90f, lit / max(total, 0.001f));
+                    float3 tone = mix(dark, sky, relief) * u.smoke.rgb;
+                    if (!water && !air) {
+                        float craterGlow = (1.f - smoothstep(0.15f, 1.25f, age)) * exp(-dot(p / max(jetScale, 0.3f), p / max(jetScale, 0.3f)) * 4.2f);
+                        tone += float3(1.9f, 0.72f, 0.12f) * craterGlow * (0.5f + 0.5f * relief);
+                    } else if (water) {
+                        float sprayGlow = (1.f - smoothstep(0.10f, 0.85f, age)) * (1.f - smoothstep(0.05f, 0.55f, p.y));
+                        tone += float3(0.32f, 0.48f, 0.62f) * sprayGlow * u.smoke.rgb * (0.4f + 0.6f * relief);
+                    }
+                    float ashExt = soot * 2.45f;
+                    totalExt += ashExt;
+                    totalRad += tone * ashExt;
+                }
+                if (totalExt <= 0.002f) continue;
+                float alpha = 1.f - exp(-totalExt * sStep);
+                res += trans * alpha * (totalRad / totalExt);
                 trans *= 1.f - alpha;
             }
             smokeCol = float4(res, 1.f - trans);
@@ -1043,7 +1189,7 @@ fragment float4 cluster_surface_fs(float4 pixel [[position]], constant ClusterIm
 
     float4 combined = ciSurfaceUnified(u, origin, ray, safe, stop, age, rawAge, u.waveParams.z, ca, sa, u.volumeParams.z, u.volumeParams.w, u.params.z, water, u.waveParams.w, radius, warhead, ign, noise);
     const float cueScale = (warhead == 6u) ? 1.f : (warhead == 2u ? 0.65f : 1.f);
-    float4 cue = ciSurfaceShockAccent(origin, ray, stop, age, ca, sa, water, warhead == 6u, cueScale, radius, u.params.z, noise);
+    float4 cue = ciSurfaceShockAccent(origin, ray, safe, stop, age, ca, sa, water, warhead == 6u, cueScale, radius, u.params.z, u.smoke.rgb, noise);
     combined = cue + combined * (1.f - cue.a);
 
     if (warhead != 1u && warhead != 3u) {
@@ -1370,9 +1516,9 @@ public:
         const bool compactSmoke = volumeAge > 1.0f && !isThermo && !isIncendiary && !midair;
         const float bound = focused ? 1.2f :
                             isJet ? 1.85f :
-                            compactSmoke ? 1.62f :
+                            compactSmoke ? 1.80f :
                             midair ? std::max(1.55f, shockBound) :
-                            isThermo ? std::max(1.85f, shockBound) : 1.70f;
+                            isThermo ? std::max(2.05f, shockBound) : 1.90f;
         const float lowY = focused ? -bound :
                            isJet ? -1.85f :
                            midair ? -bound : -0.15f;

@@ -322,6 +322,196 @@ void testSmokePlumeDescriptors()
     assert(late.riseRatio > early.riseRatio);
 }
 
+void testLandTerrainAndNormals()
+{
+    using namespace shockwave::land;
+    // Flat concrete pad inside r <= 29m (keep +eps=0.6 inside pad for exact zero normal)
+    for (float r : {0.0f, 10.0f, 28.0f}) {
+        assert(std::fabs(evaluateTerrainBaseHeight(r, 0.0f)) < 1e-5f);
+        float nx = 0.0f, ny = 0.0f, nz = 0.0f;
+        evaluateTerrainBaseNormal(r, 0.0f, nx, ny, nz);
+        assert(std::fabs(nx) < 1e-5f && std::fabs(ny - 1.0f) < 1e-5f && std::fabs(nz) < 1e-5f);
+    }
+
+    // Rolling plain and perimeter volcanic ridges: finite height and accurate unit normal
+    constexpr float eps = 0.6f;
+    for (auto pt : std::array<std::pair<float, float>, 4>{{{80.0f, 20.0f}, {-95.0f, 60.0f}, {-220.0f, -180.0f}, {260.0f, -150.0f}}}) {
+        const float h = evaluateTerrainBaseHeight(pt.first, pt.second);
+        float nx = 0.0f, ny = 0.0f, nz = 0.0f;
+        evaluateTerrainBaseNormal(pt.first, pt.second, nx, ny, nz);
+        assert(std::isfinite(h) && std::isfinite(nx) && std::isfinite(ny) && std::isfinite(nz));
+        assert(std::fabs(std::sqrt(nx * nx + ny * ny + nz * nz) - 1.0f) < 1e-4f);
+        assert(ny > 0.1f);
+        const float dhx = (evaluateTerrainBaseHeight(pt.first + eps, pt.second) - evaluateTerrainBaseHeight(pt.first - eps, pt.second)) / (2.0f * eps);
+        const float dhz = (evaluateTerrainBaseHeight(pt.first, pt.second + eps) - evaluateTerrainBaseHeight(pt.first, pt.second - eps)) / (2.0f * eps);
+        const float invL = 1.0f / std::sqrt(dhx * dhx + 1.0f + dhz * dhz);
+        assert(std::fabs(nx + dhx * invL) < 1e-4f);
+        assert(std::fabs(nz + dhz * invL) < 1e-4f);
+    }
+
+    // Front sea-facing corridor (ang = 0.55 + pi/2) averages lower than opposite back ridges
+    const float angFront = 0.55f + 1.5707963f;
+    const float angBack = 0.55f - 1.5707963f;
+    float sumFront = 0.0f, sumBack = 0.0f;
+    for (int i = 0; i < 9; ++i) {
+        const float r = 240.0f + float(i) * 15.0f;
+        sumFront += evaluateTerrainBaseHeight(std::cos(angFront) * r, std::sin(angFront) * r);
+        sumBack += evaluateTerrainBaseHeight(std::cos(angBack) * r, std::sin(angBack) * r);
+    }
+    assert(sumBack / 9.0f > sumFront / 9.0f + 2.0f);
+}
+
+void testLandCraterFieldLifecycleAndSlopes()
+{
+    using namespace shockwave;
+    using namespace shockwave::land;
+
+    LandCraterField field;
+    assert(!field.active());
+    assert(field.activeCount() == 0);
+    assert(field.add(NAN, 0.0f, 0.0f, ExplosionKind::HighExplosive, 18.0f) == LandCraterField::capacity);
+    assert(!field.active());
+
+    // Add one HE crater and verify opening, bowl, rim, slopes, scorch, and ember decay
+    const size_t idx0 = field.add(10.0f, 0.0f, -5.0f, ExplosionKind::HighExplosive, 18.0f, 2.3f);
+    assert(idx0 == 0 && field.active() && field.activeCount() == 1);
+    const auto atZero = field.evaluate(10.0f, -5.0f);
+    assert(std::fabs(atZero.dy) < 1e-5f); // age=0 -> excavation hasn't opened yet
+
+    field.advance(0.30f);
+    const auto center = field.evaluate(10.0f, -5.0f);
+    assert(center.dy < -1.0f);
+    assert(center.scorch > 0.5f);
+    assert(center.emberHeat > 0.5f);
+
+    const float rApp = field.craters[idx0].apparentRadius;
+    const auto onRim = field.evaluate(10.0f + rApp * 1.12f, -5.0f);
+    assert(onRim.dy > 0.2f);
+    assert(onRim.rimMask > 0.5f);
+
+    // Analytical radial slope matches radial finite difference tightly; full 2D gradient includes
+    // slight azimuthal wave asymmetry term omitted in land_interaction.hpp (~0.03 at rim flank).
+    constexpr float eps = 0.05f;
+    for (float frac : {0.35f, 0.72f, 1.08f, 1.35f}) {
+        const float ux = 0.8f, uz = 0.6f;
+        const float px = 10.0f + rApp * frac * ux;
+        const float pz = -5.0f + rApp * frac * uz;
+        const auto s = field.evaluate(px, pz);
+        const float fdx = (field.evaluate(px + eps, pz).dy - field.evaluate(px - eps, pz).dy) / (2.0f * eps);
+        const float fdz = (field.evaluate(px, pz + eps).dy - field.evaluate(px, pz - eps).dy) / (2.0f * eps);
+        const float sRad = s.slopeX * ux + s.slopeZ * uz;
+        const float fdRad = fdx * ux + fdz * uz;
+        assert(std::isfinite(s.slopeX) && std::isfinite(s.slopeZ));
+        assert(std::fabs(sRad - fdRad) < 0.01f);
+        assert(std::fabs(s.slopeX - fdx) < 0.05f);
+        assert(std::fabs(s.slopeZ - fdz) < 0.05f);
+    }
+
+    // Coalescing within 25% radius preserves slot: smaller deepens, larger replaces
+    const float prevDepth = field.craters[idx0].depth;
+    const size_t mergedSmall = field.add(10.5f, 0.0f, -5.0f, ExplosionKind::Cluster, 12.0f, 3.1f);
+    assert(mergedSmall == idx0 && field.activeCount() == 1);
+    assert(field.craters[idx0].depth > prevDepth);
+    assert(field.craters[idx0].age == 0.0f);
+
+    const size_t mergedBig = field.add(10.2f, 0.0f, -5.0f, ExplosionKind::Nuclear, 220.0f, 4.0f);
+    assert(mergedBig == idx0 && field.activeCount() == 1);
+    assert(field.craters[idx0].warheadWireId == explosionSpec(ExplosionKind::Nuclear).wireId);
+
+    // Ember decays while scorch persists
+    field.advance(1.0f);
+    const auto hot = field.evaluate(10.2f, -5.0f);
+    field.advance(28.0f);
+    const auto cool = field.evaluate(10.2f, -5.0f);
+    assert(cool.emberHeat < hot.emberHeat * 0.25f);
+    assert(cool.scorch > 0.7f);
+
+    // Capacity wrap-around: 20 spaced craters keep activeCount == capacity (16)
+    field.clear();
+    assert(!field.active() && field.activeCount() == 0);
+    for (int i = 0; i < 20; ++i) {
+        field.add(float(i) * 80.0f, 0.0f, 0.0f, ExplosionKind::HighExplosive, 18.0f, float(i));
+    }
+    assert(field.activeCount() == LandCraterField::capacity);
+
+    // Stacked deep craters saturate smoothly without exceeding -14.5m
+    field.clear();
+    for (int i = 0; i < 12; ++i) {
+        field.add(float(i) * 0.1f, 0.0f, 0.0f, ExplosionKind::Nuclear, 220.0f, float(i), 2.0f);
+        field.advance(1.5f); // bypass age < 1.2s coalesce to force stacking
+    }
+    const auto stacked = field.evaluate(0.5f, 0.0f);
+    assert(std::isfinite(stacked.dy) && stacked.dy < -10.0f && stacked.dy >= -14.5f - 1e-4f);
+}
+
+void testEjectaCurtainMachStemAndPalettes()
+{
+    using namespace shockwave;
+    using namespace shockwave::land;
+
+    // Ejecta curtain & base surge envelope
+    const auto e0 = evaluateEjectaCurtainState(ExplosionKind::HighExplosive, 0.0f, 18.0f);
+    assert(e0.curtainAlpha == 0.0f && e0.dustSkirtAlpha == 0.0f && e0.sheetHeight == 0.0f);
+    const auto eBad = evaluateEjectaCurtainState(ExplosionKind::HighExplosive, NAN, 18.0f);
+    assert(std::isfinite(eBad.sheetHeight) && eBad.curtainAlpha == 0.0f);
+
+    const auto heMid = evaluateEjectaCurtainState(ExplosionKind::HighExplosive, 0.8f, 18.0f);
+    const auto heLate = evaluateEjectaCurtainState(ExplosionKind::HighExplosive, 3.8f, 18.0f);
+    const auto jetMid = evaluateEjectaCurtainState(ExplosionKind::FocusedJet, 0.6f, 14.0f);
+    const auto thermoLate = evaluateEjectaCurtainState(ExplosionKind::Thermobaric, 3.8f, 27.3f);
+    const auto incLate = evaluateEjectaCurtainState(ExplosionKind::Incendiary, 3.8f, 15.4f);
+    const auto nucLate = evaluateEjectaCurtainState(ExplosionKind::Nuclear, 3.8f, 220.0f);
+    assert(heMid.sheetHeight > 5.0f && heMid.curtainAlpha > 0.5f);
+    assert(heLate.dustSkirtRadius > heMid.dustSkirtRadius);
+    assert(heLate.dustSkirtRadius > heLate.sheetRadius);
+    assert(jetMid.coneAngleRad < heMid.coneAngleRad && jetMid.debrisSpeedMps > heMid.debrisSpeedMps);
+    assert(thermoLate.dustSkirtRadius > incLate.dustSkirtRadius);
+    assert(nucLate.dustSkirtRadius > thermoLate.dustSkirtRadius);
+
+    // Ground Mach stem compression wall, trailing wake, and radial slope
+    const auto off = evaluateGroundMachStem(0.0f, 0.0f, 0.0f, 8.0f, 1.0f, 10.0f, 0.0f);
+    assert(off.pressureWall == 0.0f && off.dustLift == 0.0f);
+    const auto far = evaluateGroundMachStem(0.0f, 0.0f, 50.0f, 8.0f, 1.0f, 120.0f, 0.0f);
+    assert(far.pressureWall == 0.0f && far.dustLift == 0.0f);
+    const auto peak = evaluateGroundMachStem(0.0f, 0.0f, 50.0f, 8.0f, 1.0f, 50.0f, 0.0f);
+    const auto behind = evaluateGroundMachStem(0.0f, 0.0f, 50.0f, 8.0f, 1.0f, 44.0f, 0.0f);
+    const auto ahead = evaluateGroundMachStem(0.0f, 0.0f, 50.0f, 8.0f, 1.0f, 56.0f, 0.0f);
+    assert(peak.pressureWall > 0.99f);
+    assert(behind.dustLift > ahead.dustLift + 0.1f);
+    constexpr float eps = 0.05f;
+    const auto sProbe = evaluateGroundMachStem(0.0f, 0.0f, 50.0f, 8.0f, 1.0f, 53.0f, 0.0f);
+    const float fd = (evaluateGroundMachStem(0.0f, 0.0f, 50.0f, 8.0f, 1.0f, 53.0f + eps, 0.0f).pressureWall -
+                      evaluateGroundMachStem(0.0f, 0.0f, 50.0f, 8.0f, 1.0f, 53.0f - eps, 0.0f).pressureWall) / (2.0f * eps);
+    assert(std::fabs(sProbe.slopeRadial - fd) < 0.02f);
+
+    // Palette contract across all 6 warheads x 3 surfaces
+    constexpr std::array<ExplosionKind, 6> kinds = {
+        ExplosionKind::HighExplosive, ExplosionKind::Cluster, ExplosionKind::Incendiary,
+        ExplosionKind::Thermobaric, ExplosionKind::FocusedJet, ExplosionKind::Nuclear
+    };
+    for (ExplosionKind k : kinds) {
+        const auto air = surfacePlumePalette(k, SurfaceKind::Air);
+        const auto sea = surfacePlumePalette(k, SurfaceKind::Sea);
+        const auto land = surfacePlumePalette(k, SurfaceKind::Land);
+
+        assert(air.dustVsSteam == 0.0f && air.baseSurgeGain == 0.0f && air.scorchGain == 0.0f);
+        assert(air.craterDepthRatio == 0.0f && air.rimHeightRatio == 0.0f);
+
+        assert(sea.dustVsSteam <= 0.10f && sea.debrisGain == 0.0f && sea.scorchGain == 0.0f);
+        assert(sea.craterDepthRatio == 0.0f && sea.baseSurgeDust.b > sea.baseSurgeDust.r);
+
+        assert(land.dustVsSteam >= 0.75f && land.baseSurgeGain > 0.8f && land.debrisGain > 0.5f);
+        assert(land.scorchGain > 0.8f && land.craterDepthRatio > 0.0f && land.rimHeightRatio > 0.0f);
+        assert(land.emberDecaySec > 0.0f);
+        assert(land.baseSurgeDust.r > land.baseSurgeDust.b);
+        assert(land.sootLit.r > land.sootLit.b);
+        for (const auto &p : {air, sea, land}) {
+            assert(std::isfinite(p.sootShadow.r) && std::isfinite(p.sootLit.g) && std::isfinite(p.baseSurgeDust.b));
+            assert(p.sootLit.r >= 0.0f && p.sootLit.r <= 1.0f && p.emberTint.r >= 0.0f && p.emberTint.r <= 1.0f);
+        }
+    }
+}
+
 } // namespace
 
 int main()
@@ -335,6 +525,9 @@ int main()
     testAtmosphereCoupling();
     testSeaInteractionUnifiedField();
     testSmokePlumeDescriptors();
+    testLandTerrainAndNormals();
+    testLandCraterFieldLifecycleAndSlopes();
+    testEjectaCurtainMachStemAndPalettes();
     std::printf("All shockwave tests passed.\n");
     return 0;
 }

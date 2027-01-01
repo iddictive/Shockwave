@@ -4,6 +4,8 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import {
   EXPLOSION_SPECS,
   IMPACT_WAVE_CONSTANTS,
+  LAND_CRATER_CAPACITY,
+  LandCraterField,
   NUCLEAR_WAVE_CONSTANTS,
   RAIN_LIMIT,
   RainField,
@@ -14,11 +16,18 @@ import {
   WarheadWire,
   WeatherEngine,
   clamp,
+  createSeededRng,
+  evaluateEjectaCurtainState,
+  evaluateGroundMachStem,
   evaluateNuclearState,
   evaluateSeaNuclearWave,
   evaluateSeaSurfaceAt,
+  evaluateTerrainBaseHeight,
+  evaluateTerrainBaseNormal,
+  sampleCraterCrossSection,
   sampleWaveCrossSection,
   smoothstep,
+  surfacePlumePalette,
   tandemMain,
   tandemPrecursor,
 } from './explosion_math.js';
@@ -38,13 +47,22 @@ import {
   RAIN_FIELD_VS,
   SHIP_WAKE_FS,
   SHIP_WAKE_VS,
-  SHOCKWAVE_OPTICS_FS,
   SKY_FS,
   SKY_VS,
   SPLASH_CROWN_FS,
   SPLASH_CROWN_VS,
   VOLUME_PROXY_VS,
 } from './shaders.js';
+import { SHOCKWAVE_OPTICS_PRO_FS } from './shockwave_optics_shader.js';
+import { SparkSystem } from './sparks_system.js';
+import {
+  DEBRIS_PRO_FS,
+  DEBRIS_PRO_VS,
+  EJECTA_CURTAIN_PRO_FS,
+  EJECTA_CURTAIN_PRO_VS,
+  TERRAIN_PRO_FS,
+  TERRAIN_PRO_VS,
+} from './terrain_ejecta_shaders.js';
 
 // ============================================================================
 // State & Presets
@@ -147,13 +165,16 @@ const dom = {
   specWspeed: document.getElementById('spec-wspeed'),
   hudPhase: document.getElementById('hud-phase'),
   hudTime: document.getElementById('hud-time'),
+  hudWfrontLabel: document.getElementById('hud-wfront-label'),
   hudWfront: document.getElementById('hud-wfront'),
+  hudHeightLabel: document.getElementById('hud-height-label'),
   hudHeight: document.getElementById('hud-height'),
   hudShock: document.getElementById('hud-shock'),
   mobileLiveHud: document.getElementById('mobile-live-hud'),
   mobHudPhase: document.getElementById('mob-hud-phase'),
   mobHudMetrics: document.getElementById('mob-hud-metrics'),
   chartWave: document.getElementById('chart-wave'),
+  chartWaveTitle: document.getElementById('chart-wave-title'),
   chartEnv: document.getElementById('chart-env'),
   chartWaveMax: document.getElementById('chart-wave-max'),
   chartEnvMax: document.getElementById('chart-env-max'),
@@ -1002,6 +1023,682 @@ const cliff = buildCliffIsland();
 scene.add(cliff.group);
 
 // ============================================================================
+// Proving-Range Land Scene (GPU 16-Crater Displacement, Scorch/Embers, Landmarks)
+// Single declarative heightfield: evaluateTerrainBaseHeight(x, z)
+// ============================================================================
+const landCraters = new LandCraterField();
+const craterPosRadArr = Array.from({ length: LAND_CRATER_CAPACITY }, () => new THREE.Vector4(0, 0, 0, 0));
+const craterShapeArr = Array.from({ length: LAND_CRATER_CAPACITY }, () => new THREE.Vector4(0, 0, 0, 0));
+const craterEmberArr = Array.from({ length: LAND_CRATER_CAPACITY }, () => new THREE.Vector4(0, 0, 0, 0));
+
+function buildConcreteTexture() {
+  const size = 256;
+  const rng = createSeededRng(4411);
+  const cCanvas = document.createElement('canvas');
+  cCanvas.width = size; cCanvas.height = size;
+  const ctx = cCanvas.getContext('2d');
+  ctx.fillStyle = '#5c5a55';
+  ctx.fillRect(0, 0, size, size);
+  const bCanvas = document.createElement('canvas');
+  bCanvas.width = size; bCanvas.height = size;
+  const bCtx = bCanvas.getContext('2d');
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, size, size);
+  for (let i = 0; i < 1600; i++) {
+    const x = Math.floor(rng() * size);
+    const y = Math.floor(rng() * size);
+    const s = 1 + Math.floor(rng() * 3);
+    const shade = 78 + Math.floor(rng() * 36);
+    ctx.fillStyle = `rgba(${shade}, ${shade - 2}, ${shade - 6}, 0.25)`;
+    ctx.fillRect(x, y, s, s);
+    const b = 104 + Math.floor(rng() * 48);
+    bCtx.fillStyle = `rgb(${b},${b},${b})`;
+    bCtx.fillRect(x, y, s, s);
+  }
+  ctx.strokeStyle = 'rgba(32, 30, 28, 0.35)';
+  ctx.lineWidth = 2;
+  for (let y = 0; y < size; y += 64) {
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(size, y); ctx.stroke();
+    bCtx.strokeStyle = '#585858';
+    bCtx.beginPath(); bCtx.moveTo(0, y); bCtx.lineTo(size, y); bCtx.stroke();
+  }
+  for (let x = 0; x < size; x += 128) {
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, size); ctx.stroke();
+    bCtx.beginPath(); bCtx.moveTo(x, 0); bCtx.lineTo(x, size); bCtx.stroke();
+  }
+  const map = new THREE.CanvasTexture(cCanvas);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(2, 2);
+  map.colorSpace = THREE.SRGBColorSpace;
+  const bumpMap = new THREE.CanvasTexture(bCanvas);
+  bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
+  bumpMap.repeat.set(2, 2);
+  return { map, bumpMap };
+}
+
+function warpTerrainCoord(u) {
+  const s = u < 0 ? -1 : 1;
+  const a = Math.abs(u);
+  return s * (165 * a + 365 * a * a * a);
+}
+
+const OBSTACLE_CAPACITY = 8;
+const landObstacleVec4s = Array.from({ length: OBSTACLE_CAPACITY }, () => new THREE.Vector4(0, 0, 0, 0));
+let landObstacleCount = 0;
+const landObstacleBoxes = []; // OBB list shared with SparkSystem ricochet physics
+const seaObstacleVec4s = Array.from({ length: OBSTACLE_CAPACITY }, () => new THREE.Vector4(0, 0, 0, 0));
+
+function registerLandObstacle(x, y, z, halfX, halfY, halfZ, yaw, radius, restitution = 0.42) {
+  if (landObstacleVec4s.length > landObstacleCount) {
+    landObstacleVec4s[landObstacleCount].set(x, y, z, radius);
+    landObstacleCount++;
+  }
+  landObstacleBoxes.push({
+    center: [x, y, z],
+    halfExtents: [halfX, halfY, halfZ],
+    yaw,
+    restitution,
+  });
+}
+
+function buildContainerTexture(baseHex, rustHex, codeLabel) {
+  const w = 256, h = 128;
+  const rng = createSeededRng(codeLabel.charCodeAt(0) * 131 + codeLabel.charCodeAt(codeLabel.length - 1) * 97);
+  const cCanvas = document.createElement('canvas');
+  cCanvas.width = w; cCanvas.height = h;
+  const ctx = cCanvas.getContext('2d');
+  ctx.fillStyle = baseHex;
+  ctx.fillRect(0, 0, w, h);
+
+  const bCanvas = document.createElement('canvas');
+  bCanvas.width = w; bCanvas.height = h;
+  const bCtx = bCanvas.getContext('2d');
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, w, h);
+
+  // Corrugated steel vertical ribs (classic ISO shipping container relief)
+  for (let x = 6; x < w - 6; x += 8) {
+    ctx.fillStyle = 'rgba(0,0,0,0.22)';
+    ctx.fillRect(x, 12, 3, h - 24);
+    ctx.fillStyle = 'rgba(255,255,255,0.09)';
+    ctx.fillRect(x + 3, 12, 2, h - 24);
+    bCtx.fillStyle = '#383838';
+    bCtx.fillRect(x, 12, 3, h - 24);
+    bCtx.fillStyle = '#d4d4d4';
+    bCtx.fillRect(x + 3, 12, 3, h - 24);
+  }
+  // Top & bottom structural rail beams + corner castings
+  ctx.fillStyle = 'rgba(0,0,0,0.30)';
+  ctx.fillRect(0, 0, w, 12);
+  ctx.fillRect(0, h - 12, w, 12);
+  ctx.fillStyle = 'rgba(255,255,255,0.08)';
+  ctx.fillRect(0, 12, w, 2);
+  // Dirt splash band at ground contact & corner rust patches
+  const dirt = ctx.createLinearGradient(0, h - 34, 0, h);
+  dirt.addColorStop(0, 'rgba(38,30,22,0)');
+  dirt.addColorStop(1, 'rgba(32,24,18,0.62)');
+  ctx.fillStyle = dirt;
+  ctx.fillRect(0, h - 34, w, 34);
+  for (let i = 0; i < 42; i++) {
+    const px = rng() * w;
+    const py = rng() > 0.35 ? h - 28 + rng() * 26 : rng() * 22;
+    ctx.fillStyle = rustHex;
+    ctx.globalAlpha = 0.16 + rng() * 0.24;
+    ctx.fillRect(px, py, 3 + rng() * 9, 2 + rng() * 8);
+  }
+  ctx.globalAlpha = 1.0;
+  // Crisp stenciled range target ID
+  ctx.fillStyle = 'rgba(235, 232, 224, 0.72)';
+  ctx.font = 'bold 16px monospace';
+  ctx.fillText(codeLabel, 24, 38);
+
+  const map = new THREE.CanvasTexture(cCanvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  const bumpMap = new THREE.CanvasTexture(bCanvas);
+  return { map, bumpMap };
+}
+
+function buildConcreteWallTexture() {
+  const size = 256;
+  const rng = createSeededRng(8821);
+  const cCanvas = document.createElement('canvas');
+  cCanvas.width = size; cCanvas.height = size;
+  const ctx = cCanvas.getContext('2d');
+  ctx.fillStyle = '#5f5c56';
+  ctx.fillRect(0, 0, size, size);
+  const bCanvas = document.createElement('canvas');
+  bCanvas.width = size; bCanvas.height = size;
+  const bCtx = bCanvas.getContext('2d');
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, size, size);
+  // Precast panel seams + formwork tie holes
+  for (let y = 0; y < size; y += 64) {
+    ctx.fillStyle = 'rgba(0,0,0,0.22)';
+    ctx.fillRect(0, y, size, 2);
+    bCtx.fillStyle = '#404040';
+    bCtx.fillRect(0, y, size, 3);
+  }
+  for (let x = 0; x < size; x += 64) {
+    ctx.fillStyle = 'rgba(0,0,0,0.18)';
+    ctx.fillRect(x, 0, 2, size);
+    bCtx.fillStyle = '#484848';
+    bCtx.fillRect(x, 0, 2, size);
+    for (let y = 32; y < size; y += 64) {
+      ctx.fillStyle = 'rgba(20,18,16,0.55)';
+      ctx.beginPath(); ctx.arc(x + 14, y, 2.2, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(x + 50, y, 2.2, 0, Math.PI * 2); ctx.fill();
+    }
+  }
+  // Rain streaks & blast dust darkening along base
+  for (let i = 0; i < 90; i++) {
+    const sx = rng() * size;
+    const len = 18 + rng() * 68;
+    ctx.fillStyle = i % 3 === 0 ? 'rgba(26,24,20,0.18)' : 'rgba(130,122,110,0.12)';
+    ctx.fillRect(sx, 0, 2 + rng() * 4, len);
+  }
+  const baseGrad = ctx.createLinearGradient(0, size * 0.55, 0, size);
+  baseGrad.addColorStop(0, 'rgba(34,26,18,0)');
+  baseGrad.addColorStop(1, 'rgba(24,18,14,0.58)');
+  ctx.fillStyle = baseGrad;
+  ctx.fillRect(0, size * 0.55, size, size * 0.45);
+  for (let i = 0; i < 1600; i++) {
+    const shade = 72 + Math.floor(rng() * 44);
+    ctx.fillStyle = `rgba(${shade},${shade - 2},${shade - 5},0.16)`;
+    ctx.fillRect(rng() * size, rng() * size, 2, 2);
+  }
+  const map = new THREE.CanvasTexture(cCanvas);
+  map.wrapS = map.wrapT = THREE.RepeatWrapping;
+  map.repeat.set(2, 1);
+  map.colorSpace = THREE.SRGBColorSpace;
+  const bumpMap = new THREE.CanvasTexture(bCanvas);
+  bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
+  bumpMap.repeat.set(2, 1);
+  return { map, bumpMap };
+}
+
+function buildProvingRangeTerrain() {
+  const group = new THREE.Group();
+  const segs = 136;
+  const geo = new THREE.PlaneGeometry(2, 2, segs, segs);
+  geo.rotateX(-Math.PI / 2);
+  const pos = geo.attributes.position;
+  const norm = geo.attributes.normal;
+  for (let i = 0; i < pos.count; i++) {
+    const wx = warpTerrainCoord(pos.getX(i));
+    const wz = warpTerrainCoord(pos.getZ(i));
+    const wy = evaluateTerrainBaseHeight(wx, wz);
+    const n = evaluateTerrainBaseNormal(wx, wz);
+    pos.setXYZ(i, wx, wy, wz);
+    norm.setXYZ(i, n.x, n.y, n.z);
+  }
+  pos.needsUpdate = true;
+  norm.needsUpdate = true;
+  geo.computeBoundingSphere();
+
+  const mat = new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    vertexShader: TERRAIN_PRO_VS,
+    fragmentShader: TERRAIN_PRO_FS,
+    uniforms: {
+      uTime: sharedSkyBlastUniforms.uTime,
+      uEye: sharedSkyBlastUniforms.uEye,
+      uSunDir: sharedSkyBlastUniforms.uSunDir,
+      uBlastPos: sharedSkyBlastUniforms.uBlastPos,
+      uBlastColor: sharedSkyBlastUniforms.uBlastColor,
+      uBlastIntensity: sharedSkyBlastUniforms.uBlastIntensity,
+      uBlastRadius: { value: 60.0 },
+      uFogDensity: { value: STORM_FOG_DENSITY },
+      uRainIntensity: { value: 0.0 },
+      uMarineAerosol: { value: 30e-6 },
+      uCraterPosRad: { value: craterPosRadArr },
+      uCraterShape: { value: craterShapeArr },
+      uCraterEmber: { value: craterEmberArr },
+      uCraterCount: { value: 0 },
+      uMachOrigin: { value: new THREE.Vector3(0, 0, 0) },
+      uMachFront: { value: new THREE.Vector2(0, 1) },
+      uObstacles: { value: landObstacleVec4s },
+      uObstacleCount: { value: 0 },
+    },
+  });
+
+  const terrainMesh = new THREE.Mesh(geo, mat);
+  terrainMesh.receiveShadow = false;
+  group.add(terrainMesh);
+
+  // Landmarks group (toggleable via Landmarks switch for clean silhouettes & scale truth)
+  const landmarks = new THREE.Group();
+  const concreteTex = buildConcreteWallTexture();
+  const basaltTex = buildBasaltTexture();
+  const containerTexA = buildContainerTexture('#465259', '#6e3f27', 'RNG-02');
+  const containerTexB = buildContainerTexture('#644636', '#3d251a', 'TGT-04');
+  const concreteMat = new THREE.MeshStandardMaterial({
+    color: '#88837b',
+    map: concreteTex.map,
+    bumpMap: concreteTex.bumpMap,
+    bumpScale: 0.36,
+    roughness: 0.88,
+    metalness: 0.05,
+  });
+  const darkSteelMat = new THREE.MeshStandardMaterial({
+    color: '#2d333b',
+    bumpMap: concreteTex.bumpMap,
+    bumpScale: 0.12,
+    roughness: 0.42,
+    metalness: 0.76,
+  });
+  const paintedContainerMatA = new THREE.MeshStandardMaterial({
+    color: '#b8c0c4',
+    map: containerTexA.map,
+    bumpMap: containerTexA.bumpMap,
+    bumpScale: 0.42,
+    roughness: 0.64,
+    metalness: 0.44,
+  });
+  const paintedContainerMatB = new THREE.MeshStandardMaterial({
+    color: '#c2b6ae',
+    map: containerTexB.map,
+    bumpMap: containerTexB.bumpMap,
+    bumpScale: 0.42,
+    roughness: 0.68,
+    metalness: 0.38,
+  });
+  const hazardMat = new THREE.MeshStandardMaterial({
+    color: '#c27a2c',
+    roughness: 0.56,
+    metalness: 0.18,
+  });
+
+  // 0) Near-field reinforced-concrete blast baffle wall at (-24, h, 10) facing ground zero
+  //    Provides immediate visible shockwave diffraction, shadow cone, Mach curl & spark ricochet!
+  const wx = -24, wz = 10;
+  const wy = evaluateTerrainBaseHeight(wx, wz);
+  const wYaw = Math.atan2(-wx, -wz);
+  const baffle = new THREE.Group();
+  const wallShape = new THREE.Shape();
+  wallShape.moveTo(-7.2, -0.85);
+  wallShape.lineTo(7.2, -0.85);
+  wallShape.lineTo(7.2, 0.85);
+  wallShape.lineTo(-7.2, 0.85);
+  wallShape.closePath();
+  const wallGeo = new THREE.ExtrudeGeometry(wallShape, {
+    depth: 5.4, bevelEnabled: true, bevelThickness: 0.24, bevelSize: 0.22, bevelSegments: 2,
+  });
+  wallGeo.rotateX(-Math.PI / 2);
+  const wallBody = new THREE.Mesh(wallGeo, concreteMat);
+  wallBody.position.y = -0.3;
+  baffle.add(wallBody);
+  // Slanted rear concrete buttresses (3x)
+  const buttGeo = new THREE.BoxGeometry(0.95, 4.6, 2.5);
+  for (const ox of [-5.2, 0.0, 5.2]) {
+    const butt = new THREE.Mesh(buttGeo, concreteMat);
+    butt.position.set(ox, 1.9, -1.65);
+    butt.rotation.x = 0.32;
+    baffle.add(butt);
+  }
+  // Steel hazard coping bar along crest
+  const cope = new THREE.Mesh(new THREE.BoxGeometry(14.6, 0.28, 1.95), darkSteelMat);
+  cope.position.y = 5.3;
+  baffle.add(cope);
+  const stripe = new THREE.Mesh(new THREE.BoxGeometry(14.2, 0.42, 0.08), hazardMat);
+  stripe.position.set(0, 4.6, 1.07);
+  baffle.add(stripe);
+  baffle.position.set(wx, wy, wz);
+  baffle.rotation.y = wYaw;
+  landmarks.add(baffle);
+  registerLandObstacle(wx, wy + 2.6, wz, 7.4, 2.9, 1.25, wYaw, 6.4, 0.48);
+
+  // 1) Low beveled reinforced-concrete observation bunker at (-68, h, -42)
+  const bx = -68, bz = -42;
+  const by = evaluateTerrainBaseHeight(bx, bz);
+  const bYaw = Math.atan2(-bx, -bz);
+  const bunker = new THREE.Group();
+  const bunkBodyShape = new THREE.Shape();
+  bunkBodyShape.moveTo(-7.5, -4.5);
+  bunkBodyShape.lineTo(7.5, -4.5);
+  bunkBodyShape.lineTo(7.5, 4.5);
+  bunkBodyShape.lineTo(-7.5, 4.5);
+  bunkBodyShape.closePath();
+  const bunkGeo = new THREE.ExtrudeGeometry(bunkBodyShape, {
+    depth: 3.4, bevelEnabled: true, bevelThickness: 0.38, bevelSize: 0.35, bevelSegments: 2,
+  });
+  bunkGeo.rotateX(-Math.PI / 2);
+  const bunkBody = new THREE.Mesh(bunkGeo, concreteMat);
+  bunkBody.position.y = -0.8;
+  const roofLipGeo = new THREE.ExtrudeGeometry(bunkBodyShape, {
+    depth: 0.55, bevelEnabled: true, bevelThickness: 0.16, bevelSize: 0.18, bevelSegments: 2,
+  });
+  roofLipGeo.rotateX(-Math.PI / 2);
+  const roofLip = new THREE.Mesh(roofLipGeo, concreteMat);
+  roofLip.scale.set(1.06, 1.0, 1.08);
+  roofLip.position.y = 2.75;
+  const slitGlass = new THREE.Mesh(
+    new THREE.BoxGeometry(10.6, 0.72, 0.25),
+    new THREE.MeshStandardMaterial({ color: '#0b1117', roughness: 0.14, metalness: 0.88 })
+  );
+  slitGlass.position.set(0, 1.95, 4.78);
+  const visor = new THREE.Mesh(new THREE.BoxGeometry(11.6, 0.26, 1.05), darkSteelMat);
+  visor.position.set(0, 2.45, 5.05);
+  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.22, 6.2, 8), darkSteelMat);
+  mast.position.set(-5.2, 6.0, -2.5);
+  const beacon = new THREE.Mesh(
+    new THREE.SphereGeometry(0.24, 10, 8),
+    new THREE.MeshBasicMaterial({ color: '#ff5722' })
+  );
+  beacon.position.set(-5.2, 9.2, -2.5);
+  bunker.add(bunkBody, roofLip, slitGlass, visor, mast, beacon);
+  bunker.position.set(bx, by, bz);
+  bunker.rotation.y = bYaw;
+  landmarks.add(bunker);
+  registerLandObstacle(bx, by + 1.8, bz, 7.9, 2.3, 4.9, bYaw, 8.2, 0.42);
+
+  // 2) Steel lattice radar mast & rotating dish at (74, h, -36)
+  const rx = 74, rz = -36;
+  const ry = evaluateTerrainBaseHeight(rx, rz);
+  const radarTower = new THREE.Group();
+  const basePad = new THREE.Mesh(new THREE.CylinderGeometry(3.2, 3.8, 1.6, 8), concreteMat);
+  basePad.position.y = -0.1;
+  radarTower.add(basePad);
+  const legGeo = new THREE.CylinderGeometry(0.16, 0.24, 21.0, 6);
+  for (let i = 0; i < 4; i++) {
+    const a = i * Math.PI * 0.5 + Math.PI * 0.25;
+    const leg = new THREE.Mesh(legGeo, darkSteelMat);
+    leg.position.set(Math.cos(a) * 1.35, 10.6, Math.sin(a) * 1.35);
+    leg.rotation.z = Math.cos(a) * 0.065;
+    leg.rotation.x = -Math.sin(a) * 0.065;
+    radarTower.add(leg);
+  }
+  for (let tier = 0; tier < 4; tier++) {
+    const h = 3.6 + tier * 4.5;
+    const s = 2.6 - tier * 0.36;
+    const brace = new THREE.Mesh(new THREE.BoxGeometry(s, 0.18, s), darkSteelMat);
+    brace.position.y = h;
+    radarTower.add(brace);
+  }
+  const deck = new THREE.Mesh(new THREE.CylinderGeometry(1.9, 1.9, 0.35, 10), darkSteelMat);
+  deck.position.y = 20.9;
+  radarTower.add(deck);
+  const radarHead = new THREE.Group();
+  radarHead.position.y = 22.1;
+  const dishPedestal = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.65, 1.6, 10), darkSteelMat);
+  const dishBar = new THREE.Mesh(new THREE.BoxGeometry(7.2, 1.15, 0.42), paintedContainerMatA);
+  dishBar.position.y = 1.05;
+  const dishLight = new THREE.Mesh(new THREE.SphereGeometry(0.22, 8, 8), new THREE.MeshBasicMaterial({ color: '#ff7043' }));
+  dishLight.position.set(0, 1.95, 0);
+  radarHead.add(dishPedestal, dishBar, dishLight);
+  radarTower.add(radarHead);
+  radarTower.position.set(rx, ry, rz);
+  landmarks.add(radarTower);
+  registerLandObstacle(rx, ry + 5.0, rz, 2.4, 10.0, 2.4, 0.0, 4.0, 0.55);
+
+  // 3) Target steel ISO containers & near-field blast shield container (real 12m/6m scale cues)
+  const containerDefs = [
+    { x: 26, z: 12, rot: -0.44, len: 11.2, mat: paintedContainerMatB, r: 5.5 },
+    { x: -36, z: 26, rot: 0.42, len: 11.2, mat: paintedContainerMatA, r: 5.4 },
+    { x: 44, z: -12, rot: -0.78, len: 11.2, mat: paintedContainerMatA, r: 5.4 },
+    { x: 26, z: -48, rot: 1.08, len: 6.2, mat: paintedContainerMatB, r: 3.4 },
+  ];
+  for (const cd of containerDefs) {
+    const ch = evaluateTerrainBaseHeight(cd.x, cd.z);
+    const box = new THREE.Mesh(new THREE.BoxGeometry(2.6, 2.7, cd.len), cd.mat);
+    box.position.set(cd.x, ch + 1.05, cd.z);
+    box.rotation.y = cd.rot;
+    landmarks.add(box);
+    registerLandObstacle(cd.x, ch + 1.35, cd.z, 1.35, 1.4, cd.len * 0.5, cd.rot, cd.r, 0.52);
+  }
+  mat.uniforms.uObstacleCount.value = landObstacleCount;
+
+  // Range bollards marking 32m pad edge and 60m corridor
+  const bollardGeo = new THREE.CylinderGeometry(0.26, 0.32, 2.2, 8);
+  const bollardRng = createSeededRng(707);
+  for (const rad of [33.5, 62.0]) {
+    const count = rad < 40 ? 8 : 12;
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * Math.PI * 2 + 0.18;
+      const px = Math.cos(a) * rad;
+      const pz = Math.sin(a) * rad;
+      const py = evaluateTerrainBaseHeight(px, pz);
+      const b = new THREE.Mesh(bollardGeo, i % 2 === 0 ? hazardMat : darkSteelMat);
+      b.position.set(px, py + 0.85 + (bollardRng() - 0.5) * 0.08, pz);
+      landmarks.add(b);
+    }
+  }
+
+  // 4) Instanced faceted volcanic basalt boulders seated on terrain (1 draw call)
+  const rockRng = createSeededRng(99173);
+  const rockGeo = new THREE.IcosahedronGeometry(1.0, 1);
+  const rp = rockGeo.attributes.position;
+  for (let i = 0; i < rp.count; i++) {
+    const vx = rp.getX(i), vy = rp.getY(i), vz = rp.getZ(i);
+    const n = 0.78 + 0.34 * Math.abs(Math.sin(vx * 3.1 + vy * 2.4 - vz * 2.7));
+    rp.setXYZ(i, vx * n * 1.15, vy * n * 0.72, vz * n);
+  }
+  const rockNonIdx = rockGeo.toNonIndexed();
+  rockNonIdx.computeVertexNormals();
+  rockGeo.dispose();
+  const rockMat = new THREE.MeshStandardMaterial({
+    color: '#4c4640',
+    map: basaltTex.map,
+    bumpMap: basaltTex.bumpMap,
+    bumpScale: 0.6,
+    roughness: 0.88,
+    metalness: 0.06,
+    flatShading: true,
+  });
+  const ROCK_COUNT = 84;
+  const rockInst = new THREE.InstancedMesh(rockNonIdx, rockMat, ROCK_COUNT);
+  const dummy = new THREE.Object3D();
+  let placed = 0;
+  let attempts = 0;
+  while (placed < ROCK_COUNT && attempts < 400) {
+    attempts++;
+    const ang = rockRng() * Math.PI * 2;
+    const dist = 39 + Math.pow(rockRng(), 0.78) * 195;
+    const px = Math.cos(ang) * dist;
+    const pz = Math.sin(ang) * dist;
+    // Keep clear of bunker, radar tower, and gravel access track
+    if (Math.hypot(px - bx, pz - bz) < 16 || Math.hypot(px - rx, pz - rz) < 12 || Math.hypot(px - wx, pz - wz) < 14) continue;
+    if (px < -12 && px > -150 && Math.abs(pz + 0.62 * px) < 9.5) continue;
+    const py = evaluateTerrainBaseHeight(px, pz);
+    const sx = 1.1 + Math.pow(rockRng(), 1.6) * 5.2;
+    const sy = sx * (0.55 + rockRng() * 0.55);
+    const sz = sx * (0.75 + rockRng() * 0.50);
+    dummy.position.set(px, py + sy * 0.22 - 0.35, pz);
+    dummy.rotation.set(rockRng() * 0.45, rockRng() * Math.PI * 2, rockRng() * 0.45);
+    dummy.scale.set(sx, sy, sz);
+    dummy.updateMatrix();
+    rockInst.setMatrixAt(placed, dummy.matrix);
+    placed++;
+  }
+  rockInst.count = placed;
+  rockInst.instanceMatrix.needsUpdate = true;
+  landmarks.add(rockInst);
+
+  group.add(landmarks);
+  group.visible = false;
+  return { group, terrainMesh, terrainMat: mat, landmarks, radarHead };
+}
+const landRange = buildProvingRangeTerrain();
+scene.add(landRange.group);
+
+function syncCraterUniforms(primaryMachOrigin, primaryMachFront) {
+  const tu = landRange.terrainMat.uniforms;
+  let activeN = 0;
+  for (let i = 0; i < LAND_CRATER_CAPACITY; i++) {
+    const c = landCraters.craters[i];
+    if (!c.active) {
+      craterPosRadArr[i].set(0, 0, 0, 0);
+      craterShapeArr[i].set(0, 0, 0, 0);
+      craterEmberArr[i].set(0, 0, 0, 0);
+      continue;
+    }
+    const exc = smoothstep(0.0, 0.11, c.age);
+    const cool = Math.exp(-c.age / Math.max(0.5, c.emberDecaySec));
+    const ember = clamp(c.emberStrength * cool * smoothstep(0.01, 0.08, c.age), 0, 1.5);
+    const scorch = clamp(c.scorchStrength * smoothstep(0.02, 0.18, c.age), 0, 1.5);
+    craterPosRadArr[i].set(c.x, c.z, c.apparentRadius, c.depth);
+    craterShapeArr[i].set(c.rimHeight, c.scorchRadius, exc, c.seed);
+    craterEmberArr[i].set(scorch, ember, c.warheadWireId, 1.0);
+    activeN++;
+  }
+  tu.uCraterCount.value = activeN;
+  if (primaryMachOrigin) {
+    tu.uMachOrigin.value.copy(primaryMachOrigin);
+    tu.uMachFront.value.copy(primaryMachFront);
+  } else {
+    tu.uMachOrigin.value.set(0, 0, 0);
+  }
+}
+
+// ============================================================================
+// Ballistic Ejecta Curtain & GPU-Instanced Rock / Soil / Slag Debris
+// ============================================================================
+const activeEjecta = [];
+const ejectaCurtainGeo = new THREE.CylinderGeometry(1.58, 0.72, 1.0, 48, 3, true);
+ejectaCurtainGeo.translate(0, 0.5, 0);
+
+const sharedDebrisGeo = (() => {
+  const g = new THREE.IcosahedronGeometry(0.55, 0);
+  const p = g.attributes.position;
+  const rng = createSeededRng(31415);
+  for (let i = 0; i < p.count; i++) {
+    const s = 0.72 + rng() * 0.52;
+    p.setXYZ(i, p.getX(i) * s, p.getY(i) * s * 0.78, p.getZ(i) * s);
+  }
+  const nonIdx = g.toNonIndexed();
+  nonIdx.computeVertexNormals();
+  g.dispose();
+  return nonIdx;
+})();
+
+function spawnLandEjectaAndDebris(point, typeId, radius, surface, incomingDir, seedValue) {
+  const pal = surfacePlumePalette(typeId, surface);
+  if (surface === SurfaceKind.Land) {
+    const isNuc = typeId === 'nuclear';
+    const isJet = typeId === 'focused';
+    const isInc = typeId === 'incendiary';
+    const isThermo = typeId === 'thermobaric';
+    const life = isNuc ? 4.2 : isJet ? 2.1 : isThermo ? 2.8 : isInc ? 1.8 : 2.5;
+    const mat = new THREE.ShaderMaterial({
+      glslVersion: THREE.GLSL3,
+      vertexShader: EJECTA_CURTAIN_PRO_VS,
+      fragmentShader: EJECTA_CURTAIN_PRO_FS,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      uniforms: {
+        uTime: sharedSkyBlastUniforms.uTime,
+        uLifeFrac: { value: 0.0 },
+        uStrength: { value: pal.debrisGain },
+        uDustColor: { value: new THREE.Color(...pal.baseSurgeDust) },
+        uEmberColor: { value: new THREE.Color(...pal.emberTint) },
+        uHeat: { value: pal.debrisHeat },
+        uFoamTex: { value: foamTex },
+        uBlastColor: sharedSkyBlastUniforms.uBlastColor,
+        uBlastIntensity: sharedSkyBlastUniforms.uBlastIntensity,
+        uSeed: { value: seedValue },
+      },
+    });
+    const mesh = new THREE.Mesh(ejectaCurtainGeo, mat);
+    mesh.position.set(point.x, point.y - 0.5, point.z);
+    mesh.renderOrder = 3;
+    scene.add(mesh);
+    activeEjecta.push({ kind: 'curtain', typeId, radius, age: 0, life, mesh, mat });
+  }
+
+  // GPU-instanced ballistic debris clods / basalt boulders / hot slag shards
+  const airMode = surface === SurfaceKind.Air;
+  const count = airMode ? 48 : typeId === 'nuclear' ? 160 : typeId === 'focused' ? 140 : typeId === 'he' ? 120 : typeId === 'incendiary' ? 84 : 100;
+  const rng = createSeededRng(Math.floor(seedValue * 997) + 17);
+  const origins = new Float32Array(count * 3);
+  const vels = new Float32Array(count * 3);
+  const metas = new Float32Array(count * 4);
+  const spins = new Float32Array(count * 4);
+  const ejState = evaluateEjectaCurtainState(typeId, 0.2, radius);
+  const ejectAxis = incomingDir ? incomingDir.clone().negate() : new THREE.Vector3(0, 1, 0);
+  const isJet = typeId === 'focused';
+  const isNuc = typeId === 'nuclear';
+
+  for (let i = 0; i < count; i++) {
+    const a = rng() * Math.PI * 2;
+    const spreadR = airMode ? 1.5 : (isNuc ? 16.0 : radius * 0.28) * Math.sqrt(rng());
+    origins[i * 3] = point.x + Math.cos(a) * spreadR;
+    origins[i * 3 + 1] = point.y + (airMode ? (rng() - 0.5) * 3.0 : 0.8 + rng() * 1.4);
+    origins[i * 3 + 2] = point.z + Math.sin(a) * spreadR;
+
+    const speed = ejState.debrisSpeedMps * (0.48 + 0.96 * rng());
+    let dx, dy, dz;
+    if (airMode) {
+      const u = rng() * 2 - 1;
+      const h = Math.sqrt(Math.max(0, 1 - u * u));
+      dx = Math.cos(a) * h; dy = u; dz = Math.sin(a) * h;
+    } else if (isJet) {
+      const cone = 0.22 + 0.44 * rng();
+      const tmp = new THREE.Vector3(Math.cos(a) * cone, 0.52 + rng() * 0.48, Math.sin(a) * cone).addScaledVector(ejectAxis, 0.65).normalize();
+      dx = tmp.x; dy = tmp.y; dz = tmp.z;
+    } else {
+      const elev = (0.58 + 0.58 * rng());
+      const horiz = Math.cos(elev);
+      dx = Math.cos(a) * horiz; dy = Math.sin(elev); dz = Math.sin(a) * horiz;
+    }
+    vels[i * 3] = dx * speed;
+    vels[i * 3 + 1] = dy * speed;
+    vels[i * 3 + 2] = dz * speed;
+
+    const hotPick = rng() < pal.debrisHeat ? (0.62 + 0.38 * rng()) : (rng() * 0.14);
+    const scaleBase = airMode ? 0.35 : isNuc ? 1.55 : isJet ? 0.72 : 0.85;
+    metas[i * 4] = rng() * 0.08;
+    metas[i * 4 + 1] = (isNuc ? 3.8 : 2.2) + rng() * 2.2;
+    metas[i * 4 + 2] = scaleBase * (0.48 + Math.pow(rng(), 1.8) * 1.45);
+    metas[i * 4 + 3] = hotPick;
+
+    const ax = rng() * 2 - 1, ay = rng() * 2 - 1, az = rng() * 2 - 1;
+    const al = Math.hypot(ax, ay, az) || 1;
+    spins[i * 4] = ax / al; spins[i * 4 + 1] = ay / al; spins[i * 4 + 2] = az / al;
+    spins[i * 4 + 3] = 2.5 + rng() * 9.5;
+  }
+
+  const instGeo = new THREE.InstancedBufferGeometry();
+  instGeo.index = sharedDebrisGeo.index;
+  instGeo.attributes.position = sharedDebrisGeo.attributes.position;
+  instGeo.attributes.normal = sharedDebrisGeo.attributes.normal;
+  instGeo.setAttribute('aOrigin', new THREE.InstancedBufferAttribute(origins, 3));
+  instGeo.setAttribute('aVel', new THREE.InstancedBufferAttribute(vels, 3));
+  instGeo.setAttribute('aMeta', new THREE.InstancedBufferAttribute(metas, 4));
+  instGeo.setAttribute('aSpin', new THREE.InstancedBufferAttribute(spins, 4));
+  instGeo.instanceCount = count;
+
+  const debMat = new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    vertexShader: DEBRIS_PRO_VS,
+    fragmentShader: DEBRIS_PRO_FS,
+    uniforms: {
+      uAge: { value: 0.0 },
+      uGravity: { value: 26.0 },
+      uDrag: { value: airMode ? 0.55 : 0.34 },
+      uFloorY: { value: point.y },
+      uSunDir: sharedSkyBlastUniforms.uSunDir,
+      uBaseColor: { value: new THREE.Color(...(airMode ? [0.18, 0.20, 0.23] : [0.22, 0.17, 0.13])) },
+      uEmberColor: { value: new THREE.Color(...pal.emberTint) },
+      uBlastPos: sharedSkyBlastUniforms.uBlastPos,
+      uBlastColor: sharedSkyBlastUniforms.uBlastColor,
+      uBlastIntensity: sharedSkyBlastUniforms.uBlastIntensity,
+      uAirMode: { value: airMode ? 1.0 : 0.0 },
+    },
+  });
+  const debMesh = new THREE.Mesh(instGeo, debMat);
+  debMesh.frustumCulled = false;
+  scene.add(debMesh);
+  activeEjecta.push({ kind: 'debris', age: 0, life: isNuc ? 6.5 : 4.8, mesh: debMesh, geo: instGeo, mat: debMat });
+
+  while (activeEjecta.length > 18) {
+    const old = activeEjecta.shift();
+    scene.remove(old.mesh);
+    if (old.geo) old.geo.dispose();
+    old.mat.dispose();
+  }
+}
+
+// ============================================================================
 // Real Military Warship: US Navy DDG-51 USS Arleigh Burke (.glb, CC-BY 4.0)
 // Normalized 1:1 metric scale (153.77m LOA, bow +Z, waterline Y=0), scaled to
 // 86.1m (0.56×) for dramatic framing beside the 220m nuclear blast wave train.
@@ -1421,6 +2118,34 @@ const inboundWarheads = [];
 let primaryBlast = null;
 let simClock = 0;
 
+const blastRng = createSeededRng(20260417);
+const sparkSystem = new SparkSystem(scene, sharedSkyBlastUniforms, () => weatherEngine.windXZ());
+
+function fillShockObstacles(surface, targetArr) {
+  if (surface === SurfaceKind.Land && state.showCliff) {
+    for (let i = 0; i < OBSTACLE_CAPACITY; i++) targetArr[i].copy(landObstacleVec4s[i]);
+    return landObstacleCount;
+  }
+  if (surface === SurfaceKind.Sea) {
+    let n = 0;
+    const sx = shipTarget.position.x, sz = shipTarget.position.z, sy = shipTarget.position.y;
+    const hd = shipTarget.userData.heading ?? 0.62;
+    const fx = Math.sin(hd), fz = Math.cos(hd);
+    // DDG-51 represented by 3 overlapping hull/superstructure diffraction spheres
+    targetArr[n++].set(sx, sy + 7.5, sz, 11.5);
+    targetArr[n++].set(sx + fx * 24.0, sy + 4.5, sz + fz * 24.0, 7.5);
+    targetArr[n++].set(sx - fx * 24.0, sy + 4.5, sz - fz * 24.0, 7.5);
+    if (state.showCliff) {
+      targetArr[n++].set(cliff.group.position.x, 11.0, cliff.group.position.z, 34.0);
+      targetArr[n++].set(cliff.group.position.x + 44.0, 12.0, cliff.group.position.z + 18.0, 12.0);
+    }
+    for (let i = n; i < OBSTACLE_CAPACITY; i++) targetArr[i].set(0, 0, 0, 0);
+    return n;
+  }
+  for (let i = 0; i < OBSTACLE_CAPACITY; i++) targetArr[i].set(0, 0, 0, 0);
+  return 0;
+}
+
 function seedRand(seed) {
   const s = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
   return s - Math.floor(s);
@@ -1494,11 +2219,12 @@ class VolumetricBlast {
     this.volumeMesh = new THREE.Mesh(quadGeo, this.shaderMat);
     this.volumeMesh.frustumCulled = false;
 
-    // Dedicated optical shockwave refraction + RGB chromatic dispersion + Prandtl-Glauert pass
+    // Dedicated optical shockwave refraction + obstacle diffraction + RGB dispersion + heat shimmer pass
+    this.shockObstacles = Array.from({ length: OBSTACLE_CAPACITY }, () => new THREE.Vector4(0, 0, 0, 0));
     this.shockMat = new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3,
       vertexShader: VOLUME_PROXY_VS,
-      fragmentShader: SHOCKWAVE_OPTICS_FS,
+      fragmentShader: SHOCKWAVE_OPTICS_PRO_FS,
       transparent: false,
       blending: THREE.NoBlending,
       depthTest: false,
@@ -1521,18 +2247,15 @@ class VolumetricBlast {
         uRefractWeight: { value: 0 },
         uSurface: { value: this.surface },
         uSunDir: { value: STORM_SUN_DIR },
+        uWarhead: { value: this.spec.wireId },
+        uBlastHeat: { value: 0 },
+        uObstacles: { value: this.shockObstacles },
+        uObstacleCount: { value: 0 },
       },
     });
     this.shockMesh = new THREE.Mesh(quadGeo, this.shockMat);
     this.shockMesh.frustumCulled = false;
     this.shockActive = false;
-
-    this.sparksData = null;
-    this.sparkGeo = null;
-    this.sparkMesh = null;
-    if (!isNuc && (this.typeId === 'incendiary' || this.typeId === 'focused' || this.typeId === 'thermobaric' || this.typeId === 'cluster')) {
-      this.buildSparks(this.typeId === 'incendiary' ? 34 : this.typeId === 'focused' ? 42 : 24, this.typeId === 'focused');
-    }
 
     this.subQueue = [];
     if (this.typeId === 'cluster') {
@@ -1549,84 +2272,6 @@ class VolumetricBlast {
     }
   }
 
-  buildSparks(count, jetMode) {
-    this.sparksData = [];
-    const positions = new Float32Array(count * 6);
-    const ejectDir = this.incomingDir.clone().negate();
-    for (let i = 0; i < count; i++) {
-      const a = seedRand(this.seed + i * 3.1) * Math.PI * 2;
-      const b = seedRand(this.seed + i * 7.7);
-      const speedScale = (this.typeId === 'incendiary' ? 0.9 : jetMode ? 2.1 : 1.05) * this.renderRadius;
-      const speed = (0.55 + 1.25 * seedRand(this.seed + i * 5.3)) * speedScale;
-      let dir;
-      if (jetMode) {
-        const sp = 0.52 * (1 - b * 0.45);
-        dir = ejectDir.clone().add(new THREE.Vector3(Math.cos(a) * sp, 0.28 + Math.sin(a) * sp * 0.35, Math.sin(a) * sp)).normalize();
-      } else {
-        const up = this.surface === SurfaceKind.Air ? b * 2 - 1 : 0.24 + 0.76 * b;
-        const h = Math.sqrt(Math.max(0, 1 - up * up));
-        dir = new THREE.Vector3(Math.cos(a) * h, up, Math.sin(a) * h);
-      }
-      this.sparksData.push({
-        vx: dir.x * speed,
-        vy: dir.y * speed,
-        vz: dir.z * speed,
-        delay: seedRand(this.seed + i * 1.9) * 0.04,
-        lifetime: this.typeId === 'incendiary' ? 0.75 + 0.9 * b : jetMode ? 0.55 + 0.65 * b : 0.35 + 0.5 * b,
-        drag: this.typeId === 'incendiary' ? 0.9 : 1.4,
-      });
-    }
-    this.sparkGeo = new THREE.BufferGeometry();
-    this.sparkGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    const mat = new THREE.LineBasicMaterial({
-      color: jetMode ? '#e0f2fe' : '#fdba74',
-      transparent: true,
-      opacity: 0.95,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    this.sparkMesh = new THREE.LineSegments(this.sparkGeo, mat);
-    this.sparkMesh.position.copy(this.center);
-    scene.add(this.sparkMesh);
-  }
-
-  updateSparks(age) {
-    if (!this.sparksData || !this.sparkGeo) return;
-    const effAge = this.typeId === 'focused' ? tandemMain(age).age : age;
-    if (effAge <= 0) {
-      this.sparkMesh.visible = false;
-      return;
-    }
-    const pos = this.sparkGeo.attributes.position;
-    const grav = -24.0;
-    let alive = false;
-    for (let i = 0; i < this.sparksData.length; i++) {
-      const sp = this.sparksData[i];
-      const t = effAge - sp.delay;
-      if (t <= 0 || t >= sp.lifetime) {
-        pos.setXYZ(i * 2, 0, -999, 0);
-        pos.setXYZ(i * 2 + 1, 0, -999, 0);
-        continue;
-      }
-      const travel = (1 - Math.exp(-sp.drag * t)) / sp.drag;
-      const py = sp.vy * travel + 0.5 * grav * t * t;
-      if (this.surface !== SurfaceKind.Air && py < 0.1) {
-        pos.setXYZ(i * 2, 0, -999, 0);
-        pos.setXYZ(i * 2 + 1, 0, -999, 0);
-        continue;
-      }
-      alive = true;
-      const px = sp.vx * travel;
-      const pz = sp.vz * travel;
-      const dec = Math.exp(-sp.drag * t);
-      const streak = this.typeId === 'focused' ? 0.068 : 0.045;
-      pos.setXYZ(i * 2, px - sp.vx * dec * streak, py - (sp.vy * dec + grav * t) * streak, pz - sp.vz * dec * streak);
-      pos.setXYZ(i * 2 + 1, px, py, pz);
-    }
-    pos.needsUpdate = true;
-    this.sparkMesh.visible = alive;
-  }
-
   update(dt, vp, invVP, viewportVec) {
     this.age += dt;
     if (this.age >= this.life) {
@@ -1640,7 +2285,11 @@ class VolumetricBlast {
         if (!s.triggered && this.age >= s.delay) {
           s.triggered = true;
           const pt = this.center.clone().add(s.offset);
-          if (this.surface === SurfaceKind.Sea && state.showWaves) {
+          if (this.surface === SurfaceKind.Land) {
+            pt.y = evaluateTerrainBaseHeight(pt.x, pt.z);
+            landCraters.add(pt.x, pt.y, pt.z, 'he', this.radius * 0.52, this.seed + s.delay * 37.0, 0.72);
+            spawnLandEjectaAndDebris(pt, 'he', this.radius * 0.45, SurfaceKind.Land, this.incomingDir, this.seed + s.delay * 19.0);
+          } else if (this.surface === SurfaceKind.Sea && state.showWaves) {
             impactWaves.start(pt.x, pt.z, this.radius, 1.0);
             splashSystem.trigger(pt.x, pt.z, this.radius * 0.72, 1.0);
             spawnSplashCrownMesh(pt.x, pt.z, this.radius * 0.68, 0.95);
@@ -1657,7 +2306,7 @@ class VolumetricBlast {
     u.uDepthTex.value = sceneRT.depthTexture;
     u.uShowShock.value = state.showShock ? 1.0 : 0.0;
 
-    // Update optical shockwave refraction + RGB dispersion + Prandtl-Glauert uniforms
+    // Update optical shockwave refraction + obstacle diffraction + RGB dispersion + heat shimmer uniforms
     const su = this.shockMat.uniforms;
     su.uVP.value.copy(vp);
     su.uInvVP.value.copy(invVP);
@@ -1665,6 +2314,12 @@ class VolumetricBlast {
     su.uViewport.value.copy(viewportVec);
     su.uDepthTex.value = sceneRT.depthTexture;
     su.uSceneTex.value = sceneCopyRT.texture;
+    su.uObstacleCount.value = fillShockObstacles(this.surface, this.shockObstacles);
+    su.uBlastHeat.value = clamp(
+      (1.0 - smoothstep(this.spec.flameEndSec * 0.35, this.spec.flameEndSec * 2.4, this.age)) *
+      (this.typeId === 'nuclear' ? 1.0 : this.typeId === 'thermobaric' ? 0.92 : this.typeId === 'incendiary' ? 0.85 : 0.55),
+      0.0, 1.0
+    );
     this.shockActive = false;
 
     if (this.typeId === 'nuclear') {
@@ -1673,7 +2328,7 @@ class VolumetricBlast {
       u.uPressureFront.value = ns.pressureFrontM * 0.42;
       u.uSceneTex.value = sceneRT.texture;
 
-      const opticsLife = this.surface === SurfaceKind.Sea ? 5.5 : 8.0;
+      const opticsLife = this.surface === SurfaceKind.Land ? 5.5 : 8.0;
       if (state.showShock && this.age > 0.001 && this.age < opticsLife) {
         su.uAge.value = this.age;
         su.uRadius.value = this.renderRadius;
@@ -1717,8 +2372,6 @@ class VolumetricBlast {
         this.shockActive = true;
       }
     }
-
-    this.updateSparks(this.age);
   }
 
   plumeFocusPoint() {
@@ -1733,16 +2386,13 @@ class VolumetricBlast {
   dispose() {
     this.shaderMat.dispose();
     this.shockMat.dispose();
-    if (this.sparkGeo) {
-      scene.remove(this.sparkMesh);
-      this.sparkGeo.dispose();
-      this.sparkMesh.material.dispose();
-    }
   }
 }
 
 function targetCenterForSurface(surface) {
-  if (surface === SurfaceKind.Land) return new THREE.Vector3(-116, 26, -58);
+  if (surface === SurfaceKind.Land) {
+    return new THREE.Vector3(0, evaluateTerrainBaseHeight(0, 0), 0);
+  }
   if (surface === SurfaceKind.Air) return new THREE.Vector3(0, state.typeId === 'nuclear' ? 88 : 44, 0);
   return new THREE.Vector3(0, 0, 0);
 }
@@ -1762,6 +2412,7 @@ function spawnDetonationImmediate(point, surface, typeIdOverride = null, radiusO
     ? radiusOverride
     : (typeId === 'nuclear' ? evaluateNuclearState(state.tier, 0, surface).radiusM : state.radius);
 
+  const seedVal = blastRng() * 4096;
   const inst = new VolumetricBlast({
     typeId,
     surface,
@@ -1771,11 +2422,36 @@ function spawnDetonationImmediate(point, surface, typeIdOverride = null, radiusO
     waveScale: state.waveScale,
     subCount: state.subCount,
     incomingDir: makeIncomingDir(),
-    seed: Math.random() * 4096,
+    seed: seedVal,
   });
 
   activeBlasts.push(inst);
   if (setPrimary) primaryBlast = inst;
+
+  if (surface === SurfaceKind.Land) {
+    if (setPrimary || typeId !== 'cluster') {
+      landCraters.add(point.x, point.y, point.z, typeId, radius, seedVal, state.waveScale);
+    }
+    if (typeId !== 'cluster') {
+      spawnLandEjectaAndDebris(point, typeId, radius, SurfaceKind.Land, inst.incomingDir, seedVal);
+    }
+  } else if (surface === SurfaceKind.Air && setPrimary) {
+    spawnLandEjectaAndDebris(point, typeId, radius, SurfaceKind.Air, inst.incomingDir, seedVal);
+  }
+
+  // Spawn HDR GPU-instanced velocity-aligned sparks with real ricochet off terrain & obstacles
+  if (setPrimary || typeId !== 'he') {
+    sparkSystem.spawnBurst({
+      point,
+      surface,
+      typeId,
+      radius,
+      incomingDir: inst.incomingDir,
+      seed: seedVal,
+      craterField: surface === SurfaceKind.Land ? landCraters : null,
+      obstacles: surface === SurfaceKind.Land && state.showCliff ? landObstacleBoxes : null,
+    });
+  }
 
   if (surface === SurfaceKind.Sea && state.showWaves) {
     if (typeId === 'nuclear') {
@@ -1865,7 +2541,8 @@ function computeOverviewGoal() {
   box.expandByPoint(new THREE.Vector3(origin.x - spanR, Math.max(0, origin.y), origin.z - spanR));
   box.expandByPoint(new THREE.Vector3(origin.x + spanR, origin.y + topH, origin.z + spanR));
   if (state.surface === SurfaceKind.Land && state.showCliff) {
-    box.expandByPoint(cliff.group.position.clone().add(new THREE.Vector3(0, 28, 0)));
+    box.expandByPoint(new THREE.Vector3(-68, 8, -42));
+    box.expandByPoint(new THREE.Vector3(74, 24, -36));
   }
 
   const center = new THREE.Vector3();
@@ -1927,6 +2604,35 @@ function frameCamera(snap = false) {
 // Sea Vertex Displacement (Gerstner + Breaking Blast Surge) & Ship Buoyancy
 // ============================================================================
 function updateSeaMesh(timeSec) {
+  sharedSkyBlastUniforms.uTime.value = timeSec;
+  sharedSkyBlastUniforms.uEye.value.copy(camera.position);
+
+  // Skip heavy CPU ocean vertex displacement when Land proving-range fills the viewport
+  if (state.surface === SurfaceKind.Land) {
+    landRange.radarHead.rotation.y = timeSec * 0.52;
+    const tu = landRange.terrainMat.uniforms;
+    tu.uRainIntensity.value = state.showRain ? weatherEngine.rain : 0.0;
+    tu.uMarineAerosol.value = weatherEngine.aerosol();
+    let machOrigin = null;
+    let machFront = null;
+    if (primaryBlast && state.showShock && primaryBlast.surface === SurfaceKind.Land) {
+      const isNuc = primaryBlast.typeId === 'nuclear';
+      const ns = isNuc ? evaluateNuclearState(primaryBlast.tier, primaryBlast.age, SurfaceKind.Land) : null;
+      const frontR = isNuc
+        ? ns.pressureFrontM * 0.42
+        : (0.28 + primaryBlast.age * (primaryBlast.typeId === 'thermobaric' ? 2.75 : 2.15)) * primaryBlast.renderRadius;
+      const w = isNuc ? Math.max(14.0, ns.radiusM * 0.12) : primaryBlast.renderRadius * 0.24;
+      const maxLife = isNuc ? 5.5 : (primaryBlast.typeId === 'thermobaric' ? 1.15 : 0.72);
+      if (primaryBlast.age < maxLife) {
+        const s = smoothstep(0.0, 0.08, primaryBlast.age) * (1.0 - smoothstep(maxLife * 0.45, maxLife, primaryBlast.age));
+        machOrigin = new THREE.Vector3(primaryBlast.center.x, primaryBlast.center.z, s);
+        machFront = new THREE.Vector2(frontR, w);
+      }
+    }
+    syncCraterUniforms(machOrigin, machFront);
+    return;
+  }
+
   const useWaves = state.showWaves;
   const wind = weatherEngine.gustSpeed();
   const hullWake = getShipWakeSource();
@@ -1948,8 +2654,6 @@ function updateSeaMesh(timeSec) {
   seaGeo.computeVertexNormals();
   seaWireMesh.visible = state.showWire;
 
-  sharedSkyBlastUniforms.uTime.value = timeSec;
-  sharedSkyBlastUniforms.uEye.value.copy(camera.position);
   seaMat.uniforms.uWindSpeed.value = wind;
   seaMat.uniforms.uRainIntensity.value = state.showRain ? weatherEngine.rain : 0.0;
   seaMat.uniforms.uRainPhase.value = (timeSec * 1.15) % 1.0;
@@ -2004,30 +2708,70 @@ function drawCharts() {
   {
     const c = dom.chartWave, ctx = c.getContext('2d'), W = c.width, H = c.height;
     ctx.clearRect(0, 0, W, H);
-    const maxR = isNuc ? 260 : 120;
-    const pts = sampleWaveCrossSection(nuclearWaves, impactWaves, origin.x, origin.z, maxR, 88);
-    let maxAbs = 2.0;
-    for (const p of pts) if (Math.abs(p.height) > maxAbs) maxAbs = Math.abs(p.height);
-    const midY = H * 0.56, scaleY = (H * 0.40) / maxAbs;
-
-    ctx.strokeStyle = 'rgba(255,255,255,0.14)';
-    ctx.lineWidth = 1;
-    ctx.setLineDash([3, 3]);
-    ctx.beginPath(); ctx.moveTo(0, midY); ctx.lineTo(W, midY); ctx.stroke();
-    ctx.setLineDash([]);
-
-    ctx.beginPath(); ctx.moveTo(0, midY);
-    for (let i = 0; i < pts.length; i++) ctx.lineTo((i / (pts.length - 1)) * W, midY - pts[i].height * scaleY);
-    ctx.lineTo(W, midY); ctx.closePath();
-    ctx.fillStyle = 'rgba(147,197,253,0.18)'; ctx.fill();
-
-    ctx.beginPath();
-    for (let i = 0; i < pts.length; i++) {
-      const x = (i / (pts.length - 1)) * W, y = midY - pts[i].height * scaleY;
-      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    if (state.surface === SurfaceKind.Land) {
+      if (dom.chartWaveTitle) dom.chartWaveTitle.textContent = 'Crater profile y(r)';
+      const maxR = isNuc ? 90 : 48;
+      const pts = sampleCraterCrossSection(landCraters, origin.x, origin.z, maxR, 88);
+      let maxAbs = 2.0;
+      for (const p of pts) if (Math.abs(p.height) > maxAbs) maxAbs = Math.abs(p.height);
+      const midY = H * 0.42, scaleY = (H * 0.42) / maxAbs;
+      ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(0, midY); ctx.lineTo(W, midY); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath(); ctx.moveTo(0, midY);
+      for (let i = 0; i < pts.length; i++) ctx.lineTo((i / (pts.length - 1)) * W, midY - pts[i].height * scaleY);
+      ctx.lineTo(W, midY); ctx.closePath();
+      ctx.fillStyle = 'rgba(249,115,22,0.18)'; ctx.fill();
+      ctx.beginPath();
+      for (let i = 0; i < pts.length; i++) {
+        const x = (i / (pts.length - 1)) * W, y = midY - pts[i].height * scaleY;
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = '#fb923c'; ctx.lineWidth = 1.6; ctx.stroke();
+      dom.chartWaveMax.textContent = `-${maxAbs.toFixed(1)} m`;
+    } else if (state.surface === SurfaceKind.Air) {
+      if (dom.chartWaveTitle) dom.chartWaveTitle.textContent = 'Overpressure Δp(r)';
+      const spec = EXPLOSION_SPECS[state.typeId];
+      const frontR = isNuc
+        ? evaluateNuclearState(state.tier, age, SurfaceKind.Air).pressureFrontM * 0.42
+        : Math.max(0.5, (0.28 + age * spec.shockSpeedRatio) * (primaryBlast ? primaryBlast.renderRadius : state.radius));
+      const maxR = Math.max(frontR * 1.4, isNuc ? 260 : 120);
+      ctx.beginPath();
+      for (let i = 0; i <= 80; i++) {
+        const r = (i / 80) * maxR;
+        const q = (r - frontR) / Math.max(6, maxR * 0.08);
+        const p = r <= frontR ? Math.exp(-Math.pow((r - frontR) / (maxR * 0.16), 2)) * 0.9 : Math.exp(-q * q * 6.0);
+        const x = (i / 80) * W, y = H - 8 - p * (H - 18);
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 1.6; ctx.stroke();
+      dom.chartWaveMax.textContent = `${Math.round(frontR)} m`;
+    } else {
+      if (dom.chartWaveTitle) dom.chartWaveTitle.textContent = 'Radial wave h(r)';
+      const maxR = isNuc ? 260 : 120;
+      const pts = sampleWaveCrossSection(nuclearWaves, impactWaves, origin.x, origin.z, maxR, 88);
+      let maxAbs = 2.0;
+      for (const p of pts) if (Math.abs(p.height) > maxAbs) maxAbs = Math.abs(p.height);
+      const midY = H * 0.56, scaleY = (H * 0.40) / maxAbs;
+      ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath(); ctx.moveTo(0, midY); ctx.lineTo(W, midY); ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.beginPath(); ctx.moveTo(0, midY);
+      for (let i = 0; i < pts.length; i++) ctx.lineTo((i / (pts.length - 1)) * W, midY - pts[i].height * scaleY);
+      ctx.lineTo(W, midY); ctx.closePath();
+      ctx.fillStyle = 'rgba(147,197,253,0.18)'; ctx.fill();
+      ctx.beginPath();
+      for (let i = 0; i < pts.length; i++) {
+        const x = (i / (pts.length - 1)) * W, y = midY - pts[i].height * scaleY;
+        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = '#93c5fd'; ctx.lineWidth = 1.6; ctx.stroke();
+      dom.chartWaveMax.textContent = `±${maxAbs.toFixed(1)} m`;
     }
-    ctx.strokeStyle = '#93c5fd'; ctx.lineWidth = 1.6; ctx.stroke();
-    dom.chartWaveMax.textContent = `±${maxAbs.toFixed(1)} m`;
   }
 
   {
@@ -2080,37 +2824,65 @@ function updateTelemetry() {
   dom.hudTime.textContent = `${age.toFixed(2)} / ${spec.lifetimeSec.toFixed(2)} s`;
 
   let maxFront = 0;
-  for (const w of nuclearWaves) if (w.front > maxFront) maxFront = w.front;
-  for (const w of impactWaves.waves) {
-    const f = IMPACT_WAVE_CONSTANTS.speed * w.spatialScale * w.age;
-    if (f > maxFront) maxFront = f;
+  let metricLabel = 'Wave front';
+  let heightLabel = 'Peak / cavity';
+  if (state.surface === SurfaceKind.Land) {
+    metricLabel = 'Crater radius';
+    heightLabel = 'Depth / craters';
+    const samplePt = primaryBlast ? primaryBlast.center : new THREE.Vector3(0, 0, 0);
+    const newest = landCraters.craters.reduce((best, c) => (c.active && (!best || c.age < best.age) ? c : best), null);
+    const craterSample = newest ? landCraters.evaluate(newest.x, newest.z) : landCraters.evaluate(samplePt.x, samplePt.z);
+    const maxCr = landCraters.craters.reduce((acc, c) => (c.active ? Math.max(acc, c.apparentRadius) : acc), 0);
+    dom.hudWfront.textContent = `${maxCr.toFixed(1)} m`;
+    dom.hudHeight.textContent = `${craterSample.dy.toFixed(1)} m / ${landCraters.activeCount()}`;
+    maxFront = maxCr || (newest ? newest.apparentRadius : 0);
+  } else if (state.surface === SurfaceKind.Air) {
+    metricLabel = 'Altitude';
+    heightLabel = 'Burst radius';
+    const alt = primaryBlast ? primaryBlast.center.y : (isNuc ? 88 : 44);
+    const br = primaryBlast ? primaryBlast.renderRadius : state.radius;
+    dom.hudWfront.textContent = `${alt.toFixed(0)} m`;
+    dom.hudHeight.textContent = `${br.toFixed(1)} m`;
+    maxFront = alt;
+  } else {
+    for (const w of nuclearWaves) if (w.front > maxFront) maxFront = w.front;
+    for (const w of impactWaves.waves) {
+      const f = IMPACT_WAVE_CONSTANTS.speed * w.spatialScale * w.age;
+      if (f > maxFront) maxFront = f;
+    }
+    dom.hudWfront.textContent = `${maxFront.toFixed(1)} m`;
+    if (state.typeId === 'nuclear') {
+      const centerSample = nuclearWaves[0]
+        ? evaluateSeaNuclearWave(nuclearWaves[0], nuclearWaves[0].x, nuclearWaves[0].z).height
+        : 0;
+      dom.hudHeight.textContent = `${(Math.abs(centerSample) > 0.2 ? centerSample : (nuclearWaves[0]?.amplitude || 0)).toFixed(2)} m`;
+    } else {
+      const activeH = impactWaves.waves[0]
+        ? impactWaves.evaluate(
+            impactWaves.waves[0].x + IMPACT_WAVE_CONSTANTS.speed * impactWaves.waves[0].spatialScale * impactWaves.waves[0].age,
+            impactWaves.waves[0].z
+          ).height
+        : 0;
+      dom.hudHeight.textContent = `${activeH.toFixed(2)} m`;
+    }
   }
-  dom.hudWfront.textContent = `${maxFront.toFixed(1)} m`;
+  if (dom.hudWfrontLabel) dom.hudWfrontLabel.textContent = metricLabel;
+  if (dom.hudHeightLabel) dom.hudHeightLabel.textContent = heightLabel;
 
   if (state.typeId === 'nuclear') {
     const ns = evaluateNuclearState(state.tier, age, state.surface);
-    const centerSample = nuclearWaves[0]
-      ? evaluateSeaNuclearWave(nuclearWaves[0], nuclearWaves[0].x, nuclearWaves[0].z).height
-      : 0;
-    dom.hudHeight.textContent = `${(Math.abs(centerSample) > 0.2 ? centerSample : (nuclearWaves[0]?.amplitude || 0)).toFixed(2)} m`;
     dom.hudShock.textContent = `${Math.round(ns.pressureFrontM)} m`;
   } else {
-    const activeH = impactWaves.waves[0]
-      ? impactWaves.evaluate(
-          impactWaves.waves[0].x + IMPACT_WAVE_CONSTANTS.speed * impactWaves.waves[0].spatialScale * impactWaves.waves[0].age,
-          impactWaves.waves[0].z
-        ).height
-      : 0;
     const shockR = age < spec.shockMaxSec
       ? spec.visualScaleMultiplier * state.radius * 0.65 * (0.22 + age * spec.shockSpeedRatio)
       : 0;
-    dom.hudHeight.textContent = `${activeH.toFixed(2)} m`;
     dom.hudShock.textContent = shockR > 0 ? `${shockR.toFixed(0)} m` : '0 m';
   }
   dom.mobHudPhase.textContent = phase;
-  lastMobHudMetrics = `${age.toFixed(1)}s  Wave ${maxFront.toFixed(0)}m  ${dom.hudHeight.textContent}`;
+  const mobUnit = state.surface === SurfaceKind.Land ? 'Crater' : state.surface === SurfaceKind.Air ? 'Alt' : 'Wave';
+  lastMobHudMetrics = `${age.toFixed(1)}s  ${mobUnit} ${maxFront.toFixed(0)}m  ${dom.hudHeight.textContent}`;
   dom.mobHudMetrics.textContent = state.manualTrigger
-    ? `Tap sea or cliff  ${age.toFixed(1)}s  ${maxFront.toFixed(0)}m`
+    ? `Tap sea, land, or sky  ${age.toFixed(1)}s`
     : lastMobHudMetrics;
   drawCharts();
 }
@@ -2283,7 +3055,7 @@ function updateAimCursorState() {
   dom.btnManual.classList.toggle('active', state.manualTrigger);
   dom.btnMobileAim.classList.toggle('active', state.manualTrigger);
   dom.fireLabel.textContent = state.manualTrigger ? 'Click-to-Detonate: On' : 'Click-to-Detonate: Off';
-  dom.mobHudMetrics.textContent = state.manualTrigger ? 'Tap sea or cliff to strike' : lastMobHudMetrics;
+  dom.mobHudMetrics.textContent = state.manualTrigger ? 'Tap sea, land, or sky to strike' : lastMobHudMetrics;
   if (!aiming) {
     aimReticle.visible = false;
     aimPreviewLine.visible = false;
@@ -2350,9 +3122,18 @@ function syncUI() {
     storm: wp ? wp.storm : Math.max(0, (state.rainPct - 40) / 60),
     speed: state.windSpeed,
   });
-  cliff.group.visible = state.showCliff || state.surface === SurfaceKind.Land;
-  cliff.deckMesh.visible = state.surface === SurfaceKind.Land;
-  shipTarget.visible = true;
+  const isLand = state.surface === SurfaceKind.Land;
+  landRange.group.visible = isLand;
+  landRange.landmarks.visible = isLand && state.showCliff;
+  seaMesh.visible = !isLand;
+  seaWireMesh.visible = !isLand && state.showWire;
+  cliff.group.visible = !isLand && state.showCliff;
+  cliff.deckMesh.visible = false;
+  shipTarget.visible = !isLand;
+  kelvinWakeMesh.visible = !isLand;
+  if (isLand) {
+    landRange.terrainMat.wireframe = state.showWire;
+  }
 
   dom.specLife.textContent = `${spec.lifetimeSec.toFixed(1)} s`;
   if (isNuc) {
@@ -2409,6 +3190,28 @@ function closeCppModal() {
 function buildCppSnippet() {
   const surfNames = ['SurfaceKind::Sea', 'SurfaceKind::Land', 'SurfaceKind::Air'];
   const sName = surfNames[state.surface] || 'SurfaceKind::Sea';
+  const enumMap = {
+    he: 'ExplosionKind::HighExplosive',
+    cluster: 'ExplosionKind::Cluster',
+    incendiary: 'ExplosionKind::Incendiary',
+    thermobaric: 'ExplosionKind::Thermobaric',
+    focused: 'ExplosionKind::FocusedJet',
+    nuclear: 'ExplosionKind::Nuclear',
+  };
+  if (state.surface === SurfaceKind.Land) {
+    return `#include <shockwave/shockwave.hpp>
+
+shockwave::land::LandCraterField craters;
+craters.add(hitX, shockwave::land::evaluateTerrainBaseHeight(hitX, hitZ), hitZ,
+            shockwave::${enumMap[state.typeId]}, /*blastRadiusM=*/${state.radius.toFixed(1)}f);
+craters.advance(dt);
+
+const auto c = craters.evaluate(queryX, queryZ);
+const auto ej = shockwave::land::evaluateEjectaCurtainState(
+    shockwave::${enumMap[state.typeId]}, age, ${state.radius.toFixed(1)}f);
+const auto mach = shockwave::land::evaluateGroundMachStem(
+    hitX, hitZ, frontRadius, /*width=*/18.0f, /*strength=*/1.0f, queryX, queryZ);`;
+  }
   if (state.typeId === 'nuclear') {
     return `#include <shockwave/shockwave.hpp>
 
@@ -2424,13 +3227,6 @@ wave.Advance(dt);
 
 const auto sample = EvaluateSeaNuclearWave(wave, queryX, queryZ);`;
   }
-  const enumMap = {
-    he: 'ExplosionKind::HighExplosive',
-    cluster: 'ExplosionKind::Cluster',
-    incendiary: 'ExplosionKind::Incendiary',
-    thermobaric: 'ExplosionKind::Thermobaric',
-    focused: 'ExplosionKind::FocusedJet',
-  };
   return `#include <shockwave/shockwave.hpp>
 
 constexpr auto spec =
@@ -2443,9 +3239,29 @@ impacts.Advance(dt);
 const auto ripple = impacts.Evaluate(queryX, queryZ);`;
 }
 
+function clearEjecta() {
+  for (const ej of activeEjecta) {
+    scene.remove(ej.mesh);
+    if (ej.geo) ej.geo.dispose();
+    ej.mat.dispose();
+  }
+  activeEjecta.length = 0;
+  sparkSystem.clear();
+}
+
 // Event Listeners
 for (const b of dom.surfBtns) {
-  b.addEventListener('click', () => { state.surface = Number(b.dataset.surf); syncUI(); resetPrimaryBlast(); });
+  b.addEventListener('click', () => {
+    const nextSurf = Number(b.dataset.surf);
+    if (nextSurf !== state.surface) {
+      landCraters.clear();
+      syncCraterUniforms(null, null);
+      clearEjecta();
+    }
+    state.surface = nextSurf;
+    syncUI();
+    resetPrimaryBlast();
+  });
 }
 for (const b of dom.weatherBtns) {
   b.addEventListener('click', () => {
@@ -2478,7 +3294,14 @@ window.addEventListener('keydown', (e) => {
   }
 });
 syncCollapseLabel();
-dom.btnReset.addEventListener('click', () => { Object.assign(state, DEFAULT_PARAMS); syncUI(); resetPrimaryBlast(); });
+dom.btnReset.addEventListener('click', () => {
+  landCraters.clear();
+  syncCraterUniforms(null, null);
+  clearEjecta();
+  Object.assign(state, DEFAULT_PARAMS);
+  syncUI();
+  resetPrimaryBlast();
+});
 dom.btnCpp.addEventListener('click', () => {
   closeTypeMenu();
   setMobileParamsOpen(false);
@@ -2532,17 +3355,35 @@ function pickAimSurface(clientX, clientY) {
   ndcPointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
   raycaster.setFromCamera(ndcPointer, camera);
 
+  if (state.surface === SurfaceKind.Land && landRange.group.visible) {
+    const landHits = raycaster.intersectObject(landRange.terrainMesh, false);
+    if (landHits.length > 0) {
+      const pt = landHits[0].point.clone();
+      pt.y = evaluateTerrainBaseHeight(pt.x, pt.z);
+      return { point: pt, surface: SurfaceKind.Land };
+    }
+  }
+  if (state.surface === SurfaceKind.Air) {
+    const burstAlt = state.typeId === 'nuclear' ? 88 : 44;
+    const airPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -burstAlt);
+    const hitPt = new THREE.Vector3();
+    if (raycaster.ray.intersectPlane(airPlane, hitPt) && hitPt.length() < 900) {
+      return { point: hitPt, surface: SurfaceKind.Air };
+    }
+  }
   if (cliff.group.visible) {
-    const cliffHits = raycaster.intersectObjects([cliff.deckMesh, cliff.cliffMesh], false);
+    const cliffHits = raycaster.intersectObjects([cliff.cliffMesh], false);
     if (cliffHits.length > 0 && cliffHits[0].point.y > 1.2) {
       return { point: cliffHits[0].point.clone(), surface: SurfaceKind.Land };
     }
   }
-  const seaHits = raycaster.intersectObject(seaMesh, false);
-  if (seaHits.length > 0) {
-    const pt = seaHits[0].point.clone();
-    pt.y = 0;
-    return { point: pt, surface: SurfaceKind.Sea };
+  if (seaMesh.visible) {
+    const seaHits = raycaster.intersectObject(seaMesh, false);
+    if (seaHits.length > 0) {
+      const pt = seaHits[0].point.clone();
+      pt.y = 0;
+      return { point: pt, surface: SurfaceKind.Sea };
+    }
   }
   return null;
 }
@@ -2572,7 +3413,7 @@ renderer.domElement.addEventListener('pointermove', (e) => {
   aimLineGeo.setFromPoints([start, hit.point]);
   aimPreviewLine.visible = true;
 
-  const surfLabel = hit.surface === SurfaceKind.Land ? 'Land Cliff' : 'Sea';
+  const surfLabel = hit.surface === SurfaceKind.Land ? 'Land' : hit.surface === SurfaceKind.Air ? 'Midair' : 'Sea';
   dom.aimReadout.textContent = `${surfLabel} (${hit.point.x.toFixed(0)}, ${hit.point.z.toFixed(0)}) m R ${Math.round(ringR)} m Click to Detonate`;
 });
 
@@ -2669,10 +3510,31 @@ function stepAndRender(rawDt, dt) {
       if (!nuclearWaves[i].active) nuclearWaves.splice(i, 1);
     }
     impactWaves.advance(dt);
+    landCraters.advance(dt);
+    sparkSystem.advance(dt);
     splashSystem.advance(dt);
     weatherEngine.advance(dt);
     const [wx, wz] = weatherEngine.windXZ();
     rainField.advance(dt, wx, wz);
+
+    for (let i = activeEjecta.length - 1; i >= 0; i--) {
+      const ej = activeEjecta[i];
+      ej.age += dt;
+      if (ej.age >= ej.life) {
+        scene.remove(ej.mesh);
+        if (ej.geo) ej.geo.dispose();
+        ej.mat.dispose();
+        activeEjecta.splice(i, 1);
+        continue;
+      }
+      if (ej.kind === 'curtain') {
+        const st = evaluateEjectaCurtainState(ej.typeId, ej.age, ej.radius);
+        ej.mesh.scale.set(Math.max(1.0, st.sheetRadius), Math.max(0.5, st.sheetHeight), Math.max(1.0, st.sheetRadius));
+        ej.mat.uniforms.uLifeFrac.value = ej.age / ej.life;
+      } else {
+        ej.mat.uniforms.uAge.value = ej.age;
+      }
+    }
 
     for (let i = activeSplashMeshes.length - 1; i >= 0; i--) {
       const sm = activeSplashMeshes[i];
@@ -2750,6 +3612,7 @@ function stepAndRender(rawDt, dt) {
   blastPointLight.intensity = brightLight;
   sharedSkyBlastUniforms.uBlastIntensity.value = oceanBlastIntensity;
   seaMat.uniforms.uBlastRadius.value = oceanBlastRadius;
+  landRange.terrainMat.uniforms.uBlastRadius.value = oceanBlastRadius;
 
   if (!state.paused && !externalCaptureMode && activeBlasts.length === 0 && inboundWarheads.length === 0) {
     launchInboundStrike(targetCenterForSurface(state.surface), state.surface, true);
@@ -2830,6 +3693,11 @@ window.__shockwave = {
       state.fogPct = p.mist;
       state.windSpeed = p.windSpeed;
     }
+    if (opts.clearAll !== false && typeof opts.surface === 'number' && opts.surface !== state.surface) {
+      landCraters.clear();
+      syncCraterUniforms(null, null);
+      clearEjecta();
+    }
     Object.assign(state, opts);
     syncUI();
     if (opts.snapWeather) {
@@ -2853,7 +3721,16 @@ window.__shockwave = {
     inboundWarheads.length = 0;
     nuclearWaves.length = 0;
     impactWaves.clear();
+    landCraters.clear();
+    syncCraterUniforms(null, null);
     splashSystem.clear();
+    for (const ej of activeEjecta) {
+      scene.remove(ej.mesh);
+      if (ej.geo) ej.geo.dispose();
+      ej.mat.dispose();
+    }
+    activeEjecta.length = 0;
+    sparkSystem.clear();
     for (const sm of activeSplashMeshes) {
       scene.remove(sm.mesh);
       sm.mat.dispose();
@@ -2899,10 +3776,30 @@ window.__shockwave = {
         if (!nuclearWaves[j].active) nuclearWaves.splice(j, 1);
       }
       impactWaves.advance(sub);
+      landCraters.advance(sub);
+      sparkSystem.advance(sub);
       splashSystem.advance(sub);
       weatherEngine.advance(sub);
       const [swx, swz] = weatherEngine.windXZ();
       rainField.advance(sub, swx, swz);
+      for (let j = activeEjecta.length - 1; j >= 0; j--) {
+        const ej = activeEjecta[j];
+        ej.age += sub;
+        if (ej.age >= ej.life) {
+          scene.remove(ej.mesh);
+          if (ej.geo) ej.geo.dispose();
+          ej.mat.dispose();
+          activeEjecta.splice(j, 1);
+          continue;
+        }
+        if (ej.kind === 'curtain') {
+          const st = evaluateEjectaCurtainState(ej.typeId, ej.age, ej.radius);
+          ej.mesh.scale.set(Math.max(1.0, st.sheetRadius), Math.max(0.5, st.sheetHeight), Math.max(1.0, st.sheetRadius));
+          ej.mat.uniforms.uLifeFrac.value = ej.age / ej.life;
+        } else {
+          ej.mat.uniforms.uAge.value = ej.age;
+        }
+      }
       for (let j = activeSplashMeshes.length - 1; j >= 0; j--) {
         const sm = activeSplashMeshes[j];
         sm.age += sub;
@@ -2930,8 +3827,13 @@ window.__shockwave = {
       simClock,
       age: primaryBlast ? primaryBlast.age : 0,
       typeId: state.typeId,
+      surface: state.surface,
       waves: nuclearWaves.length,
       impacts: impactWaves.waves.length,
+      craters: landCraters.activeCount(),
+      ejectaActive: activeEjecta.length,
+      sparkBursts: sparkSystem.activeCount(),
+      sparksTotal: sparkSystem.totalSparkCount(),
       shipY: shipTarget.position.y,
       shipModelLoaded,
     };
@@ -2940,5 +3842,11 @@ window.__shockwave = {
 
 renderTypeButtons();
 syncUI();
+// Pre-compile scene, sparks & volume shaders to avoid first-detonation stalls
+try {
+  sparkSystem.warmUp(renderer, camera);
+  renderer.compile(scene, camera);
+  renderer.compile(volumeScene, orthoCam);
+} catch {}
 resetPrimaryBlast();
 requestAnimationFrame(animate);

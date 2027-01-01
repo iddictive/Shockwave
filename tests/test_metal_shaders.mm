@@ -33,16 +33,84 @@ simd_float4x4 perspective(float aspect)
         simd_make_float4(0.f, 0.f, n * far / (n - far), 0.f));
 }
 
-double meanLuma(id<MTLTexture> tex)
+struct FrameStats {
+    double luma = 0.0;
+    double r = 0.0;
+    double g = 0.0;
+    double b = 0.0;
+    double warmRB() const { return r - b; }
+    std::vector<uint8_t> rgba;
+};
+
+FrameStats readStats(id<MTLTexture> tex)
 {
     const NSUInteger w = tex.width, h = tex.height;
-    std::vector<uint8_t> bytes(w * h * 4);
-    [tex getBytes:bytes.data() bytesPerRow:w * 4 fromRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0];
-    double sum = 0.0;
-    for (size_t i = 0; i < bytes.size(); i += 4) {
-        sum += 0.2126 * bytes[i] + 0.7152 * bytes[i + 1] + 0.0722 * bytes[i + 2];
+    FrameStats out{};
+    out.rgba.resize(w * h * 4);
+    [tex getBytes:out.rgba.data() bytesPerRow:w * 4 fromRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0];
+    double sr = 0.0, sg = 0.0, sb = 0.0, sl = 0.0;
+    for (size_t i = 0; i < out.rgba.size(); i += 4) {
+        const double r = out.rgba[i], g = out.rgba[i + 1], b = out.rgba[i + 2];
+        sr += r;
+        sg += g;
+        sb += b;
+        sl += 0.2126 * r + 0.7152 * g + 0.0722 * b;
     }
-    return sum / double(w * h);
+    const double n = double(w * h);
+    out.r = sr / n;
+    out.g = sg / n;
+    out.b = sb / n;
+    out.luma = sl / n;
+    return out;
+}
+
+double meanAbsDelta(const FrameStats &a, const FrameStats &b)
+{
+    assert(a.rgba.size() == b.rgba.size() && !a.rgba.empty());
+    double sum = 0.0;
+    for (size_t i = 0; i < a.rgba.size(); i += 4) {
+        sum += std::abs(int(a.rgba[i]) - int(b.rgba[i]))
+             + std::abs(int(a.rgba[i + 1]) - int(b.rgba[i + 1]))
+             + std::abs(int(a.rgba[i + 2]) - int(b.rgba[i + 2]));
+    }
+    return sum / double(a.rgba.size() / 4 * 3);
+}
+
+const char *surfaceName(shockwave::SurfaceKind s)
+{
+    switch (s) {
+    case shockwave::SurfaceKind::Sea:  return "Sea";
+    case shockwave::SurfaceKind::Land: return "Land";
+    case shockwave::SurfaceKind::Air:  return "Air";
+    }
+    return "?";
+}
+
+const char *warheadName(unsigned w)
+{
+    switch (w) {
+    case 1u: return "HE";
+    case 2u: return "Cluster";
+    case 4u: return "Incendiary";
+    case 6u: return "Thermobaric";
+    case 7u: return "FocusedJet";
+    default: return "Other";
+    }
+}
+
+void clearTarget(id<MTLCommandBuffer> cmd, id<MTLTexture> color, id<MTLTexture> depth,
+                 double cr, double cg, double cb)
+{
+    auto pass = [MTLRenderPassDescriptor renderPassDescriptor];
+    pass.colorAttachments[0].texture = color;
+    pass.colorAttachments[0].loadAction = MTLLoadActionClear;
+    pass.colorAttachments[0].clearColor = MTLClearColorMake(cr, cg, cb, 1.0);
+    pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+    pass.depthAttachment.texture = depth;
+    pass.depthAttachment.loadAction = MTLLoadActionClear;
+    pass.depthAttachment.clearDepth = 1.0;
+    pass.depthAttachment.storeAction = MTLStoreActionStore;
+    [[cmd renderCommandEncoderWithDescriptor:pass] endEncoding];
 }
 
 } // namespace
@@ -86,79 +154,144 @@ int main()
         const auto proj = perspective(float(W) / float(H));
         const simd_float4 vp = {0.f, 0.f, float(W), float(H)};
 
-        // Original fireball, then identical smoke in daylight, darkness and dense fog.
+        // Verify typed SurfaceKind -> wire mapping matches phonkNuclearMSL
+        static_assert(storm_metal::PhonkNuclearRenderer::surfaceKindToWire(shockwave::SurfaceKind::Air) == 0u);
+        static_assert(storm_metal::PhonkNuclearRenderer::surfaceKindToWire(shockwave::SurfaceKind::Sea) == 1u);
+        static_assert(storm_metal::PhonkNuclearRenderer::surfaceKindToWire(shockwave::SurfaceKind::Land) == 2u);
+
+        // Original fireball, then identical smoke in daylight, darkness and dense fog (using legacy & typed overload).
         double brightness[4]{};
         for (int scene = 0; scene < 4; ++scene) {
             storm_metal::SmokeLighting air{};
             if (scene == 2) air.incident = {.1f, .1f, .1f};
             if (scene == 3) air.extinction = .03f;
             id<MTLCommandBuffer> cmd = [queue commandBuffer];
-            auto pass = [MTLRenderPassDescriptor renderPassDescriptor];
-            pass.colorAttachments[0].texture = color;
-            pass.colorAttachments[0].loadAction = MTLLoadActionClear;
-            pass.colorAttachments[0].clearColor = MTLClearColorMake(0.03, 0.05, 0.08, 1.0);
-            pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-            pass.depthAttachment.texture = depth;
-            pass.depthAttachment.loadAction = MTLLoadActionClear;
-            pass.depthAttachment.clearDepth = 1.0;
-            pass.depthAttachment.storeAction = MTLStoreActionStore;
-            [[cmd renderCommandEncoderWithDescriptor:pass] endEncoding];
-
+            clearTarget(cmd, color, depth, 0.03, 0.05, 0.08);
             const float center[3] = {0.f, 0.f, 0.f};
-            const bool ok = nuclear.encode(device, cmd, color, depth, view, proj, {0, 0, 0}, vp,
-                                           center, 220.f, scene ? 3.5f : 0.95f, 13.f, 290.f, 8.f, false, scene ? 1u : 0u, 0.f, air);
+            const simd_float3 zeroOrigin = simd_make_float3(0.f, 0.f, 0.f);
+            const bool ok = scene == 0
+                ? nuclear.encode(device, cmd, color, depth, view, proj, zeroOrigin, vp,
+                                 center, 220.f, 0.95f, 13.f, 290.f, 8.f, false, 0u, 0.f, air)
+                : nuclear.encode(device, cmd, color, depth, view, proj, zeroOrigin, vp,
+                                 center, 220.f, 3.5f, 13.f, 290.f, 8.f, shockwave::SurfaceKind::Sea, false, 0.f, air);
             assert(ok);
             [cmd commit];
             [cmd waitUntilCompleted];
             assert(cmd.status == MTLCommandBufferStatusCompleted);
-            const double luma = meanLuma(color);
-            brightness[scene] = luma;
+            brightness[scene] = readStats(color).luma;
         }
         assert(brightness[0] > 16.0);
-        printf("Smoke: day %.3f night %.3f fog %.3f\n", brightness[1], brightness[2], brightness[3]);
+        printf("Nuclear smoke: day %.3f night %.3f fog %.3f\n", brightness[1], brightness[2], brightness[3]);
         assert(brightness[1] > brightness[2] && brightness[2] > brightness[3]);
 
-        // Encode conventional HE, Cluster, Incendiary, Thermobaric, and FocusedJet on Sea/Land/Air
-        const struct {
-            unsigned warhead;
-            storm_metal::ClusterImpactSurface surface;
-        } cases[] = {
-            {1u, storm_metal::ClusterImpactSurface::Sea},
-            {2u, storm_metal::ClusterImpactSurface::Land},
-            {4u, storm_metal::ClusterImpactSurface::Sea},
-            {6u, storm_metal::ClusterImpactSurface::Land},
-            {7u, storm_metal::ClusterImpactSurface::Air},
+        // Nuclear Sea / Land / Air parity via typed SurfaceKind overload at smoke+base-surge+Mach-stem age.
+        const shockwave::SurfaceKind surfOrder[3] = {
+            shockwave::SurfaceKind::Sea, shockwave::SurfaceKind::Land, shockwave::SurfaceKind::Air
+        };
+        const simd_float3 zeroOrigin = simd_make_float3(0.f, 0.f, 0.f);
+        FrameStats nucStats[3]{};
+        for (int s = 0; s < 3; ++s) {
+            id<MTLCommandBuffer> cmd = [queue commandBuffer];
+            clearTarget(cmd, color, depth, 0.02, 0.03, 0.05);
+            const float center[3] = {0.f, 0.f, 0.f};
+            const bool ok = nuclear.encode(device, cmd, color, depth, view, proj, zeroOrigin, vp,
+                                           center, 220.f, 3.5f, 13.f, 290.f, 8.f, surfOrder[s], false, 0.f, {});
+            assert(ok);
+            [cmd commit];
+            [cmd waitUntilCompleted];
+            assert(cmd.status == MTLCommandBufferStatusCompleted);
+            nucStats[s] = readStats(color);
+            assert(nucStats[s].luma > 9.0);
+            printf("Nuclear/%-4s t=3.5s: luma=%6.2f RGB=(%5.2f,%5.2f,%5.2f) R-B=%+6.2f\n",
+                   surfaceName(surfOrder[s]), nucStats[s].luma, nucStats[s].r, nucStats[s].g, nucStats[s].b, nucStats[s].warmRB());
+        }
+        const double nucDiffLS = meanAbsDelta(nucStats[1], nucStats[0]);
+        const double nucDiffAS = meanAbsDelta(nucStats[2], nucStats[0]);
+        const double nucDiffAL = meanAbsDelta(nucStats[2], nucStats[1]);
+        printf("Nuclear deltas: dRB(L-S)=%+6.2f MAD(L,S)=%.2f MAD(A,S)=%.2f MAD(A,L)=%.2f\n",
+               nucStats[1].warmRB() - nucStats[0].warmRB(), nucDiffLS, nucDiffAS, nucDiffAL);
+        assert(nucStats[1].warmRB() > nucStats[0].warmRB() + 1.5);
+        assert(nucDiffLS > 2.0 && nucDiffAS > 1.0 && nucDiffAL > 1.0);
+
+        // Verify Land opticsLife clamp at t=6.0s still renders cleanly without error
+        {
+            id<MTLCommandBuffer> cmd = [queue commandBuffer];
+            clearTarget(cmd, color, depth, 0.02, 0.03, 0.05);
+            const float center[3] = {0.f, 0.f, 0.f};
+            const bool ok = nuclear.encode(device, cmd, color, depth, view, proj, zeroOrigin, vp,
+                                           center, 220.f, 6.0f, 13.f, 450.f, 8.f, shockwave::SurfaceKind::Land, false, 0.f, {});
+            assert(ok);
+            [cmd commit];
+            [cmd waitUntilCompleted];
+            assert(cmd.status == MTLCommandBufferStatusCompleted);
+            assert(readStats(color).luma > 9.0);
+        }
+
+        // Encode ALL 5 conventional warheads x Sea / Land / Air at both early active age and smoke/base-surge age
+        const unsigned warheads[] = {1u, 2u, 4u, 6u, 7u};
+        const storm_metal::ClusterImpactSurface ciSurfaces[3] = {
+            storm_metal::ClusterImpactSurface::Sea,
+            storm_metal::ClusterImpactSurface::Land,
+            storm_metal::ClusterImpactSurface::Air,
         };
         const simd_float3 cEye = {0.f, 12.f, 28.f};
         const auto cView = lookAt(cEye, simd_make_float3(0.f, 5.f, 0.f));
-        for (const auto &c : cases) {
-            id<MTLCommandBuffer> cmd = [queue commandBuffer];
-            auto pass = [MTLRenderPassDescriptor renderPassDescriptor];
-            pass.colorAttachments[0].texture = color;
-            pass.colorAttachments[0].loadAction = MTLLoadActionClear;
-            pass.colorAttachments[0].clearColor = MTLClearColorMake(0.02, 0.03, 0.05, 1.0);
-            pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-            pass.depthAttachment.texture = depth;
-            pass.depthAttachment.loadAction = MTLLoadActionClear;
-            pass.depthAttachment.clearDepth = 1.0;
-            pass.depthAttachment.storeAction = MTLStoreActionStore;
-            [[cmd renderCommandEncoderWithDescriptor:pass] endEncoding];
+        for (unsigned wh : warheads) {
+            // Early active burst check (fireball/jet/Mach-stem/ejecta)
+            FrameStats early[3]{};
+            for (int s = 0; s < 3; ++s) {
+                id<MTLCommandBuffer> cmd = [queue commandBuffer];
+                clearTarget(cmd, color, depth, 0.02, 0.03, 0.05);
+                id<MTLTexture> halfTex = nil;
+                assert(impact.captureBackground(device, cmd, color, true));
+                id<MTLRenderCommandEncoder> enc = impact.beginHalfBatch(device, cmd, color, &halfTex);
+                assert(enc && halfTex);
+                const simd_float4 hvp = {0.f, 0.f, float(halfTex.width), float(halfTex.height)};
+                const bool ok = impact.encode(device, cmd, halfTex, depth, cView, proj, {0, 0, 0}, hvp,
+                                              {0.f, 0.f, 0.f}, 18.f, 0.25f, ciSurfaces[s], 7.f,
+                                              {0.f, -0.8f, 0.6f}, wh, enc);
+                assert(ok);
+                impact.endHalfBatch(cmd, color, enc, vp);
+                [cmd commit];
+                [cmd waitUntilCompleted];
+                assert(cmd.status == MTLCommandBufferStatusCompleted);
+                early[s] = readStats(color);
+                assert(early[s].luma > 9.0);
+            }
 
-            id<MTLTexture> halfTex = nil;
-            assert(impact.captureBackground(device, cmd, color, true));
-            id<MTLRenderCommandEncoder> enc = impact.beginHalfBatch(device, cmd, color, &halfTex);
-            assert(enc && halfTex);
-            const simd_float4 hvp = {0.f, 0.f, float(halfTex.width), float(halfTex.height)};
-            const bool ok = impact.encode(device, cmd, halfTex, depth, cView, proj, {0, 0, 0}, hvp,
-                                          {0.f, 0.f, 0.f}, 18.f, 0.25f, c.surface, 7.f,
-                                          {0.f, -0.8f, 0.6f}, c.warhead, enc);
-            assert(ok);
-            impact.endHalfBatch(cmd, color, enc, vp);
-            [cmd commit];
-            [cmd waitUntilCompleted];
-            assert(cmd.status == MTLCommandBufferStatusCompleted);
-            const double luma = meanLuma(color);
-            assert(luma > 9.0);
+            // Plume + base-surge chrominance parity check
+            const float plumeAge = (wh == 7u) ? 0.90f : 1.80f;
+            FrameStats plume[3]{};
+            for (int s = 0; s < 3; ++s) {
+                id<MTLCommandBuffer> cmd = [queue commandBuffer];
+                clearTarget(cmd, color, depth, 0.02, 0.03, 0.05);
+                id<MTLTexture> halfTex = nil;
+                assert(impact.captureBackground(device, cmd, color, true));
+                id<MTLRenderCommandEncoder> enc = impact.beginHalfBatch(device, cmd, color, &halfTex);
+                assert(enc && halfTex);
+                const simd_float4 hvp = {0.f, 0.f, float(halfTex.width), float(halfTex.height)};
+                const bool ok = impact.encode(device, cmd, halfTex, depth, cView, proj, {0, 0, 0}, hvp,
+                                              {0.f, 0.f, 0.f}, 18.f, plumeAge, ciSurfaces[s], 7.f,
+                                              {0.f, -0.8f, 0.6f}, wh, enc);
+                assert(ok);
+                impact.endHalfBatch(cmd, color, enc, vp);
+                [cmd commit];
+                [cmd waitUntilCompleted];
+                assert(cmd.status == MTLCommandBufferStatusCompleted);
+                plume[s] = readStats(color);
+                assert(plume[s].luma > 8.0);
+                printf("%-11s/%-4s t=%.2fs: luma=%6.2f RGB=(%5.2f,%5.2f,%5.2f) R-B=%+6.2f (t=0.25 luma=%6.2f)\n",
+                       warheadName(wh), surfaceName(surfOrder[s]), plumeAge,
+                       plume[s].luma, plume[s].r, plume[s].g, plume[s].b, plume[s].warmRB(), early[s].luma);
+            }
+            const double dRB = plume[1].warmRB() - plume[0].warmRB();
+            const double madLS = meanAbsDelta(plume[1], plume[0]);
+            const double madAS = meanAbsDelta(plume[2], plume[0]);
+            const double madAL = meanAbsDelta(plume[2], plume[1]);
+            printf("%-11s deltas: dRB(L-S)=%+6.2f MAD(L,S)=%.2f MAD(A,S)=%.2f MAD(A,L)=%.2f\n",
+                   warheadName(wh), dRB, madLS, madAS, madAL);
+            assert(dRB > 1.5);
+            assert(madLS > 1.5 && madAS > 1.0 && madAL > 1.0);
         }
 
         std::printf("All Metal explosion shader & renderer GPU checks passed.\n");

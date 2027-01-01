@@ -109,10 +109,50 @@ html, body {
   padding: 5px 6px 5px 14px;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
   width: max-content;
   max-width: calc(100vw - 32px);
   z-index: 10;
+}
+
+.header-main-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Visible top-level Sea / Land / Midair switcher (quiet secondary fill so Detonate stays primary) */
+.medium-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--radius-control);
+  background: var(--surface-well);
+}
+
+.medium-seg .surf-btn {
+  flex: 0 0 auto;
+  min-height: 26px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+  background: transparent;
+  white-space: nowrap;
+}
+.medium-seg .surf-btn.active {
+  background: var(--surface-active);
+  color: var(--ink-1);
+}
+@media (hover: hover) {
+  .medium-seg .surf-btn:hover {
+    color: var(--ink-1);
+    background: var(--surface-hover);
+  }
+  .medium-seg .surf-btn.active:hover {
+    background: var(--surface-active);
+  }
 }
 
 .title-group {
@@ -914,17 +954,21 @@ input[type="range"]::-webkit-slider-thumb {
     right: 10px;
     width: auto;
     max-width: none;
-    justify-content: flex-start;
-    padding: 5px 6px 5px 12px;
-    gap: 8px;
+    padding: 6px;
   }
-  .title-group { flex-shrink: 0; padding-right: 0; }
+  .header-main-row {
+    width: 100%;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .title-group { flex-shrink: 0; padding: 0 2px 0 6px; }
   .title-group h1 { font-size: 14px; }
   .picker-trigger {
     min-height: 34px;
     min-width: 0;
     padding: 5px 10px;
     font-size: 12.5px;
+    order: 2;
   }
   #type-picker-name { overflow: hidden; text-overflow: ellipsis; }
   .links-trigger {
@@ -934,8 +978,21 @@ input[type="range"]::-webkit-slider-thumb {
     padding: 0 9px;
     gap: 4px;
     background: var(--surface-subtle);
+    order: 3;
   }
   .links-label { display: none; }
+  .header-medium-seg {
+    order: 4;
+    width: 100%;
+    display: flex;
+    padding: 3px;
+  }
+  .header-medium-seg .surf-btn {
+    flex: 1;
+    min-height: 30px;
+    padding: 5px 8px;
+    font-size: 12px;
+  }
 
   .mobile-live-hud {
     position: fixed;
