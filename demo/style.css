@@ -87,6 +87,11 @@ html, body {
   display: block;
 }
 
+.detonate-icon {
+  width: 15px;
+  height: 15px;
+}
+
 /* Borderless pure-neutral darkroom surfaces (cap backdrop-filter to <=2 top chrome bars!) */
 .glass {
   background: var(--surface-panel);
@@ -220,13 +225,12 @@ html, body {
 .links-trigger {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  justify-content: center;
+  gap: 3px;
   min-height: 30px;
-  padding: 5px 8px 5px 9px;
+  padding: 5px 7px 5px 8px;
   border-radius: var(--radius-control);
   background: transparent;
-  font-size: 12.5px;
-  font-weight: 500;
   color: var(--ink-2);
   white-space: nowrap;
   cursor: pointer;
@@ -273,14 +277,12 @@ html, body {
   z-index: 12;
 }
 
-/* Mid-width desktop compaction (901px..1260px) so single-row chrome stays crisp without wrapping early */
-@media (max-width: 1260px) and (min-width: 901px) {
-  .links-label { display: none; }
-  .floating-top-left { padding: 4px 5px 4px 11px; }
+/* Narrow desktop compaction (901px..1040px) so the single-row chrome stays airy without wrapping */
+@media (max-width: 1040px) and (min-width: 901px) {
+  .floating-top-left { padding: 5px 5px 5px 11px; }
   .header-main-row { gap: 6px; }
   .medium-seg .surf-btn { padding: 4px 8px; }
-  .floating-top-right { gap: 5px; }
-  .seg-btn, .icon-btn { padding: 6px 8px; font-size: 12px; }
+  .floating-top-right { gap: 6px; }
   .speed-pill { padding: 0 7px; gap: 5px; }
   .speed-pill input[type="range"] { width: 42px; }
 }
@@ -291,6 +293,14 @@ html, body {
   align-items: center;
   gap: 3px;
   padding: 0;
+}
+
+/* Recessed L-1 camera switcher well: crisp icon on all buttons, text reveals smoothly on .active */
+.cam-seg-group {
+  padding: 2px;
+  gap: 2px;
+  border-radius: var(--radius-control);
+  background: var(--surface-well);
 }
 
 .seg-btn,
@@ -311,9 +321,36 @@ html, body {
   transition: background-color 140ms ease, color 140ms ease;
 }
 
-.icon-btn.icon-only {
-  width: 32px;
-  padding: 0;
+.cam-seg-group .seg-btn {
+  gap: 0;
+  min-height: 28px;
+  min-width: 28px;
+  padding: 4px 7px;
+  border-radius: 8px;
+  font-size: 12px;
+  transition: background-color 140ms ease, color 140ms ease, padding 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cam-seg-group .seg-label {
+  display: inline-block;
+  max-width: 0;
+  opacity: 0;
+  overflow: hidden;
+  margin-left: 0;
+  white-space: nowrap;
+  transition: max-width 200ms cubic-bezier(0.22, 1, 0.36, 1),
+              opacity 160ms ease,
+              margin-left 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.cam-seg-group .seg-btn.active {
+  padding: 4px 10px;
+}
+
+.cam-seg-group .seg-btn.active .seg-label {
+  max-width: 92px;
+  opacity: 1;
+  margin-left: 6px;
 }
 
 @media (hover: hover) {
@@ -327,6 +364,12 @@ html, body {
 .seg-btn.active {
   background: var(--cta-bg);
   color: var(--cta-ink);
+}
+@media (hover: hover) {
+  .seg-btn.active:hover {
+    background: var(--cta-hover);
+    color: var(--cta-ink);
+  }
 }
 
 .icon-btn.primary {
@@ -342,9 +385,19 @@ html, body {
   }
 }
 
+.icon-btn.icon-only {
+  width: 32px;
+  padding: 0;
+}
+
 .icon-btn.active {
   background: var(--surface-active);
   color: var(--ink-1);
+}
+
+#btn-mobile-aim.active {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
 }
 
 /* Compact inline simulation speed control */
@@ -1009,11 +1062,10 @@ input[type="range"]::-webkit-slider-thumb {
     flex-shrink: 0;
     min-height: 34px;
     padding: 0 9px;
-    gap: 4px;
+    gap: 3px;
     background: var(--surface-subtle);
     order: 3;
   }
-  .links-label { display: none; }
   .header-medium-seg {
     order: 4;
     width: 100%;
@@ -1075,29 +1127,41 @@ input[type="range"]::-webkit-slider-thumb {
     opacity: 0;
     pointer-events: none;
   }
-  .floating-top-right .seg-group {
+  .floating-top-right .cam-seg-group {
     width: 100%;
-    justify-content: space-between;
+    padding: 3px;
+    gap: 3px;
   }
-  .floating-top-right .seg-btn {
-    flex: 1;
-    min-height: 36px;
-    padding: 7px 6px;
+  .floating-top-right .cam-seg-group .seg-btn {
+    flex: 1 1 0;
+    min-height: 38px;
+    padding: 6px 8px;
+    transition: background-color 140ms ease, color 140ms ease, flex-grow 200ms cubic-bezier(0.22, 1, 0.36, 1), padding 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .floating-top-right .cam-seg-group .seg-btn.active {
+    flex: 1.65 1 0;
+    padding: 6px 12px;
   }
   .floating-top-right .action-group {
     width: 100%;
-    justify-content: space-between;
-    gap: 4px;
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 5px;
   }
-  .floating-top-right .icon-btn {
-    flex: 1 1 auto;
-    min-height: 40px;
-    padding: 8px 6px;
-    font-size: 12px;
-  }
+  .floating-top-right .icon-btn,
   .floating-top-right .icon-btn.icon-only {
-    flex: 0 0 40px;
-    width: 40px;
+    width: 100%;
+    min-width: 0;
+    min-height: 40px;
+    padding: 0;
+  }
+  .floating-top-right .icon-btn .ui-icon {
+    width: 15px;
+    height: 15px;
+  }
+  .floating-top-right .icon-btn .detonate-icon {
+    width: 16px;
+    height: 16px;
   }
 
   .floating-inspector {

@@ -1129,11 +1129,21 @@ void main() {
 
   float tPos = max(t, 0.0);
   float drag = max(uDrag, 0.001);
+  float grav = max(uGravity, 9.81);
   float expDrag = exp(-drag * tPos);
   float travel = (1.0 - expDrag) / drag;
-  vec3 center = aOrigin + aVel * travel + vec3(0.0, -0.5 * uGravity * tPos * tPos, 0.0);
+  // Continuous ballistic drop: gravity keeps pulling chunks cleanly downward even after drag slows aVel
+  vec3 center = aOrigin + aVel * travel + vec3(0.0, -0.5 * grav * tPos * tPos, 0.0);
 
-  bool dead = (t <= 0.0) || (t >= life) || (uAirMode < 0.5 && center.y < uFloorY - baseScale);
+  float lifeLeft = max(life - t, 0.0);
+  float birthFade = smoothstep(0.0, 0.035, t);
+  float lifeFade = smoothstep(0.0, 0.18, lifeLeft / life);
+  float groundFade = (uAirMode < 0.5)
+    ? smoothstep(uFloorY - max(baseScale, 0.05), uFloorY + max(baseScale * 0.15, 0.01), center.y)
+    : 1.0;
+  float effScale = baseScale * birthFade * lifeFade * groundFade;
+
+  bool dead = (t <= 0.0) || (t >= life) || (effScale <= 0.0005) || (uAirMode < 0.5 && center.y < uFloorY - baseScale);
   if (dead) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     vWorldPos = vec3(0.0);
@@ -1147,9 +1157,6 @@ void main() {
     return;
   }
 
-  float endFade = 1.0 - smoothstep(life * 0.78, life, t);
-  float effScale = baseScale * endFade;
-
   // Rodrigues tumbling rotation around aSpin.xyz by aSpin.w * t
   float axisLen = length(aSpin.xyz);
   vec3 k = axisLen > 1e-4 ? (aSpin.xyz / axisLen) : vec3(0.0, 1.0, 0.0);
@@ -1162,7 +1169,7 @@ void main() {
   vec3 nRot = normal * c + cross(k, normal) * s + k * dot(k, normal) * (1.0 - c);
 
   // Subtle dusty velocity-aligned trailing scale-stretch right after hyper-velocity launch (t < 0.28s)
-  vec3 instVel = aVel * expDrag + vec3(0.0, -uGravity * tPos, 0.0);
+  vec3 instVel = aVel * expDrag + vec3(0.0, -grav * tPos, 0.0);
   float spd = length(instVel);
   vec3 vDir = spd > 1e-4 ? (instVel / spd) : vec3(0.0, 1.0, 0.0);
   float launchWin = 1.0 - smoothstep(0.04, 0.28, t);
@@ -1191,7 +1198,7 @@ void main() {
   vNormal = nStretched;
   vLocalPos = position;
   vRawHeat = rawHeat;
-  vHeat = rawHeat * exp(-t * coolRate);
+  vHeat = rawHeat * exp(-t * coolRate) * lifeFade;
   vSeed = fract(sin(dot(aOrigin.xz + aSpin.xy, vec2(12.9898, 78.233))) * 43758.5453);
   vTailFrac = tailFrac;
   vStretchAmt = stretchAmt;
@@ -1263,14 +1270,14 @@ void main() {
   vec3 microGrad = abs(det) > 1e-6 ? ((tVec * dFdx(hFacet) + bVec * dFdy(hFacet)) / det) : vec3(0.0);
   vec3 n = normalize(baseN - microGrad * 0.42);
 
-  // Matte heavy basalt/soil clod variation with dusty ochre clinging to upward faces (90%+ solid dark rock)
-  vec3 mineralCol = uBaseColor * mix(0.30, 1.18, grain);
-  float dustTop = smoothstep(0.28, 0.92, n.y) * smoothstep(0.35, 0.80, g1);
-  vec3 albedo = mix(mineralCol, uBaseColor * 1.28 + vec3(0.03, 0.024, 0.016), dustTop * 0.42);
+  // Matte heavy basalt/soil clod variation with dusty ochre clinging to upward faces (90%+ solid natural rock)
+  vec3 mineralCol = uBaseColor * mix(0.54, 1.38, grain);
+  float dustTop = smoothstep(0.22, 0.88, n.y) * smoothstep(0.28, 0.78, g1);
+  vec3 albedo = mix(mineralCol, uBaseColor * 1.52 + vec3(0.055, 0.044, 0.030), dustTop * 0.56);
   // Scorched matte charcoal crust on genuinely hot ejecta chunks
-  if (vRawHeat > 0.35) {
-    float moltenCrust = smoothstep(0.35, 0.72, vRawHeat);
-    albedo = mix(albedo, vec3(0.022, 0.019, 0.018), moltenCrust * 0.82);
+  if (vRawHeat > 0.42) {
+    float moltenCrust = smoothstep(0.42, 0.78, vRawHeat);
+    albedo = mix(albedo, vec3(0.045, 0.038, 0.034), moltenCrust * 0.65);
   }
 
   vec3 sunL = normalize(uSunDir);
@@ -1279,11 +1286,11 @@ void main() {
   vec3 halfV = normalize(sunL + viewDir);
   float nh = max(dot(n, halfV), 0.0);
   // Sharp angular glint on fractured mineral facets
-  float facetSpec = pow(nh, 18.0) * nlSun * smoothstep(0.45, 0.85, g2) * 0.18;
+  float facetSpec = pow(nh, 18.0) * nlSun * smoothstep(0.45, 0.85, g2) * 0.20;
 
-  vec3 skyBounce = vec3(0.068, 0.088, 0.118) * (0.45 + 0.55 * clamp(n.y, 0.0, 1.0));
-  vec3 groundBounce = vec3(0.055, 0.042, 0.028) * (1.0 - clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
-  vec3 col = albedo * (skyBounce + groundBounce + vec3(0.58, 0.68, 0.78) * nlSun)
+  vec3 skyBounce = vec3(0.145, 0.172, 0.210) * (0.48 + 0.52 * clamp(n.y, 0.0, 1.0));
+  vec3 groundBounce = vec3(0.135, 0.104, 0.072) * (1.0 - clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
+  vec3 col = albedo * (skyBounce + groundBounce + vec3(0.76, 0.84, 0.92) * nlSun)
            + vec3(0.62, 0.76, 0.92) * facetSpec;
 
   // Dynamic blast point light illuminating flying ejecta clods

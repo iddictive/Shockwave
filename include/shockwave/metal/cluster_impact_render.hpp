@@ -408,7 +408,7 @@ float4 ciSurfaceUnified(constant ClusterImpactUniforms& u, float3 origin, float3
     const float ashFade = 1.f - smoothstep(smokeFadeStart, smokeEnd, age);
     const float ashIn = smoothstep(smokeStart, smokeStart + 0.24f, age);
     const float ashDissipate = ashFade * outerFade;
-    const float ashLife = ashIn * pow(saturate(ashDissipate), 1.65f);
+    const float ashLife = ashIn * pow(saturate(ashDissipate), 1.20f);
     const float pulse = 1.f - smoothstep(0.010f, isThermo ? 0.135f : isIncendiary ? 0.125f : 0.080f, age);
 
     const float flameCapBase = isThermo ? 12.f : isIncendiary ? 9.5f : isCluster ? 7.5f : (water ? 6.5f : 7.0f);
@@ -419,9 +419,12 @@ float4 ciSurfaceUnified(constant ClusterImpactUniforms& u, float3 origin, float3
     const float mirror = fract(seed * 0.371f) > 0.5f ? 1.f : -1.f;
     const float3 noiseOffset = ciCloudOffset(seed);
     float3 axis = float3(ca, 0.f, sa), side = float3(-sa, 0.f, ca) * mirror;
+    const float safeAge = max(age, 0.001f);
     const float open = smoothstep(0.014f, isIncendiary ? 0.95f : isThermo ? 0.85f : isCluster ? 0.38f : 0.50f, age);
-    const float lift = smoothstep(0.08f, smokeEnd * 0.88f, age) * heightScale;
-    const float spread = smoothstep(0.08f, smokeEnd * 0.78f, age) * widthScale;
+    // Continuous sub-linear thermal buoyancy climb & spread (never freezes early).
+    const float climbRate = isThermo ? 0.58f : isIncendiary ? 0.46f : isCluster ? 0.44f : 0.48f;
+    const float lift = (smoothstep(0.06f, smokeEnd * 0.72f, age) * 0.55f + climbRate * pow(safeAge, 0.70f)) * heightScale;
+    const float spread = (smoothstep(0.06f, smokeEnd * 0.65f, age) * 0.65f + 0.24f * pow(safeAge, 0.66f)) * widthScale;
 
     thread CiMotionLobe fire[5];
     uint fireCount = 4u;
@@ -469,41 +472,43 @@ float4 ciSurfaceUnified(constant ClusterImpactUniforms& u, float3 origin, float3
         fire[i].inv /= flameScale;
     }
 
-    float3 wind = axis * (0.07f + 0.16f * lift) * lift;
+    // Stronger downwind drift with progressive altitude shear across lobes.
+    const float windMag = (0.14f + 0.12f * min(lift, 2.2f)) * pow(safeAge, 0.92f);
+    float3 wind = axis * windMag;
     thread CiMotionLobe ash[6];
     uint ashCount = 5u;
     if (isThermo) {
         ashCount = 6u;
         float capH = 0.42f + 1.55f * lift;
         float capR = 0.32f + 0.48f * spread;
-        ash[0] = { wind + float3(0.f, capH, 0.f), 1.f / float3(capR * 1.15f, 0.34f + 0.16f * spread, capR * 1.15f), 1.0f, 0.35f };
+        ash[0] = { wind * 1.08f + float3(0.f, capH, 0.f), 1.f / float3(capR * 1.15f, 0.34f + 0.16f * spread, capR * 1.15f), 1.0f, 0.35f };
         ash[1] = { wind + axis * (capR * 0.62f) + float3(0.f, capH - 0.08f, 0.f), 1.f / float3(0.36f + 0.22f * spread, 0.32f + 0.12f * spread, 0.38f + 0.20f * spread), 0.94f, 0.89f };
-        ash[2] = { wind - axis * (capR * 0.60f) + side * 0.16f + float3(0.f, capH - 0.05f, 0.f), 1.f / float3(0.36f + 0.22f * spread, 0.32f + 0.12f * spread, 0.38f + 0.20f * spread), 0.92f, 1.41f };
-        ash[3] = { wind + side * (capR * 0.58f) + float3(0.f, capH - 0.10f, 0.f), 1.f / float3(0.35f + 0.18f * spread, 0.30f + 0.12f * spread, 0.35f + 0.18f * spread), 0.88f, 1.92f };
-        ash[4] = { wind * 0.45f + float3(0.f, 0.22f + 0.68f * lift, 0.f), 1.f / float3(0.24f + 0.12f * spread, 0.38f + 0.35f * lift, 0.24f + 0.12f * spread), 0.95f, 2.38f };
-        ash[5] = { float3(0.f, 0.11f + 0.12f * lift, 0.f), 1.f / float3(0.45f + 0.38f * spread, 0.18f + 0.08f * spread, 0.45f + 0.38f * spread), 0.72f * (1.f - smoothstep(1.2f, 3.6f, age)), 2.85f };
+        ash[2] = { wind * 0.92f - axis * (capR * 0.60f) + side * 0.16f + float3(0.f, capH - 0.05f, 0.f), 1.f / float3(0.36f + 0.22f * spread, 0.32f + 0.12f * spread, 0.38f + 0.20f * spread), 0.92f, 1.41f };
+        ash[3] = { wind * 0.96f + side * (capR * 0.58f) + float3(0.f, capH - 0.10f, 0.f), 1.f / float3(0.35f + 0.18f * spread, 0.30f + 0.12f * spread, 0.35f + 0.18f * spread), 0.88f, 1.92f };
+        ash[4] = { wind * 0.45f + float3(0.f, 0.22f + 0.76f * lift, 0.f), 1.f / float3(0.24f + 0.12f * spread, 0.38f + 0.48f * lift, 0.24f + 0.12f * spread), 0.95f, 2.38f };
+        ash[5] = { wind * 0.15f + float3(0.f, 0.11f + 0.12f * lift, 0.f), 1.f / float3(0.45f + 0.38f * spread, 0.18f + 0.08f * spread, 0.45f + 0.38f * spread), 0.72f * (1.f - smoothstep(1.2f, 3.6f, age)), 2.85f };
     } else if (isIncendiary) {
         ashCount = 5u;
-        ash[0] = { wind + axis * (0.14f + 0.18f * spread) + float3(0.f, 0.28f + 1.05f * lift, 0.f), 1.f / float3(0.28f + 0.20f * spread, 0.36f + 0.14f * spread, 0.28f + 0.18f * spread), 1.0f, 0.41f };
-        ash[1] = { wind - axis * (0.12f + 0.22f * spread) + side * 0.14f + float3(0.f, 0.34f + 1.25f * lift, 0.f), 1.f / float3(0.28f + 0.19f * spread, 0.34f + 0.14f * spread, 0.26f + 0.18f * spread), 0.94f, 0.93f };
-        ash[2] = { wind + side * (0.18f + 0.20f * spread) + float3(0.f, 0.24f + 0.88f * lift, 0.f), 1.f / float3(0.26f + 0.16f * spread, 0.32f + 0.12f * spread, 0.26f + 0.18f * spread), 0.88f, 1.48f };
-        ash[3] = { wind - side * (0.14f + 0.18f * spread) + float3(0.f, 0.20f + 0.65f * lift, 0.f), 1.f / float3(0.28f + 0.18f * spread, 0.28f + 0.14f * spread, 0.28f + 0.18f * spread), 0.86f, 2.02f };
-        ash[4] = { wind * 0.30f + float3(0.f, 0.14f + 0.35f * lift, 0.f), 1.f / float3(0.32f + 0.16f * spread, 0.22f + 0.18f * lift, 0.32f + 0.16f * spread), 0.78f * (1.f - smoothstep(1.8f, 4.5f, age)), 2.55f };
+        ash[0] = { wind * 1.05f + axis * (0.14f + 0.18f * spread) + float3(0.f, 0.28f + 1.05f * lift, 0.f), 1.f / float3(0.28f + 0.20f * spread, 0.36f + 0.14f * spread, 0.28f + 0.18f * spread), 1.0f, 0.41f };
+        ash[1] = { wind * 1.12f - axis * (0.12f + 0.22f * spread) + side * 0.14f + float3(0.f, 0.34f + 1.25f * lift, 0.f), 1.f / float3(0.28f + 0.19f * spread, 0.34f + 0.14f * spread, 0.26f + 0.18f * spread), 0.94f, 0.93f };
+        ash[2] = { wind * 0.88f + side * (0.18f + 0.20f * spread) + float3(0.f, 0.24f + 0.88f * lift, 0.f), 1.f / float3(0.26f + 0.16f * spread, 0.32f + 0.12f * spread, 0.26f + 0.18f * spread), 0.88f, 1.48f };
+        ash[3] = { wind * 0.72f - side * (0.14f + 0.18f * spread) + float3(0.f, 0.20f + 0.65f * lift, 0.f), 1.f / float3(0.28f + 0.18f * spread, 0.28f + 0.14f * spread, 0.28f + 0.18f * spread), 0.86f, 2.02f };
+        ash[4] = { wind * 0.34f + float3(0.f, 0.14f + 0.38f * lift, 0.f), 1.f / float3(0.32f + 0.16f * spread, 0.22f + 0.24f * lift, 0.32f + 0.16f * spread), 0.78f * (1.f - smoothstep(1.8f, 4.5f, age)), 2.55f };
     } else if (isCluster) {
         ashCount = 4u;
-        ash[0] = { wind + axis * (0.12f + 0.18f * spread) + float3(0.f, 0.24f + 0.72f * lift, 0.f), 1.f / float3(0.22f + 0.16f * spread, 0.28f + 0.10f * spread, 0.22f + 0.16f * spread), 0.86f, 0.44f };
-        ash[1] = { wind - axis * (0.10f + 0.20f * spread) + side * 0.12f + float3(0.f, 0.22f + 0.85f * lift, 0.f), 1.f / float3(0.22f + 0.16f * spread, 0.26f + 0.10f * spread, 0.22f + 0.16f * spread), 0.82f, 0.98f };
-        ash[2] = { wind + side * (0.14f + 0.15f * spread) + float3(0.f, 0.20f + 0.58f * lift, 0.f), 1.f / float3(0.20f + 0.14f * spread, 0.26f + 0.09f * spread, 0.20f + 0.14f * spread), 0.75f, 1.54f };
-        ash[3] = { wind * 0.4f + float3(0.f, 0.16f + 0.42f * lift, 0.f), 1.f / float3(0.19f + 0.12f * spread, 0.24f + 0.14f * lift, 0.19f + 0.12f * spread), 0.65f, 2.10f };
+        ash[0] = { wind * 1.05f + axis * (0.12f + 0.18f * spread) + float3(0.f, 0.24f + 0.72f * lift, 0.f), 1.f / float3(0.22f + 0.16f * spread, 0.28f + 0.10f * spread, 0.22f + 0.16f * spread), 0.86f, 0.44f };
+        ash[1] = { wind * 1.12f - axis * (0.10f + 0.20f * spread) + side * 0.12f + float3(0.f, 0.22f + 0.85f * lift, 0.f), 1.f / float3(0.22f + 0.16f * spread, 0.26f + 0.10f * spread, 0.22f + 0.16f * spread), 0.82f, 0.98f };
+        ash[2] = { wind * 0.84f + side * (0.14f + 0.15f * spread) + float3(0.f, 0.20f + 0.58f * lift, 0.f), 1.f / float3(0.20f + 0.14f * spread, 0.26f + 0.09f * spread, 0.20f + 0.14f * spread), 0.75f, 1.54f };
+        ash[3] = { wind * 0.42f + float3(0.f, 0.16f + 0.42f * lift, 0.f), 1.f / float3(0.19f + 0.12f * spread, 0.24f + 0.18f * lift, 0.19f + 0.12f * spread), 0.65f, 2.10f };
     } else {
-        // Preserved HE (warhead 1) rising plume & grounded base footprint.
+        // HE (warhead 1) rising sheared plume & grounded base footprint.
         ashCount = 5u;
         float heatFoot = 1.f - smoothstep(0.53f, 1.92f, age);
-        ash[0] = { wind + axis * (0.15f + 0.20f * spread) + float3(0.f, 0.33f + 0.87f * lift, 0.f), 1.f / float3(0.22f + 0.18f * spread, 0.32f + 0.09f * spread, 0.24f + 0.16f * spread), 1.f, 0.39f };
-        ash[1] = { wind - axis * (0.08f + 0.30f * spread) + side * 0.14f + float3(0.f, 0.29f + 1.10f * lift, 0.f), 1.f / float3(0.25f + 0.19f * spread, 0.29f + 0.12f * spread, 0.24f + 0.15f * spread), 0.88f, 0.84f };
-        ash[2] = { wind + side * (0.19f + 0.18f * spread) + float3(0.f, 0.26f + 0.72f * lift, 0.f), 1.f / float3(0.25f + 0.135f * spread, 0.28f + 0.11f * spread, 0.23f + 0.19f * spread), 0.81f, 1.23f };
-        ash[3] = { wind - side * (0.10f + 0.20f * spread) + axis * 0.09f + float3(0.f, 0.25f + 0.79f * lift, 0.f), 1.f / float3(0.19f + 0.18f * spread, 0.34f + 0.08f * spread, 0.20f + 0.16f * spread), 0.99f, 1.65f };
-        ash[4] = { wind * 0.36f + float3(0.f, 0.15f + 0.43f * lift, 0.f), 1.f / float3(0.19f + 0.11f * spread, 0.29f + 0.20f * lift, 0.21f + 0.08f * spread), 0.65f * heatFoot, 2.01f };
+        ash[0] = { wind * 1.04f + axis * (0.15f + 0.20f * spread) + float3(0.f, 0.33f + 0.87f * lift, 0.f), 1.f / float3(0.22f + 0.18f * spread, 0.32f + 0.09f * spread, 0.24f + 0.16f * spread), 1.f, 0.39f };
+        ash[1] = { wind * 1.12f - axis * (0.08f + 0.30f * spread) + side * 0.14f + float3(0.f, 0.29f + 1.10f * lift, 0.f), 1.f / float3(0.25f + 0.19f * spread, 0.29f + 0.12f * spread, 0.24f + 0.15f * spread), 0.88f, 0.84f };
+        ash[2] = { wind * 0.84f + side * (0.19f + 0.18f * spread) + float3(0.f, 0.26f + 0.72f * lift, 0.f), 1.f / float3(0.25f + 0.135f * spread, 0.28f + 0.11f * spread, 0.23f + 0.19f * spread), 0.81f, 1.23f };
+        ash[3] = { wind * 0.90f - side * (0.10f + 0.20f * spread) + axis * 0.09f + float3(0.f, 0.25f + 0.79f * lift, 0.f), 1.f / float3(0.19f + 0.18f * spread, 0.34f + 0.08f * spread, 0.20f + 0.16f * spread), 0.99f, 1.65f };
+        ash[4] = { wind * 0.38f + float3(0.f, 0.15f + 0.46f * lift, 0.f), 1.f / float3(0.19f + 0.11f * spread, 0.29f + 0.24f * lift, 0.21f + 0.08f * spread), 0.65f * heatFoot, 2.01f };
     }
 
     // Ground-hugging rolling base-surge density skirt (earthen ochre-umber dust on Land, cool mist collar on Sea).
@@ -516,17 +521,20 @@ float4 ciSurfaceUnified(constant ClusterImpactUniforms& u, float3 origin, float3
     const float skirtRadius = (0.36f + (isThermo ? 0.58f : isHE ? 0.44f : isCluster ? 0.38f : 0.32f) * skirtGrowth) * max(widthScale, 0.85f);
     const float skirtHeight = (water ? 0.18f : (isThermo ? 0.30f : isHE ? 0.26f : isCluster ? 0.22f : 0.18f)) * max(heightScale, 0.85f);
 
-    const float ashXZ = ashLife > 0.002f ? (isThermo ? 0.95f + 0.85f * spread : isIncendiary ? 0.78f + 0.62f * spread : isCluster ? 0.64f + 0.48f * spread : 0.72f + 0.65f * spread) : 0.f;
-    const float ashTop = ashLife > 0.002f ? (isThermo ? 1.10f + 1.75f * lift : isIncendiary ? 0.95f + 1.45f * lift : isCluster ? 0.72f + 1.15f * lift : 0.85f + 1.50f * lift) : 0.f;
+    const float ashXZ = ashLife > 0.002f ? (isThermo ? 1.08f + 0.92f * spread : isIncendiary ? 0.90f + 0.72f * spread : isCluster ? 0.74f + 0.58f * spread : 0.84f + 0.74f * spread) : 0.f;
+    const float ashTop = ashLife > 0.002f ? (isThermo ? 1.25f + 1.95f * lift + 0.45f * spread : isIncendiary ? 1.10f + 1.65f * lift + 0.35f * spread : isCluster ? 0.88f + 1.32f * lift + 0.30f * spread : 1.02f + 1.68f * lift + 0.35f * spread) : 0.f;
     const float flameXZ = (lightLife > 0.002f || pulse > 0.002f) ? ((isThermo ? 1.42f : isIncendiary ? 1.30f : 0.95f) * flameScale) : 0.f;
     const float flameTop = (lightLife > 0.002f || pulse > 0.002f) ? ((isThermo ? 1.72f : isIncendiary ? 1.32f : 1.22f) * flameScale) : 0.f;
-    const float skirtXZ = skirtEnv > 0.002f ? (skirtRadius * 1.18f) : 0.f;
-    const float skirtTop = skirtEnv > 0.002f ? (skirtHeight * 1.55f) : 0.f;
-    const float boxXZ = max(max(ashXZ, flameXZ), skirtXZ);
-    const float boxTop = max(max(ashTop, flameTop), skirtTop);
-    if (boxXZ <= 1e-4f || boxTop <= 1e-4f) return 0.f;
+    const float skirtXZ = skirtEnv > 0.002f ? (skirtRadius * 1.22f) : 0.f;
+    const float skirtTop = skirtEnv > 0.002f ? (skirtHeight * 1.60f) : 0.f;
+    const float baseXZ = max(max(ashXZ, flameXZ), skirtXZ);
+    const float boxTop = max(max(ashTop, flameTop), skirtTop) + 0.35f;
+    if (baseXZ <= 1e-4f || boxTop <= 0.36f) return 0.f;
 
-    float2 span = ciIntersectBox(origin, safe, float3(-boxXZ, 0.006f, -boxXZ), float3(boxXZ, boxTop, boxXZ), stop);
+    const float3 windReach = ashLife > 0.002f ? (wind * 1.18f) : float3(0.f);
+    const float3 boxLo = float3(min(-baseXZ, windReach.x - ashXZ), 0.006f, min(-baseXZ, windReach.z - ashXZ));
+    const float3 boxHi = float3(max(baseXZ, windReach.x + ashXZ), boxTop, max(baseXZ, windReach.z + ashXZ));
+    float2 span = ciIntersectBox(origin, safe, boxLo, boxHi, stop);
     float n = span.x, f = span.y;
     if (f <= n) return 0.f;
 
@@ -538,8 +546,8 @@ float4 ciSurfaceUnified(constant ClusterImpactUniforms& u, float3 origin, float3
     const float fireStep = hitsFire ? max((fireSpan.y - fireSpan.x) / 18.f, 0.004f) : 1e6f;
 
     const float wanted = fireActive
-        ? mix(isCluster ? 16.f : 18.f, isCluster ? 19.f : 22.f, smoothstep(0.10f, 0.36f, projected))
-        : mix(12.f, 16.f, smoothstep(0.10f, 0.36f, projected));
+        ? mix(isCluster ? 18.f : 20.f, isCluster ? 22.f : 25.f, smoothstep(0.10f, 0.36f, projected))
+        : mix(16.f, 22.f, smoothstep(0.10f, 0.36f, projected));
     const float baseStep = max((f - n) / wanted, 0.010f);
 
     // Calibrated per-warhead x per-surface palettes synced with shockwave::land::surfacePlumePalette.
@@ -568,7 +576,7 @@ float4 ciSurfaceUnified(constant ClusterImpactUniforms& u, float3 origin, float3
     // octave by footprint, never by an abrupt age switch.
     const float detail = max(1.f - smoothstep(1.8f, 2.4f, age), smoothstep(0.02f, 0.09f, projected));
     float tCursor = n + ign * initialStep * (hitsFire ? 0.50f : 0.16f);
-    for (uint i = 0u; i < 28u && tCursor < f && trans > 0.05f; ++i) {
+    for (uint i = 0u; i < 32u && tCursor < f && trans > 0.05f; ++i) {
         float step = (hitsFire && tCursor + baseStep > fireSpan.x && tCursor < fireSpan.y)
             ? min(baseStep, fireStep)
             : baseStep;
@@ -596,7 +604,9 @@ float4 ciSurfaceUnified(constant ClusterImpactUniforms& u, float3 origin, float3
         if (heatDist > 1.50f && ashDist > 1.52f && !inSkirt && (pulse < 0.002f || dot(p / flameScale, p / flameScale) > 0.25f)) continue;
 
         float3 world = float3(dot(p, axis), p.y, dot(p, side));
-        float3 sampleCoord = world * float3(5.2f, 4.4f, 5.2f) - float3(0.025f, 0.14f, 0.02f) * age + noiseOffset;
+        float shearHeight = saturate(p.y / max(0.65f + lift, 0.65f));
+        float3 smokeWorld = float3(world.x - windMag * shearHeight * 0.72f, p.y, world.z);
+        float3 sampleCoord = smokeWorld * float3(5.2f, 4.4f, 5.2f) - float3(0.06f, 0.28f, 0.02f) * age + noiseOffset;
         float coarse = ciNoise(sampleCoord, noise) - 0.50f;
         float fine = detail > 0.f ? ciDetail(sampleCoord, noise) - 0.50f : 0.f;
         float rough = mix(coarse, fine, detail * 0.35f);
@@ -647,15 +657,20 @@ float4 ciSurfaceUnified(constant ClusterImpactUniforms& u, float3 origin, float3
         if (ashDist < 1.52f && ashLife > 0.001f) {
             float curl = fine * detail;
             if (fireActive) {
-                float eddy = ciNoise(world * 12.8f + float3(0.3f, -age * 1.15f, 0.7f) + noiseOffset, noise) - 0.50f;
+                float eddy = ciNoise(smokeWorld * 12.8f + float3(0.3f, -age * 1.15f, 0.7f) + noiseOffset, noise) - 0.50f;
                 curl = mix(curl, eddy, smoothstep(.002f, .18f, lightLife));
             }
             float lit = 0.f, total = 0.f;
-            float edgeErode = (1.f - ashDissipate) * 0.34f;
+            const float erodeProg = 1.f - saturate(ashDissipate);
+            const float ageShred = smoothstep(smokeFadeStart * 0.65f, smokeEnd * 0.95f, age);
+            // Phase-coherent progressive turbulent erosion: in edge = dot + rough + curl,
+            // rough < 0 are dense billow knots while rough > 0 are thin gaps that shred first.
+            const float breakup = saturate(0.50f + rough * 2.10f + curl * 1.30f);
+            const float edgeErode = erodeProg * (0.20f + 0.62f * breakup) + ageShred * (0.04f + 0.14f * breakup);
             for (uint j = 0u; j < ashCount; ++j) {
                 float3 local = (p - ash[j].o) * ash[j].inv;
-                float edge = dot(local, local) + rough * (fireActive ? 1.05f : 1.15f) + curl * 0.28f + (1.f - ashIn) * 0.32f + edgeErode;
-                float shell = 1.f - smoothstep(0.30f, 1.02f, edge);
+                float edge = dot(local, local) + rough * (fireActive ? 1.05f : (1.18f + 0.32f * erodeProg)) + curl * (0.28f + 0.16f * erodeProg) + (1.f - ashIn) * 0.32f + edgeErode;
+                float shell = 1.f - smoothstep(mix(0.30f, 0.44f, erodeProg), 1.02f, edge);
                 float w = shell * ash[j].opacity;
                 float phase = saturate(dot(local, lightDir) * 0.85f + 0.38f);
                 lit += w * saturate(phase + clamp(edge * 0.22f + 0.14f, 0.f, 0.34f) + rough * 0.52f);
@@ -663,7 +678,9 @@ float4 ciSurfaceUnified(constant ClusterImpactUniforms& u, float3 origin, float3
             }
             float shape = 1.f - exp(-total * (isCluster ? 1.18f : 1.44f));
             float sootScale = isIncendiary ? 3.55f : isThermo ? 3.25f : isCluster ? 2.15f : 3.05f;
-            float soot = shape * ashLife * smoothstep(0.018f, 0.115f, p.y);
+            float knotField = (0.50f - rough) - curl * 0.35f;
+            float wispCut = smoothstep(mix(0.16f, 0.52f, erodeProg), mix(0.46f, 0.72f, erodeProg), knotField);
+            float soot = shape * mix(1.f, wispCut, smoothstep(0.06f, 0.72f, erodeProg + 0.18f * ageShred)) * ashLife * smoothstep(0.018f, 0.115f, p.y);
             float selfShadow = exp(-max(0.f, 0.85f - p.y) * 0.42f);
             float relief = smoothstep(0.04f, 0.92f, (lit / max(total, 0.001f)) * (0.48f + 0.52f * selfShadow) + .42f * curl);
             float3 plumeSky = sky;
@@ -674,11 +691,11 @@ float4 ciSurfaceUnified(constant ClusterImpactUniforms& u, float3 origin, float3
                 plumeSky = mix(sky, float3(0.14f, 0.10f, 0.085f), coreChar * 0.62f);
                 plumeDark = mix(dark, float3(0.010f, 0.009f, 0.009f), coreChar * 0.55f);
             }
-            ashTone = mix(plumeDark, plumeSky, relief) * u.smoke.rgb;
+            float3 plumeCol = mix(plumeDark, plumeSky, relief) * u.smoke.rgb;
             float scatterGain = isIncendiary ? 0.56f : isThermo ? 0.42f : isCluster ? 0.24f : 0.30f;
-            ashTone += float3(1.0f, 0.38f, 0.07f) * scatterGain * lightLife * (1.f - smoothstep(0.08f, 0.68f, p.y)) * (0.45f + 0.45f * relief);
+            plumeCol += float3(1.0f, 0.38f, 0.07f) * scatterGain * lightLife * (1.f - smoothstep(0.08f, 0.68f, p.y)) * (0.45f + 0.45f * relief);
             density += soot * sootScale;
-            ashTone *= soot * sootScale;
+            ashTone += plumeCol * (soot * sootScale);
         }
 
         if (inSkirt) {
@@ -738,7 +755,7 @@ float4 ciAirBody(constant ClusterImpactUniforms& u, float3 origin, float3 ray, f
     const float outerFade = life > 0.f ? (1.f - smoothstep(life * 0.42f, life * 0.96f, rawAge)) : 1.f;
     const float ashIn = smoothstep(0.055f, 0.24f, age);
     const float ashDissipate = (1.f - smoothstep(smokeEnd * 0.36f, smokeEnd, age)) * outerFade;
-    const float ashLife = ashIn * pow(saturate(ashDissipate), 1.65f);
+    const float ashLife = ashIn * pow(saturate(ashDissipate), 1.15f);
     const float pulse = 1.f - smoothstep(0.008f, 0.085f, age);
 
     const float flameCap = (isThermo ? 10.f : 7.5f) + 0.32f * max(0.f, renderRadius - 12.f);
@@ -751,49 +768,80 @@ float4 ciAirBody(constant ClusterImpactUniforms& u, float3 origin, float3 ray, f
     float3 r1 = b1 * ca + b2 * sa;
     float3 r2 = (b2 * ca - b1 * sa) * mirror;
 
+    // Continuous sub-linear thermal buoyancy climb, wind shear/drift along r1, and toroidal vortex swirl.
+    const float safeAge = max(age, 0.001f);
     const float open = smoothstep(0.008f, 0.40f, age);
-    const float expand = smoothstep(0.03f, 1.55f, age) * widthScale;
-    const float rise = smoothstep(0.15f, smokeEnd * 0.85f, age) * 0.34f * heightScale;
+    const float expand = (smoothstep(0.03f, 1.45f, age) + 0.24f * pow(safeAge, 0.68f)) * widthScale;
+    const float rise = 0.25f + 1.35f * pow(safeAge, 0.72f) * heightScale;
+    const float drift = 0.16f * pow(safeAge, 0.95f);
+    const float swirl = 0.88f * pow(safeAge, 0.82f);
 
+    const float3 fireLift = float3(0.f, 0.18f * open * heightScale, 0.f);
     thread CiMotionLobe fire[5] = {
-        { float3(0.f), 1.f / float3(0.32f + 0.26f * open), 1.0f, 0.25f },
-        { r1 * (0.14f + 0.24f * open) + incomingAxis * (0.06f * open), 1.f / float3(0.24f + 0.20f * open), 0.90f, 0.72f },
-        { -r1 * (0.12f + 0.22f * open) + r2 * (0.10f * open), 1.f / float3(0.23f + 0.18f * open), 0.86f, 1.24f },
-        { r2 * (0.12f + 0.22f * open) - incomingAxis * (0.12f * open), 1.f / float3(0.22f + 0.18f * open), 0.84f, 1.75f },
-        { -r2 * (0.12f + 0.20f * open) + float3(0.f, 0.14f * open, 0.f), 1.f / float3(0.22f + 0.18f * open), 0.84f, 2.28f }
+        { fireLift, 1.f / float3(0.32f + 0.26f * open), 1.0f, 0.25f },
+        { fireLift + r1 * (0.14f + 0.24f * open) + incomingAxis * (0.06f * open), 1.f / float3(0.24f + 0.20f * open), 0.90f, 0.72f },
+        { fireLift - r1 * (0.12f + 0.22f * open) + r2 * (0.10f * open), 1.f / float3(0.23f + 0.18f * open), 0.86f, 1.24f },
+        { fireLift + r2 * (0.12f + 0.22f * open) - incomingAxis * (0.12f * open), 1.f / float3(0.22f + 0.18f * open), 0.84f, 1.75f },
+        { fireLift - r2 * (0.12f + 0.20f * open) + float3(0.f, 0.14f * open, 0.f), 1.f / float3(0.22f + 0.18f * open), 0.84f, 2.28f }
     };
     for (uint i = 0u; i < 5u; ++i) {
         fire[i].o *= flameScale;
         fire[i].inv /= flameScale;
     }
 
-    float3 buoy = float3(0.f, rise, 0.f) - incomingAxis * (0.14f * expand);
+    const float3 buoy = float3(0.f, rise, 0.f) + r1 * drift - incomingAxis * (0.14f * min(expand, 1.35f));
+    const float rollAmp = 0.11f + 0.12f * min(expand, 1.4f);
+    const float c0 = cos(swirl + 0.38f), s0 = sin(swirl + 0.38f);
+    const float c1 = cos(swirl + 1.65f), s1 = sin(swirl + 1.65f);
+    const float c2 = cos(swirl + 2.95f), s2 = sin(swirl + 2.95f);
+    const float c3 = cos(swirl + 4.30f), s3 = sin(swirl + 4.30f);
+    const float s4 = sin(swirl + 5.55f);
+    const float tailFade = 1.f - 0.42f * smoothstep(2.0f, smokeEnd * 0.85f, age);
     thread CiMotionLobe ash[5] = {
-        { buoy + r1 * (0.16f + 0.28f * expand), 1.f / float3(0.28f + 0.32f * expand), 1.0f, 0.38f },
-        { buoy - r1 * (0.15f + 0.26f * expand) + r2 * 0.12f, 1.f / float3(0.27f + 0.30f * expand), 0.92f, 0.91f },
-        { buoy + r2 * (0.15f + 0.26f * expand) + float3(0.f, 0.12f * expand, 0.f), 1.f / float3(0.26f + 0.28f * expand), 0.88f, 1.44f },
-        { buoy - r2 * (0.14f + 0.24f * expand) - float3(0.f, 0.08f * expand, 0.f), 1.f / float3(0.25f + 0.28f * expand), 0.85f, 1.98f },
-        { buoy - incomingAxis * (0.18f * expand), 1.f / float3(0.24f + 0.26f * expand), 0.82f, 2.51f }
+        // Upper downwind-sheared thermal cap lobe (toroidally overturning)
+        { buoy + r1 * (0.16f + 0.24f * expand + 0.18f * drift + rollAmp * c0) + float3(0.f, 0.16f * expand + rollAmp * 0.85f * s0, 0.f),
+          1.f / float3(0.32f + 0.34f * expand, 0.26f + 0.26f * expand, 0.32f + 0.34f * expand), 1.00f, 0.38f },
+        // Upwind rolling flank lobe
+        { buoy - r1 * (0.15f + 0.22f * expand - rollAmp * c1) + r2 * (0.12f + 0.08f * s1) + float3(0.f, 0.06f * expand + rollAmp * s1, 0.f),
+          1.f / float3(0.28f + 0.30f * expand, 0.26f + 0.28f * expand, 0.28f + 0.30f * expand), 0.92f, 0.91f },
+        // Cross-axis rolling lobe (+r2)
+        { buoy + r2 * (0.16f + 0.24f * expand + rollAmp * c2) + r1 * (0.09f * drift + 0.07f * s2) + float3(0.f, 0.12f * expand + rollAmp * 0.90f * s2, 0.f),
+          1.f / float3(0.27f + 0.29f * expand), 0.88f, 1.44f },
+        // Cross-axis counter-rolling lobe (-r2)
+        { buoy - r2 * (0.15f + 0.23f * expand - rollAmp * c3) + r1 * (-0.06f * drift + 0.07f * s3) + float3(0.f, -0.05f * expand + rollAmp * 0.85f * s3, 0.f),
+          1.f / float3(0.26f + 0.28f * expand), 0.85f, 1.98f },
+        // Lagging wind-sheared lower thermal wake tail
+        { buoy - float3(0.f, 0.22f * expand + 0.12f * min(rise, 1.8f) - rollAmp * 0.55f * s4, 0.f) - r1 * (0.20f * drift) - incomingAxis * (0.14f * min(expand, 1.25f)),
+          1.f / float3(0.24f + 0.24f * expand, 0.28f + 0.26f * expand, 0.24f + 0.24f * expand), 0.82f * tailFade, 2.51f }
     };
 
-    const float ashBound = ashLife > 0.002f ? (0.68f + 0.72f * expand) : 0.f;
-    const float flameBound = (lightLife > 0.002f || pulse > 0.002f) ? (1.10f * flameScale) : 0.f;
+    const float ashBound = ashLife > 0.002f ? (0.72f + 0.78f * expand + 0.22f * drift) : 0.f;
+    const float flameBound = (lightLife > 0.002f || pulse > 0.002f) ? (1.15f * flameScale) : 0.f;
     const float boxR = max(ashBound, flameBound);
     float4 volumeCol = 0.f;
 
     if (boxR > 1e-4f) {
-        float2 span = ciIntersectBox(origin, safe, float3(-boxR, -boxR, -boxR), float3(boxR, boxR + rise, boxR), stop);
+        const bool fireActive = lightLife > 0.002f || pulse > 0.002f;
+        const float3 ashLo = buoy - float3(ashBound + 0.25f, ashBound + 0.35f, ashBound + 0.25f);
+        const float3 ashHi = buoy + float3(ashBound + 0.25f, ashBound + 0.55f, ashBound + 0.25f);
+        const float hiY = max(boxR + rise + 0.55f, ashHi.y);
+        const float3 loBox = fireActive
+            ? (ashLife > 0.002f ? min(float3(-flameBound), ashLo) : float3(-flameBound))
+            : ashLo;
+        const float3 hiBox = fireActive
+            ? (ashLife > 0.002f ? float3(max(flameBound, ashHi.x), max(flameBound, hiY), max(flameBound, ashHi.z)) : float3(flameBound))
+            : float3(ashHi.x, hiY, ashHi.z);
+        float2 span = ciIntersectBox(origin, safe, loBox, hiBox, stop);
         float n = span.x, f = span.y;
         if (f > n) {
-            const bool fireActive = lightLife > 0.002f || pulse > 0.002f;
             float2 fireSpan = fireActive
                 ? ciIntersectBox(origin, safe, float3(-flameBound), float3(flameBound), stop)
                 : float2(1.f, 0.f);
             const bool hitsFire = fireActive && fireSpan.y > fireSpan.x;
             const float fireStep = hitsFire ? max((fireSpan.y - fireSpan.x) / 14.f, 0.004f) : 1e6f;
             const float wanted = fireActive
-                ? mix(17.f, 23.f, smoothstep(0.10f, 0.36f, projected))
-                : mix(11.f, 16.f, smoothstep(0.10f, 0.36f, projected));
+                ? mix(18.f, 24.f, smoothstep(0.10f, 0.36f, projected))
+                : mix(15.f, 21.f, smoothstep(0.10f, 0.36f, projected));
             const float baseStep = max((f - n) / wanted, 0.010f);
 
             const float3 sky = isIncendiary ? float3(0.28f, 0.26f, 0.26f) : float3(0.54f, 0.58f, 0.64f);
@@ -803,7 +851,7 @@ float4 ciAirBody(constant ClusterImpactUniforms& u, float3 origin, float3 ray, f
             float trans = 1.f;
             float3 result = 0.f;
             float tCursor = max(n, n + (ign - 0.5f) * baseStep * (fireActive ? 0.28f : 0.62f));
-            for (uint i = 0u; i < 30u && tCursor < f && trans > 0.05f; ++i) {
+            for (uint i = 0u; i < 34u && tCursor < f && trans > 0.05f; ++i) {
                 float step = baseStep;
                 if (hitsFire) {
                     if (tCursor < fireSpan.x && tCursor + step > fireSpan.x)
@@ -856,33 +904,60 @@ float4 ciAirBody(constant ClusterImpactUniforms& u, float3 origin, float3 ray, f
                     }
                     flame = energy * lightLife * (isThermo ? 1.35f : 1.12f);
                     float coolCrevice = (1.f - smoothstep(0.18f, 0.60f, energy)) * smoothstep(0.05f, 0.45f, interior);
-                    density += lightLife * (0.24f * interior + 0.45f * coolCrevice);
+                    float fireSoot = lightLife * (0.24f * interior + 0.45f * coolCrevice);
+                    density += fireSoot;
+                    ashTone += mix(dark, sky, 0.35f) * fireSoot * u.smoke.rgb;
                     float warmth = smoothstep(0.16f, 0.78f, energy * lightLife + heatRidge * 0.40f + flameRough * 0.40f);
                     flameTone = mix(float3(1.15f, 0.14f, 0.012f), float3(1.90f, 0.68f, 0.11f), warmth);
                     flameTone = mix(flameTone, float3(2.45f, 1.85f, 1.05f), smoothstep(0.55f, 0.95f, energy) * (0.52f + 0.42f * heatRidge));
                 }
 
                 if (ashDist < 1.5f && ashLife > 0.001f) {
-                    float curl = ciNoise(localAxis * 12.2f - radialFlow * 1.1f + noiseOffset, noise) - 0.50f;
+                    // Co-moving toroidal vortex curl & downwind shear advection so the puff actively rolls & shreds.
+                    float3 relP = p - buoy;
+                    float3 relBasis = float3(dot(relP, r1), relP.y, dot(relP, r2));
+                    float relRad = length(relBasis.xz);
+                    float ringR = 0.26f + 0.24f * expand;
+                    float2 torusQ = float2(relRad - ringR, relBasis.y);
+                    float rollW = exp(-dot(torusQ, torusQ) / max(ringR * ringR * 1.45f, 0.08f));
+                    float csR = cos(swirl * 0.65f), snR = sin(swirl * 0.65f);
+                    float2 rolledQ = float2(csR * torusQ.x - snR * torusQ.y, snR * torusQ.x + csR * torusQ.y);
+                    float3 advBasis = relBasis;
+                    advBasis.y += rollW * (rolledQ.y - torusQ.y) * 0.34f - age * 0.22f;
+                    float2 safeHoriz = relRad > 1e-4f ? (relBasis.xz / relRad) : float2(1.f, 0.f);
+                    advBasis.xz += safeHoriz * (rollW * (rolledQ.x - torusQ.x) * 0.34f);
+                    advBasis.x -= relBasis.y * (0.20f * min(age, 5.f));
+                    float3 smokeCoord = advBasis * 4.4f + noiseOffset;
+                    float smokeFbm = ciFbm2(smokeCoord, noise);
+                    float smokeRough = smokeFbm - 0.50f;
+                    float curl = ciNoise(smokeCoord * 2.35f + float3(3.1f, -age * 0.48f, 7.3f), noise) - 0.50f;
+
+                    // Phase-coherent progressive turbulent edge erosion: thin gaps (smokeRough > 0) shred first,
+                    // leaving dense rolling knots (smokeRough < 0) to drift apart as wisps instead of a fading sphere.
+                    const float erodeProg = 1.f - saturate(ashDissipate);
+                    const float ageShred = smoothstep(0.95f, smokeEnd * 0.92f, age);
+                    const float breakup = saturate(0.50f + smokeRough * 2.10f + curl * 1.30f);
+                    const float edgeErode = erodeProg * (0.20f + 0.62f * breakup) + ageShred * (0.04f + 0.14f * breakup);
                     float lit = 0.f, total = 0.f;
-                    float edgeErode = (1.f - ashDissipate) * 0.34f;
                     for (uint j = 0u; j < 5u; ++j) {
                         float3 local = (p - ash[j].o) * ash[j].inv;
-                        float edge = dot(local, local) + rough * 1.10f + curl * 0.28f + (1.f - ashIn) * 0.32f + edgeErode;
-                        float shell = 1.f - smoothstep(0.30f, 1.02f, edge);
+                        float edge = dot(local, local) + smokeRough * (1.15f + 0.35f * erodeProg) + curl * (0.30f + 0.18f * erodeProg) + (1.f - ashIn) * 0.32f + edgeErode;
+                        float shell = 1.f - smoothstep(mix(0.28f, 0.44f, erodeProg), 1.02f, edge);
                         float w = shell * ash[j].opacity;
                         float phase = saturate(dot(local, lightDir) * 0.85f + 0.40f);
-                        lit += w * saturate(phase + clamp(edge * 0.20f + 0.16f, 0.f, 0.34f) + rough * 0.50f);
+                        lit += w * saturate(phase + clamp(edge * 0.20f + 0.16f, 0.f, 0.34f) + smokeRough * 0.52f);
                         total += w;
                     }
-                    float shape = 1.f - exp(-total * 1.32f);
-                    float soot = shape * ashLife;
+                    float shape = 1.f - exp(-total * 1.38f);
+                    float knotField = (1.f - smokeFbm) - curl * 0.35f;
+                    float wispCut = smoothstep(mix(0.16f, 0.52f, erodeProg), mix(0.46f, 0.72f, erodeProg), knotField);
+                    float soot = shape * mix(1.f, wispCut, smoothstep(0.06f, 0.72f, erodeProg + 0.20f * ageShred)) * ashLife;
                     float relief = smoothstep(0.05f, 0.92f, lit / max(total, 0.001f));
-                    ashTone = mix(dark, sky, relief) * u.smoke.rgb;
-                    ashTone += float3(1.0f, 0.40f, 0.08f) * 0.32f * lightLife * (0.5f + 0.5f * relief);
+                    float3 plumeCol = mix(dark, sky, relief) * u.smoke.rgb;
+                    plumeCol += float3(1.0f, 0.40f, 0.08f) * 0.32f * lightLife * (0.5f + 0.5f * relief);
                     float sootScale = isIncendiary ? 2.95f : 2.35f;
                     density += soot * sootScale;
-                    ashTone *= soot * sootScale;
+                    ashTone += plumeCol * (soot * sootScale);
                 }
 
                 float init = 0.f;
@@ -1066,22 +1141,26 @@ float4 ciCumulativeJet(constant ClusterImpactUniforms& u, float3 origin, float3 
 
     float4 smokeCol = 0.f;
     if (ashLife > 0.002f) {
-        const float lift = smoothstep(0.12f, 2.8f, age);
-        const float expand = smoothstep(0.08f, 2.2f, age);
+        const float safeAge = max(age, 0.001f);
+        const float lift = smoothstep(0.12f, 2.6f, age) + 0.20f * pow(safeAge, 0.68f);
+        const float expand = smoothstep(0.08f, 2.2f, age) + 0.14f * pow(safeAge, 0.62f);
         const float3 ventDir = normalize(-incomingAxis * 0.72f + float3(0.f, 0.68f, 0.f));
+        const float3 jetDrift = uAxis * (0.10f * pow(safeAge, 0.90f));
         thread CiMotionLobe ash[5] = {
-            { ventDir * (0.18f + 0.55f * lift) * jetScale + float3(0.f, 0.24f * lift, 0.f),
+            { jetDrift * 0.85f + ventDir * (0.18f + 0.55f * lift) * jetScale + float3(0.f, 0.24f * lift, 0.f),
               1.f / (float3(0.22f + 0.16f * expand) * max(jetScale, 0.35f)), 1.0f, 0.32f },
-            { ventDir * (0.36f + 0.85f * lift) * jetScale + uAxis * (0.10f * expand) + float3(0.f, 0.45f * lift, 0.f),
+            { jetDrift + ventDir * (0.36f + 0.85f * lift) * jetScale + uAxis * (0.10f * expand) + float3(0.f, 0.45f * lift, 0.f),
               1.f / (float3(0.26f + 0.20f * expand) * max(jetScale, 0.38f)), 0.92f, 0.87f },
-            { ventDir * (0.52f + 1.05f * lift) * jetScale - uAxis * (0.12f * expand) + float3(0.f, 0.68f * lift, 0.f),
+            { jetDrift * 1.15f + ventDir * (0.52f + 1.05f * lift) * jetScale - uAxis * (0.12f * expand) + float3(0.f, 0.68f * lift, 0.f),
               1.f / (float3(0.28f + 0.22f * expand) * max(jetScale, 0.40f)), 0.86f, 1.44f },
-            { -incomingAxis * (0.12f * jetScale) + vAxis * (0.10f * expand) + float3(0.f, 0.18f * lift, 0.f),
+            { jetDrift * 0.55f - incomingAxis * (0.12f * jetScale) + vAxis * (0.10f * expand) + float3(0.f, 0.18f * lift, 0.f),
               1.f / (float3(0.19f + 0.14f * expand) * max(jetScale, 0.32f)), 0.82f, 1.98f },
             { float3(0.f, 0.12f * jetScale + 0.14f * lift, 0.f),
               1.f / (float3(0.18f + 0.12f * expand) * max(jetScale, 0.30f)), 0.78f * (1.f - smoothstep(0.8f, 2.4f, age)), 2.52f }
         };
-        float3 loB = float3(-1.85f), hiB = float3(1.85f, 2.35f, 1.85f);
+        const float jetTopY = max(3.05f, 2.55f + 0.95f * lift);
+        const float jetHoriz = max(2.15f, 1.85f + 0.28f * lift);
+        float3 loB = float3(-jetHoriz), hiB = float3(jetHoriz, jetTopY, jetHoriz);
         if (!air) loB.y = -0.15f;
         float2 sSpan = ciIntersectBox(origin, safe, loB, hiB, stop);
         if (sSpan.y > sSpan.x) {
@@ -1093,9 +1172,10 @@ float4 ciCumulativeJet(constant ClusterImpactUniforms& u, float3 origin, float3 
                                     : (water ? float3(0.048f, 0.068f, 0.092f) : float3(0.074f, 0.054f, 0.039f));
             const float3 lightDir = u.toLight.xyz;
             const float coneEnv = air ? 0.f : (smoothstep(0.01f, 0.07f, age) * (1.f - smoothstep(0.65f, water ? 2.15f : 2.35f, age)));
+            const float jetErodeProg = 1.f - saturate(ashFade * outerFade);
             float trans = 1.f;
             float3 res = 0.f;
-            for (uint i = 0u; i < 26u && trans > 0.03f; ++i) {
+            for (uint i = 0u; i < 28u && trans > 0.03f; ++i) {
                 float t = sSpan.x + (float(i) + 0.36f + 0.28f * ign) * sStep;
                 if (t >= sSpan.y) break;
                 float3 p = origin + ray * t;
@@ -1131,18 +1211,22 @@ float4 ciCumulativeJet(constant ClusterImpactUniforms& u, float3 origin, float3 
                     float fbm = ciFbm2(p * (4.8f / max(jetScale, 0.35f)) - ventDir * (age * 1.4f) + ciCloudOffset(seed), noise);
                     float rough = fbm - 0.50f;
                     float curl = ciNoise(p * (11.f / max(jetScale, 0.35f)) - ventDir * (age * 1.1f) + ciCloudOffset(seed), noise) - 0.5f;
+                    const float breakup = saturate(0.50f + rough * 2.00f + curl * 1.25f);
+                    const float edgeErode = jetErodeProg * (0.18f + 0.58f * breakup);
                     float lit = 0.f, total = 0.f;
                     for (uint j = 0u; j < 5u; ++j) {
                         float3 local = (p - ash[j].o) * ash[j].inv;
-                        float edge = dot(local, local) + rough * 1.38f + curl * 0.34f;
-                        float shell = 1.f - smoothstep(0.42f, 1.05f, edge);
+                        float edge = dot(local, local) + rough * 1.38f + curl * 0.34f + edgeErode;
+                        float shell = 1.f - smoothstep(mix(0.42f, 0.54f, jetErodeProg), 1.05f, edge);
                         float w = shell * ash[j].opacity;
                         float phase = saturate(dot(local, lightDir) * 0.85f + 0.38f);
                         lit += w * saturate(phase + clamp(edge * 0.20f + 0.14f, 0.f, 0.32f) + rough * 0.5f);
                         total += w;
                     }
                     float shape = 1.f - exp(-total * 1.30f);
-                    float soot = shape * ashLife;
+                    float knotField = (1.f - fbm) - curl * 0.35f;
+                    float wispCut = smoothstep(mix(0.16f, 0.52f, jetErodeProg), mix(0.46f, 0.72f, jetErodeProg), knotField);
+                    float soot = shape * mix(1.f, wispCut, smoothstep(0.08f, 0.75f, jetErodeProg)) * ashLife;
                     float relief = smoothstep(0.05f, 0.90f, lit / max(total, 0.001f));
                     float3 tone = mix(dark, sky, relief) * u.smoke.rgb;
                     if (!water && !air) {
@@ -1500,7 +1584,9 @@ public:
         u.params = {age, surface == ClusterImpactSurface::Air ? 2.f : surface == ClusterImpactSurface::Land ? 1.f : 0.f, seed, float(warhead)};
         u.viewport = viewport;
         u.incoming = simd_make_float4(incoming / directionLength, 0.f);
-        u.volumeParams = {0.f, seed * 2.39996f, 0.78f + 0.48f * variation, 0.76f + 0.52f * std::fmod(std::fabs(seed) * 0.56984f, 1.f)};
+        const float widthScale = 0.78f + 0.48f * variation;
+        const float heightScale = 0.76f + 0.52f * std::fmod(std::fabs(seed) * 0.56984f, 1.f);
+        u.volumeParams = {0.f, seed * 2.39996f, widthScale, heightScale};
         const bool reverseZ = projection.columns[3].z > 0.f;
         u.waveParams = {0.f, reverseZ ? 1.f : 0.f, focused ? storm::focused_contact_art::lifetime : clusterImpactLife(warhead), 0.f};
 
@@ -1508,29 +1594,56 @@ public:
         const bool isJet = warhead == tandemWarhead && !focused;
         const bool isThermo = warhead == thermobaricWarhead;
         const bool isIncendiary = warhead == 4u;
+        const bool isCluster = warhead == 2u;
 
         float left = viewport.x + viewport.z, top = viewport.y + viewport.w, right = viewport.x, bottom = viewport.y;
         bool nearPlane = false;
         const float volumeAge = age * (1.00f + 0.20f * std::fmod(std::fabs(seed) * 0.618f, 1.f));
+        const float safeVolAge = std::max(volumeAge, 0.001f);
         const float shockBound = volumeAge < 0.62f ? 0.22f + volumeAge * 3.8f : 0.f;
-        const bool compactSmoke = volumeAge > 1.0f && !isThermo && !isIncendiary && !midair;
-        const float bound = focused ? 1.2f :
-                            isJet ? 1.85f :
-                            compactSmoke ? 1.80f :
-                            midair ? std::max(1.55f, shockBound) :
-                            isThermo ? std::max(2.05f, shockBound) : 1.90f;
-        const float lowY = focused ? -bound :
-                           isJet ? -1.85f :
-                           midair ? -bound : -0.15f;
-        const float highY = focused ? bound :
-                            isJet ? 2.35f :
-                            midair ? (bound + 0.40f) :
-                            compactSmoke ? 2.05f :
-                            isThermo ? 2.95f : 2.55f;
+        const auto smStep = [](float e0, float e1, float x) {
+            const float t = std::clamp((x - e0) / (e1 - e0), 0.f, 1.f);
+            return t * t * (3.f - 2.f * t);
+        };
+
+        float bound = 1.90f;
+        float lowY = -0.15f;
+        float highY = 2.55f;
+        if (focused) {
+            bound = 1.2f;
+            lowY = -bound;
+            highY = bound;
+        } else if (isJet) {
+            const float jetLift = smStep(0.12f, 2.6f, volumeAge) + 0.20f * std::pow(safeVolAge, 0.68f);
+            bound = std::max(2.15f, 1.85f + 0.28f * jetLift);
+            lowY = -2.05f;
+            highY = std::max(3.15f, 2.65f + 0.95f * jetLift);
+        } else if (midair) {
+            const float airExpand = (smStep(0.03f, 1.45f, volumeAge) + 0.24f * std::pow(safeVolAge, 0.68f)) * widthScale;
+            const float airRise = 0.25f + 1.35f * std::pow(safeVolAge, 0.72f) * heightScale;
+            const float airDrift = 0.16f * std::pow(safeVolAge, 0.95f);
+            const float airBoxR = std::max(1.15f, 0.72f + 0.78f * airExpand + 0.22f * airDrift);
+            bound = std::max({1.55f, shockBound, airBoxR + airDrift + 0.45f});
+            lowY = -std::max(1.55f, std::max(shockBound, airBoxR + 0.35f));
+            highY = std::max(bound, airBoxR + airRise + airDrift * 0.65f + 0.75f);
+        } else {
+            const float surfSmokeEnd = isIncendiary ? 15.8f : isThermo ? 13.4f : isCluster ? 8.1f : 11.4f;
+            const float surfClimbRate = isThermo ? 0.58f : isIncendiary ? 0.46f : isCluster ? 0.44f : 0.48f;
+            const float surfLift = (smStep(0.06f, surfSmokeEnd * 0.72f, volumeAge) * 0.55f + surfClimbRate * std::pow(safeVolAge, 0.70f)) * heightScale;
+            const float surfSpread = (smStep(0.06f, surfSmokeEnd * 0.65f, volumeAge) * 0.65f + 0.24f * std::pow(safeVolAge, 0.66f)) * widthScale;
+            const float surfWind = (0.14f + 0.12f * std::min(surfLift, 2.2f)) * std::pow(safeVolAge, 0.92f);
+            const float surfAshXZ = (isThermo ? 1.08f + 0.92f * surfSpread : isIncendiary ? 0.90f + 0.72f * surfSpread : isCluster ? 0.74f + 0.58f * surfSpread : 0.84f + 0.74f * surfSpread) + surfWind * 1.18f + 0.25f;
+            const float surfSkirtXZ = (0.36f + (isThermo ? 0.58f : isCluster ? 0.38f : 0.44f) * std::pow(volumeAge + 0.05f, 0.60f)) * std::max(widthScale, 0.85f) * 1.25f;
+            bound = std::max({isThermo ? 2.05f : 1.90f, shockBound, surfAshXZ, surfSkirtXZ});
+            lowY = -0.15f;
+            const float surfAshTop = isThermo ? 1.25f + 1.95f * surfLift + 0.45f * surfSpread : isIncendiary ? 1.10f + 1.65f * surfLift + 0.35f * surfSpread : isCluster ? 0.88f + 1.32f * surfLift + 0.30f * surfSpread : 1.02f + 1.68f * surfLift + 0.35f * surfSpread;
+            highY = std::max(isThermo ? 2.95f : 2.55f, surfAshTop + 0.55f);
+        }
 
         const float viewZ = view.columns[0].z * u.centerRadius.x + view.columns[1].z * u.centerRadius.y +
                             view.columns[2].z * u.centerRadius.z + view.columns[3].z;
-        if (viewZ + radius * highY < 0.05f && viewZ + radius * bound < 0.05f) return true;
+        const float forwardZ = projection.columns[2].w < 0.f ? -viewZ : viewZ;
+        if (forwardZ + radius * highY < 0.05f && forwardZ + radius * bound < 0.05f) return true;
 
         for (float x : {-bound, bound}) for (float y : {lowY, highY}) for (float z : {-bound, bound}) {
             auto clip = simd_mul(vp, simd_make_float4(u.centerRadius.xyz + simd_make_float3(x, y, z) * radius, 1.f));

@@ -30,17 +30,15 @@ import {
   surfacePlumePalette,
   tandemMain,
   tandemPrecursor,
-} from './explosion_math.js?v=17';
+} from './explosion_math.js?v=18';
 import {
   CLIFF_SURF_FS,
   CLIFF_SURF_VS,
   FULLSCREEN_BLIT_FS,
   FULLSCREEN_BLIT_VS,
   HDR_COPY_FS,
-  IMPACT_VOLUME_FS,
   KELVIN_WAKE_FS,
   KELVIN_WAKE_VS,
-  NUCLEAR_VOLUME_FS,
   OCEAN_FS,
   OCEAN_VS,
   RAIN_FIELD_FS,
@@ -52,9 +50,13 @@ import {
   SPLASH_CROWN_FS,
   SPLASH_CROWN_VS,
   VOLUME_PROXY_VS,
-} from './shaders.js?v=17';
-import { SHOCKWAVE_OPTICS_PRO_FS } from './shockwave_optics_shader.js?v=17';
-import { SparkSystem } from './sparks_system.js?v=17';
+} from './shaders.js?v=18';
+import {
+  IMPACT_VOLUME_PRO_FS,
+  NUCLEAR_VOLUME_PRO_FS,
+} from './plume_physics_shaders.js?v=18';
+import { SHOCKWAVE_OPTICS_PRO_FS } from './shockwave_optics_shader.js?v=18';
+import { SparkSystem } from './sparks_system.js?v=18';
 import {
   DEBRIS_PRO_FS,
   DEBRIS_PRO_VS,
@@ -62,7 +64,7 @@ import {
   EJECTA_CURTAIN_PRO_VS,
   TERRAIN_PRO_FS,
   TERRAIN_PRO_VS,
-} from './terrain_ejecta_shaders.js?v=17';
+} from './terrain_ejecta_shaders.js?v=18';
 
 // ============================================================================
 // State & Presets
@@ -118,6 +120,7 @@ const dom = {
   camBtns: [...document.querySelectorAll('[data-cam]')],
   btnReplay: document.getElementById('btn-replay'),
   btnPause: document.getElementById('btn-pause'),
+  btnClear: document.getElementById('btn-clear'),
   btnMobileAim: document.getElementById('btn-mobile-aim'),
   btnParams: document.getElementById('btn-params'),
   btnCpp: document.getElementById('btn-cpp'),
@@ -1607,14 +1610,25 @@ function spawnLandEjectaAndDebris(point, typeId, radius, surface, incomingDir, s
 
   // GPU-instanced ballistic debris clods / basalt boulders / hot slag shards
   const airMode = surface === SurfaceKind.Air;
-  const count = airMode ? 48 : typeId === 'nuclear' ? 160 : typeId === 'focused' ? 140 : typeId === 'he' ? 120 : typeId === 'incendiary' ? 84 : 100;
+  const isSmallSub = !airMode && radius < 14.0 && typeId === 'he';
+  const count = airMode ? 48 : isSmallSub ? 42 : typeId === 'nuclear' ? 160 : typeId === 'focused' ? 110 : typeId === 'he' ? 110 : typeId === 'incendiary' ? 80 : 96;
   const rng = createSeededRng(Math.floor(seedValue * 997) + 17);
   const origins = new Float32Array(count * 3);
   const vels = new Float32Array(count * 3);
   const metas = new Float32Array(count * 4);
   const spins = new Float32Array(count * 4);
   const ejState = evaluateEjectaCurtainState(typeId, 0.2, radius);
-  const ejectAxis = incomingDir ? incomingDir.clone().negate() : new THREE.Vector3(0, 1, 0);
+  const incNorm = incomingDir ? incomingDir.clone().normalize() : new THREE.Vector3(0.45, -0.78, 0.43).normalize();
+  const surfNorm = surface === SurfaceKind.Land
+    ? (() => {
+        const n = evaluateTerrainBaseNormal(point.x, point.z);
+        return new THREE.Vector3(n.x, n.y, n.z).normalize();
+      })()
+    : new THREE.Vector3(0, 1, 0);
+  // Reflected ricochet axis for Land FocusedJet (forward along surface, never shooting back up sky!)
+  const reflAxis = incNorm.clone().reflect(surfNorm);
+  reflAxis.y = Math.max(0.38, reflAxis.y);
+  reflAxis.normalize();
   const isJet = typeId === 'focused';
   const isNuc = typeId === 'nuclear';
 
@@ -1627,13 +1641,22 @@ function spawnLandEjectaAndDebris(point, typeId, radius, surface, incomingDir, s
 
     const speed = ejState.debrisSpeedMps * (0.48 + 0.96 * rng());
     let dx, dy, dz;
-    if (airMode) {
+    if (airMode && isJet) {
+      if (rng() < 0.72) {
+        const cone = 0.08 + 0.24 * rng();
+        const tmp = incNorm.clone().add(new THREE.Vector3(Math.cos(a) * cone, (rng() - 0.5) * cone, Math.sin(a) * cone)).normalize();
+        dx = tmp.x; dy = tmp.y; dz = tmp.z;
+      } else {
+        const elev = (rng() - 0.5) * 0.45;
+        dx = Math.cos(a) * Math.cos(elev); dy = Math.sin(elev); dz = Math.sin(a) * Math.cos(elev);
+      }
+    } else if (airMode) {
       const u = rng() * 2 - 1;
       const h = Math.sqrt(Math.max(0, 1 - u * u));
       dx = Math.cos(a) * h; dy = u; dz = Math.sin(a) * h;
     } else if (isJet) {
-      const cone = 0.22 + 0.44 * rng();
-      const tmp = new THREE.Vector3(Math.cos(a) * cone, 0.52 + rng() * 0.48, Math.sin(a) * cone).addScaledVector(ejectAxis, 0.65).normalize();
+      const cone = 0.24 + 0.52 * rng();
+      const tmp = new THREE.Vector3(Math.cos(a) * cone, 0.34 + rng() * 0.42, Math.sin(a) * cone).addScaledVector(reflAxis, 0.78).normalize();
       dx = tmp.x; dy = tmp.y; dz = tmp.z;
     } else {
       const elev = (0.58 + 0.58 * rng());
@@ -2109,17 +2132,41 @@ aimPreviewLine.visible = false;
 scene.add(aimPreviewLine);
 
 // ============================================================================
-// Incoming Warheads + Volumetric Blasts + Crisp Ballistic Sparks
+// Incoming Warheads + Volumetric Blasts + Crisp Ballistic Sparks (Pass 3c)
 // ============================================================================
+const MAX_ACTIVE_BLASTS = 6;
+const MAX_INBOUND_WARHEADS = 6;
 const nuclearWaves = [];
 const impactWaves = new SeaImpactWaves();
 const activeBlasts = [];
 const inboundWarheads = [];
 let primaryBlast = null;
 let simClock = 0;
+let sceneClearedIdle = false;
 
 const blastRng = createSeededRng(20260417);
-const sparkSystem = new SparkSystem(scene, sharedSkyBlastUniforms, () => weatherEngine.windXZ());
+const sparkScene = new THREE.Scene();
+const sparkSystem = new SparkSystem(sparkScene, sharedSkyBlastUniforms, () => weatherEngine.windXZ());
+sparkSystem.setSceneDepthTexture(sceneRT.depthTexture);
+
+function buildSeaSparkObstacles() {
+  if (!shipTarget.visible) return null;
+  const hd = shipTarget.userData.heading ?? 0.62;
+  const fx = Math.sin(hd);
+  const fz = Math.cos(hd);
+  const halfX = Math.abs(fx) * 38 + Math.abs(fz) * 7.5;
+  const halfZ = Math.abs(fz) * 38 + Math.abs(fx) * 7.5;
+  return [
+    {
+      minX: shipTarget.position.x - halfX,
+      maxX: shipTarget.position.x + halfX,
+      minY: shipTarget.position.y - 2.0,
+      maxY: shipTarget.position.y + 15.0,
+      minZ: shipTarget.position.z - halfZ,
+      maxZ: shipTarget.position.z + halfZ,
+    },
+  ];
+}
 
 function fillShockObstacles(surface, targetArr) {
   if (surface === SurfaceKind.Land && state.showCliff) {
@@ -2163,6 +2210,7 @@ class VolumetricBlast {
     this.subCount = opts.subCount;
     this.incomingDir = opts.incomingDir.clone().normalize();
     this.seed = opts.seed;
+    this.craterDepth = opts.craterDepth || 0.0;
     this.age = 0;
     this.life = this.spec.lifetimeSec;
     this.expired = false;
@@ -2172,10 +2220,38 @@ class VolumetricBlast {
       ? evaluateNuclearState(this.tier, 0, this.surface).radiusM * 0.48
       : this.radius * this.spec.visualScaleMultiplier * 0.65;
 
+    this.subQueue = [];
+    const subBlastVec4s = Array.from({ length: 8 }, () => new THREE.Vector4(0, 0, 0, 0));
+    let packedSubCount = 0;
+    if (this.typeId === 'cluster') {
+      const nSubs = Math.min(8, Math.max(1, this.subCount | 0));
+      for (let i = 0; i < nSubs; i++) {
+        const g = i * 2.39996 + this.seed;
+        const distFrac = 0.28 + 0.72 * Math.sqrt((i + 0.5) / nSubs);
+        const r = this.radius * 2.1 * distFrac;
+        const ox = Math.cos(g) * r;
+        const oz = Math.sin(g) * r;
+        let oy = 0;
+        if (this.surface === SurfaceKind.Land) {
+          oy = evaluateTerrainBaseHeight(this.center.x + ox, this.center.z + oz) - this.center.y;
+        } else if (this.surface === SurfaceKind.Air) {
+          // Deterministic 3D spherical scatter in Midair (never a flat pancake!)
+          oy = (seedRand(this.seed + (i + 1) * 19.37) - 0.5) * this.radius * 1.1;
+        }
+        const delay = 0.08 + i * 0.06;
+        const offset = new THREE.Vector3(ox, oy, oz);
+        this.subQueue.push({ delay, offset, triggered: false });
+        subBlastVec4s[i].set(ox, oy, oz, delay);
+      }
+      packedSubCount = nSubs;
+    }
+
+    const [initWx, initWz] = weatherEngine.windXZ();
+
     this.shaderMat = new THREE.ShaderMaterial({
       glslVersion: THREE.GLSL3,
       vertexShader: VOLUME_PROXY_VS,
-      fragmentShader: isNuc ? NUCLEAR_VOLUME_FS : IMPACT_VOLUME_FS,
+      fragmentShader: isNuc ? NUCLEAR_VOLUME_PRO_FS : IMPACT_VOLUME_PRO_FS,
       transparent: true,
       premultipliedAlpha: true,
       blending: THREE.NormalBlending,
@@ -2197,6 +2273,8 @@ class VolumetricBlast {
             uSurface: { value: this.surface },
             uShowShock: { value: 1 },
             uExposure: { value: 1.05 },
+            uWindXZ: { value: new THREE.Vector2(initWx, initWz) },
+            uCraterDepth: { value: this.craterDepth },
           }
         : {
             uInvVP: { value: new THREE.Matrix4() },
@@ -2214,6 +2292,10 @@ class VolumetricBlast {
             uIncoming: { value: this.incomingDir },
             uShowShock: { value: 1 },
             uExposure: { value: 1.05 },
+            uWindXZ: { value: new THREE.Vector2(initWx, initWz) },
+            uCraterDepth: { value: this.craterDepth },
+            uSubBlasts: { value: subBlastVec4s },
+            uSubCount: { value: packedSubCount },
           },
     });
     this.volumeMesh = new THREE.Mesh(quadGeo, this.shaderMat);
@@ -2256,17 +2338,36 @@ class VolumetricBlast {
     this.shockMesh = new THREE.Mesh(quadGeo, this.shockMat);
     this.shockMesh.frustumCulled = false;
     this.shockActive = false;
+  }
 
-    this.subQueue = [];
-    if (this.typeId === 'cluster') {
-      for (let i = 0; i < this.subCount; i++) {
-        const g = i * 2.39996 + this.seed;
-        const distFrac = 0.28 + 0.72 * Math.sqrt((i + 0.5) / this.subCount);
-        const r = this.radius * 2.1 * distFrac;
-        this.subQueue.push({
-          delay: 0.08 + i * 0.06,
-          offset: new THREE.Vector3(Math.cos(g) * r, 0, Math.sin(g) * r),
-          triggered: false,
+  triggerClusterSubmunitions() {
+    if (this.typeId !== 'cluster') return;
+    for (const s of this.subQueue) {
+      if (!s.triggered && this.age >= s.delay) {
+        s.triggered = true;
+        const pt = this.center.clone().add(s.offset);
+        if (this.surface === SurfaceKind.Land) {
+          pt.y = evaluateTerrainBaseHeight(pt.x, pt.z);
+          landCraters.add(pt.x, pt.y, pt.z, 'he', this.radius * 0.52, this.seed + s.delay * 37.0, 0.72);
+          spawnLandEjectaAndDebris(pt, 'he', this.radius * 0.45, SurfaceKind.Land, this.incomingDir, this.seed + s.delay * 19.0);
+        } else if (this.surface === SurfaceKind.Sea && state.showWaves) {
+          impactWaves.start(pt.x, pt.z, this.radius, 1.0);
+          splashSystem.trigger(pt.x, pt.z, this.radius * 0.72, 1.0);
+          spawnSplashCrownMesh(pt.x, pt.z, this.radius * 0.68, 0.95);
+        }
+        // Single-pass unified Cluster raymarching handles ALL submunition volumetric plumes!
+        // Spawn only surface/ballistic sparks at each submunition strike point.
+        sparkSystem.spawnBurst({
+          point: pt,
+          surface: this.surface,
+          typeId: 'cluster',
+          radius: this.radius * 0.55,
+          incomingDir: this.incomingDir,
+          seed: this.seed + s.delay * 53.0,
+          craterField: this.surface === SurfaceKind.Land ? landCraters : null,
+          obstacles: this.surface === SurfaceKind.Land && state.showCliff
+            ? landObstacleBoxes
+            : (this.surface === SurfaceKind.Sea ? buildSeaSparkObstacles() : null),
         });
       }
     }
@@ -2280,31 +2381,17 @@ class VolumetricBlast {
       return;
     }
 
-    if (this.typeId === 'cluster') {
-      for (const s of this.subQueue) {
-        if (!s.triggered && this.age >= s.delay) {
-          s.triggered = true;
-          const pt = this.center.clone().add(s.offset);
-          if (this.surface === SurfaceKind.Land) {
-            pt.y = evaluateTerrainBaseHeight(pt.x, pt.z);
-            landCraters.add(pt.x, pt.y, pt.z, 'he', this.radius * 0.52, this.seed + s.delay * 37.0, 0.72);
-            spawnLandEjectaAndDebris(pt, 'he', this.radius * 0.45, SurfaceKind.Land, this.incomingDir, this.seed + s.delay * 19.0);
-          } else if (this.surface === SurfaceKind.Sea && state.showWaves) {
-            impactWaves.start(pt.x, pt.z, this.radius, 1.0);
-            splashSystem.trigger(pt.x, pt.z, this.radius * 0.72, 1.0);
-            spawnSplashCrownMesh(pt.x, pt.z, this.radius * 0.68, 0.95);
-          }
-          spawnDetonationImmediate(pt, this.surface, 'he', this.radius * 0.55, false);
-        }
-      }
-    }
+    this.triggerClusterSubmunitions();
 
+    const [wx, wz] = weatherEngine.windXZ();
     const u = this.shaderMat.uniforms;
     u.uInvVP.value.copy(invVP);
     u.uEye.value.copy(camera.position);
     u.uViewport.value.copy(viewportVec);
     u.uDepthTex.value = sceneRT.depthTexture;
     u.uShowShock.value = state.showShock ? 1.0 : 0.0;
+    u.uWindXZ.value.set(wx, wz);
+    u.uCraterDepth.value = this.craterDepth;
 
     // Update optical shockwave refraction + obstacle diffraction + RGB dispersion + heat shimmer uniforms
     const su = this.shockMat.uniforms;
@@ -2350,6 +2437,18 @@ class VolumetricBlast {
         u.uWarhead.value = WarheadWire.TandemJet;
         u.uAge.value = main.age;
         u.uRadius.value = this.renderRadius;
+        const pLife = 0.65;
+        const refractLife = 0.52;
+        if (state.showShock && main.age > 0.001 && main.age < pLife) {
+          const frontNorm = 0.24 + main.age * 2.65;
+          su.uAge.value = main.age;
+          su.uRadius.value = this.renderRadius;
+          su.uPressureFront.value = frontNorm * this.renderRadius;
+          su.uBandWidth.value = 0.08 + 0.04 * frontNorm;
+          su.uPressureLife.value = pLife;
+          su.uRefractWeight.value = main.age < refractLife ? clamp((refractLife - main.age) / (refractLife * 0.45), 0, 1) : 0;
+          this.shockActive = true;
+        }
       } else {
         u.uWarhead.value = WarheadWire.TandemJet;
         u.uAge.value = 0.05;
@@ -2375,12 +2474,22 @@ class VolumetricBlast {
   }
 
   plumeFocusPoint() {
+    const [wx, wz] = weatherEngine.windXZ();
+    const safeAge = Math.max(this.age, 0.001);
+    const r = Math.max(this.renderRadius, 1.0);
     if (this.typeId === 'nuclear') {
-      const ns = evaluateNuclearState(this.tier, this.age, this.surface);
-      return new THREE.Vector3(this.center.x, this.center.y + this.renderRadius * ns.stemRiseRatio * 0.62, this.center.z);
+      const climb = (0.24 + 1.08 * Math.pow(safeAge, 0.72)) * r * 0.72;
+      const drift = 0.24 * Math.pow(safeAge, 1.08) * 0.45;
+      return new THREE.Vector3(this.center.x + wx * drift, this.center.y + climb, this.center.z + wz * drift);
     }
-    const lift = smoothstep(0.05, Math.max(4, this.life * 0.6), this.age);
-    return new THREE.Vector3(this.center.x, this.center.y + this.renderRadius * (0.28 + 1.15 * lift), this.center.z);
+    const isThermo = this.typeId === 'thermobaric';
+    const isInc = this.typeId === 'incendiary';
+    const isCluster = this.typeId === 'cluster';
+    const climbRate = isThermo ? 0.52 : isInc ? 0.42 : isCluster ? 0.36 : 0.46;
+    const baseH = this.surface === SurfaceKind.Air ? 0.0 : (isThermo ? 0.22 : isInc ? 0.16 : 0.18);
+    const climb = (baseH + climbRate * Math.pow(safeAge, 0.74)) * r;
+    const drift = 0.14 * Math.pow(safeAge, 1.05) * (this.surface === SurfaceKind.Air ? 0.85 : 0.65);
+    return new THREE.Vector3(this.center.x + wx * drift, this.center.y + climb, this.center.z + wz * drift);
   }
 
   dispose() {
@@ -2407,12 +2516,32 @@ function makeIncomingDir() {
 }
 
 function spawnDetonationImmediate(point, surface, typeIdOverride = null, radiusOverride = null, setPrimary = true) {
+  sceneClearedIdle = false;
   const typeId = typeIdOverride || state.typeId;
   const radius = radiusOverride !== null
     ? radiusOverride
     : (typeId === 'nuclear' ? evaluateNuclearState(state.tier, 0, surface).radiusM : state.radius);
 
   const seedVal = blastRng() * 4096;
+  let craterDepth = 0.0;
+  if (surface === SurfaceKind.Land && (setPrimary || typeId !== 'cluster')) {
+    const idx = landCraters.add(point.x, point.y, point.z, typeId, radius, seedVal, state.waveScale);
+    if (idx >= 0 && landCraters.craters[idx]) {
+      craterDepth = landCraters.craters[idx].depth;
+    }
+  }
+
+  // Cap active blasts cleanly when spam-clicking (gracefully accelerate oldest, hard evict beyond 8)
+  while (activeBlasts.length >= MAX_ACTIVE_BLASTS + 2) {
+    const evictIdx = activeBlasts.findIndex((b) => b !== primaryBlast);
+    const dead = activeBlasts.splice(evictIdx >= 0 ? evictIdx : 0, 1)[0];
+    if (dead) dead.dispose();
+  }
+  if (activeBlasts.length >= MAX_ACTIVE_BLASTS) {
+    const oldest = activeBlasts.find((b) => b !== primaryBlast) || activeBlasts[0];
+    if (oldest) oldest.age = Math.max(oldest.age, oldest.life - 0.55);
+  }
+
   const inst = new VolumetricBlast({
     typeId,
     surface,
@@ -2423,15 +2552,13 @@ function spawnDetonationImmediate(point, surface, typeIdOverride = null, radiusO
     subCount: state.subCount,
     incomingDir: makeIncomingDir(),
     seed: seedVal,
+    craterDepth,
   });
 
   activeBlasts.push(inst);
   if (setPrimary) primaryBlast = inst;
 
   if (surface === SurfaceKind.Land) {
-    if (setPrimary || typeId !== 'cluster') {
-      landCraters.add(point.x, point.y, point.z, typeId, radius, seedVal, state.waveScale);
-    }
     if (typeId !== 'cluster') {
       spawnLandEjectaAndDebris(point, typeId, radius, SurfaceKind.Land, inst.incomingDir, seedVal);
     }
@@ -2449,7 +2576,9 @@ function spawnDetonationImmediate(point, surface, typeIdOverride = null, radiusO
       incomingDir: inst.incomingDir,
       seed: seedVal,
       craterField: surface === SurfaceKind.Land ? landCraters : null,
-      obstacles: surface === SurfaceKind.Land && state.showCliff ? landObstacleBoxes : null,
+      obstacles: surface === SurfaceKind.Land && state.showCliff
+        ? landObstacleBoxes
+        : (surface === SurfaceKind.Sea ? buildSeaSparkObstacles() : null),
     });
   }
 
@@ -2474,18 +2603,22 @@ function spawnDetonationImmediate(point, surface, typeIdOverride = null, radiusO
   }
 }
 
+function disposeInboundWarhead(w) {
+  if (!w) return;
+  scene.remove(w.line);
+  scene.remove(w.head);
+  w.line.geometry.dispose();
+  w.line.material.dispose();
+  w.head.geometry.dispose();
+  w.head.material.dispose();
+}
+
 function launchInboundStrike(point, surface, clearPrevious = false) {
+  sceneClearedIdle = false;
   if (clearPrevious) {
     for (const b of activeBlasts) b.dispose();
     activeBlasts.length = 0;
-    for (const w of inboundWarheads) {
-      scene.remove(w.line);
-      scene.remove(w.head);
-      w.line.geometry.dispose();
-      w.line.material.dispose();
-      w.head.geometry.dispose();
-      w.head.material.dispose();
-    }
+    for (const w of inboundWarheads) disposeInboundWarhead(w);
     inboundWarheads.length = 0;
     nuclearWaves.length = 0;
     impactWaves.clear();
@@ -2497,9 +2630,24 @@ function launchInboundStrike(point, surface, clearPrevious = false) {
     return;
   }
 
+  // Cap concurrent inbound projectiles when spam-clicking so none stall or pile up
+  while (inboundWarheads.length >= MAX_INBOUND_WARHEADS) {
+    const oldest = inboundWarheads.shift();
+    disposeInboundWarhead(oldest);
+    spawnDetonationImmediate(oldest.end, oldest.surface, null, null, true);
+  }
+
   const dir = makeIncomingDir();
   const distStart = state.typeId === 'nuclear' ? 320 : 185;
-  const start = point.clone().sub(dir.clone().multiplyScalar(distStart));
+  const spec = EXPLOSION_SPECS[state.typeId];
+  // FocusedJet detonates at standoff height above Land/Sea and fires its forward lance down into point
+  const standoffDist = (state.typeId === 'focused' && surface !== SurfaceKind.Air)
+    ? state.radius * spec.visualScaleMultiplier * 0.65 * 1.55
+    : 0;
+  const visualEnd = standoffDist > 0
+    ? point.clone().sub(dir.clone().multiplyScalar(standoffDist))
+    : point.clone();
+  const start = visualEnd.clone().sub(dir.clone().multiplyScalar(distStart));
   const duration = state.typeId === 'nuclear' ? 0.42 : 0.34;
 
   const lineGeo = new THREE.BufferGeometry().setFromPoints([start, start]);
@@ -2512,7 +2660,7 @@ function launchInboundStrike(point, surface, clearPrevious = false) {
   head.position.copy(start);
   scene.add(line, head);
 
-  inboundWarheads.push({ start, end: point.clone(), surface, elapsed: 0, duration, line, head });
+  inboundWarheads.push({ start, visualEnd, end: point.clone(), surface, elapsed: 0, duration, line, head });
 }
 
 function resetPrimaryBlast() {
@@ -3267,14 +3415,36 @@ function clearEjecta() {
   sparkSystem.clear();
 }
 
+function clearSceneToIdle() {
+  for (const b of activeBlasts) b.dispose();
+  activeBlasts.length = 0;
+  for (const w of inboundWarheads) disposeInboundWarhead(w);
+  inboundWarheads.length = 0;
+  nuclearWaves.length = 0;
+  impactWaves.clear();
+  landCraters.clear();
+  syncCraterUniforms(null, null);
+  splashSystem.clear();
+  clearEjecta();
+  for (const sm of activeSplashMeshes) {
+    scene.remove(sm.mesh);
+    sm.mat.dispose();
+  }
+  activeSplashMeshes.length = 0;
+  primaryBlast = null;
+  sceneClearedIdle = true;
+  blastPointLight.intensity = 0;
+  sharedSkyBlastUniforms.uBlastIntensity.value = 0;
+  if (state.paused) stepAndRender(0.016, 0);
+}
+
 // Event Listeners
 for (const b of dom.surfBtns) {
   b.addEventListener('click', () => {
     const nextSurf = Number(b.dataset.surf);
     if (nextSurf !== state.surface) {
-      landCraters.clear();
-      syncCraterUniforms(null, null);
-      clearEjecta();
+      clearSceneToIdle();
+      sceneClearedIdle = false;
     }
     state.surface = nextSurf;
     syncUI();
@@ -3298,6 +3468,9 @@ for (const b of dom.camBtns) {
 }
 dom.btnReplay.addEventListener('click', resetPrimaryBlast);
 dom.btnPause.addEventListener('click', () => { state.paused = !state.paused; updatePauseBtn(); });
+if (dom.btnClear) {
+  dom.btnClear.addEventListener('click', clearSceneToIdle);
+}
 dom.btnParams.addEventListener('click', (e) => {
   e.stopPropagation();
   closeTypeMenu();
@@ -3468,6 +3641,7 @@ window.addEventListener('resize', () => {
     sceneRT = createRenderTarget(true);
     hdrRT = createRenderTarget(false);
     sceneCopyRT = createRenderTarget(false);
+    sparkSystem.setSceneDepthTexture(sceneRT.depthTexture);
     hdrCopyMat.uniforms.uSceneTex.value = sceneRT.texture;
     blitMat.uniforms.uSceneTex.value = hdrRT.texture;
     stepAndRender(0.016, 0);
@@ -3517,14 +3691,13 @@ function stepAndRender(rawDt, dt) {
       const w = inboundWarheads[i];
       w.elapsed += dt;
       const u = clamp(w.elapsed / w.duration, 0, 1);
-      const pos = w.start.clone().lerp(w.end, u);
-      const tail = w.start.clone().lerp(w.end, Math.max(0, u - 0.35));
+      const targetVis = w.visualEnd || w.end;
+      const pos = w.start.clone().lerp(targetVis, u);
+      const tail = w.start.clone().lerp(targetVis, Math.max(0, u - 0.35));
       w.line.geometry.setFromPoints([tail, pos]);
       w.head.position.copy(pos);
       if (u >= 1) {
-        scene.remove(w.line); scene.remove(w.head);
-        w.line.geometry.dispose(); w.line.material.dispose();
-        w.head.geometry.dispose(); w.head.material.dispose();
+        disposeInboundWarhead(w);
         inboundWarheads.splice(i, 1);
         spawnDetonationImmediate(w.end, w.surface, null, null, true);
       }
@@ -3639,14 +3812,14 @@ function stepAndRender(rawDt, dt) {
   seaMat.uniforms.uBlastRadius.value = oceanBlastRadius;
   landRange.terrainMat.uniforms.uBlastRadius.value = oceanBlastRadius;
 
-  if (!state.paused && !externalCaptureMode && activeBlasts.length === 0 && inboundWarheads.length === 0) {
+  if (!state.paused && !externalCaptureMode && !sceneClearedIdle && activeBlasts.length === 0 && inboundWarheads.length === 0) {
     launchInboundStrike(targetCenterForSurface(state.surface), state.surface, true);
   }
 
   updateSeaMesh(simClock);
   updateTelemetry();
 
-  // Pass 1: Opaque sky/ocean/cliffs/surf/destroyer/wake/sparks -> sceneRT (Linear HDR + Depth)
+  // Pass 1: Opaque sky/ocean/terrain/cliffs/surf/destroyer/wake -> sceneRT (Linear HDR + Depth)
   renderer.setRenderTarget(sceneRT);
   renderer.clear();
   renderer.render(scene, camera);
@@ -3663,14 +3836,14 @@ function stepAndRender(rawDt, dt) {
   let sortedBlasts = null;
   if (activeBlasts.length > 0) {
     sortedBlasts = [...activeBlasts].sort(
-      (a, b) => camera.position.distanceToSquared(b.center) - camera.position.distanceToSquared(a.center)
+      (a, b) => camera.position.distanceToSquared(b.plumeFocusPoint()) - camera.position.distanceToSquared(a.plumeFocusPoint())
     );
     volumeScene.children.length = 0;
     for (const b of sortedBlasts) volumeScene.add(b.volumeMesh);
     renderer.render(volumeScene, orthoCam);
 
     // Pass 3b: Real optical screen-space refraction displacement + per-channel RGB chromatic dispersion
-    // + patchy horizontal Prandtl-Glauert dew-point condensation (reading sceneCopyRT captured from hdrRT!)
+    // + obstacle diffraction + Prandtl-Glauert condensation (reading sceneCopyRT captured from hdrRT!)
     for (const b of sortedBlasts) {
       if (!b.shockActive) continue;
       hdrCopyMat.uniforms.uSceneTex.value = hdrRT.texture;
@@ -3685,6 +3858,13 @@ function stepAndRender(rawDt, dt) {
       volumeScene.add(b.shockMesh);
       renderer.render(volumeScene, orthoCam);
     }
+  }
+
+  // Pass 3c: Additive HDR velocity-aligned sparks & ricochet embers into hdrRT AFTER volumetric smoke,
+  // using sceneRT.depthTexture for exact hardware-depth occlusion behind terrain/walls/destroyer!
+  if (sparkSystem.activeCount() > 0) {
+    renderer.setRenderTarget(hdrRT);
+    renderer.render(sparkScene, camera);
   }
 
   // Pass 4: Selective bright-core bloom + SINGLE ACES Filmic + subtle vignette + sRGB -> screen
@@ -3803,6 +3983,15 @@ window.__shockwave = {
     const sub = dt / steps;
     for (let i = 0; i < steps - 1; i++) {
       simClock += sub;
+      for (let j = inboundWarheads.length - 1; j >= 0; j--) {
+        const w = inboundWarheads[j];
+        w.elapsed += sub;
+        if (w.elapsed >= w.duration) {
+          disposeInboundWarhead(w);
+          inboundWarheads.splice(j, 1);
+          spawnDetonationImmediate(w.end, w.surface, null, null, true);
+        }
+      }
       for (let j = nuclearWaves.length - 1; j >= 0; j--) {
         nuclearWaves[j].advance(sub);
         if (!nuclearWaves[j].active) nuclearWaves.splice(j, 1);
@@ -3847,7 +4036,18 @@ window.__shockwave = {
         sm.mesh.scale.set(rad, Math.max(0.5, h), rad);
         sm.mat.uniforms.uLifeFrac.value = u;
       }
-      for (const b of activeBlasts) b.age += sub;
+      for (let j = activeBlasts.length - 1; j >= 0; j--) {
+        const b = activeBlasts[j];
+        b.age += sub;
+        if (b.age >= b.life) {
+          b.expired = true;
+          b.dispose();
+          if (primaryBlast === b) primaryBlast = activeBlasts[j - 1] || null;
+          activeBlasts.splice(j, 1);
+        } else {
+          b.triggerClusterSubmunitions();
+        }
+      }
     }
     stepAndRender(sub, sub);
   },
@@ -3860,6 +4060,9 @@ window.__shockwave = {
       age: primaryBlast ? primaryBlast.age : 0,
       typeId: state.typeId,
       surface: state.surface,
+      activeBlasts: activeBlasts.length,
+      inboundWarheads: inboundWarheads.length,
+      sceneClearedIdle,
       waves: nuclearWaves.length,
       impacts: impactWaves.waves.length,
       craters: landCraters.activeCount(),

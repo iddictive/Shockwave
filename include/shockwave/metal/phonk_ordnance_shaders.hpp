@@ -144,10 +144,20 @@ float3 phonkNuclearField(float3 q,float age,float4 variant,float smokeSurface,fl
         stemErode=1.f-pinch*lowerStemBand*(1.f-smoothstep(0.f,.65f,wakeT))*(.48f+.52f*(1.f-coarse));
     }
     float disperse=1.f-smoothstep(5.4f,9.5f,safeAge);
+    float erode=1.f-disperse;
     float billow=coarse*.24f+medium*.40f+fine*.24f+extraFine*.12f;
-    float edgeSoftness=mix(.14f,.28f,saturate(safeAge*.20f));
-    float density=1.f-smoothstep(-edgeSoftness,.11f,cloud+churn+(1.f-disperse)*.32f);
-    density*=(smoothstep(mix(.16f,.40f,1.f-disperse),.74f,billow)*1.15f+.12f*disperse)*saturate(stemErode);
+    // Progressive turbulent threshold erosion calibrated to the 4-octave lattice range (~0.32..0.68):
+    // thin outer tendrils shred into wisps first while dense knots linger before dissolving.
+    float knotStrength=saturate((coarse*.46f+medium*.36f+fine*.18f-.30f)/.40f);
+    float outerThin=saturate(smoothstep(-.38f,.08f,cloud+churn*.55f));
+    float shredNoise=(1.f-knotStrength)+(1.f-extraFine)*.18f;
+    float turbErode=erode*(.18f+.48f*shredNoise+.22f*outerThin);
+    float edgeSoftness=mix(.14f,.28f,saturate(safeAge*.18f));
+    float density=1.f-smoothstep(-edgeSoftness,.11f,cloud+churn+turbErode);
+    float threshLo=mix(.16f,.52f,pow(max(erode,0.f),1.25f))+outerThin*erode*.06f;
+    float threshHi=mix(.74f,.72f,erode);
+    float wispMask=smoothstep(threshLo,max(threshLo+.14f,threshHi),billow+(medium-.5f)*.16f*erode);
+    density*=(wispMask*mix(1.15f,1.32f,erode)+.12f*disperse)*saturate(stemErode);
     if(smokeSurface>.5f) {
         float localBase=contactPoint.y-stemFloor;
         density*=smoothstep(-.055f,.065f,localBase+(coarse-.5f)*.075f);
@@ -155,13 +165,13 @@ float3 phonkNuclearField(float3 q,float age,float4 variant,float smokeSurface,fl
         float veil=phonkContactVeil(contactPoint,safeAge,growth,smokeSurface,stemFloor);
         if(smokeSurface>1.5f) {
             // Turbulent billowing soil/basalt base-surge density current skirt on dry terrain.
-            float skirtTurb=smoothstep(.18f,.78f,coarse*.48f+medium*.34f+fine*.18f);
+            float skirtTurb=smoothstep(mix(.18f,.48f,erode),.76f,coarse*.48f+medium*.34f+fine*.18f);
             density=max(density,veil*(.78f+1.05f*skirtTurb)*surgeFade);
         } else {
             density=max(density,.65f*surgeFade*veil);
         }
     }
-    density*=smoothstep(0.f,.06f,safeAge)*disperse*disperse;
+    density*=smoothstep(0.f,.06f,safeAge)*pow(saturate(disperse),1.25f);
     float core=1.f-smoothstep(-.32f,.025f,cloud+churn*.45f);
     float heat=3.f*exp(-age*(.95f+variant.w*.15f))*core*(.70f+coarse*.30f);
     if(smokeSurface>.5f) {
