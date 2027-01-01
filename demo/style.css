@@ -829,6 +829,13 @@ input[type="range"]::-webkit-slider-thumb {
   background: var(--accent-soft);
   color: var(--accent-ink);
 }
+.fire-toggle.auto-toggle.active {
+  background: var(--surface-active);
+  color: var(--ink-1);
+}
+.fire-toggle.auto-toggle:not(.active) {
+  color: var(--ink-3);
+}
 
 .aim-readout {
   font-family: var(--font-mono);

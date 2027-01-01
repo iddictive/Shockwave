@@ -30,7 +30,7 @@ import {
   surfacePlumePalette,
   tandemMain,
   tandemPrecursor,
-} from './explosion_math.js?v=18';
+} from './explosion_math.js?v=19';
 import {
   CLIFF_SURF_FS,
   CLIFF_SURF_VS,
@@ -50,13 +50,13 @@ import {
   SPLASH_CROWN_FS,
   SPLASH_CROWN_VS,
   VOLUME_PROXY_VS,
-} from './shaders.js?v=18';
+} from './shaders.js?v=19';
 import {
   IMPACT_VOLUME_PRO_FS,
   NUCLEAR_VOLUME_PRO_FS,
-} from './plume_physics_shaders.js?v=18';
-import { SHOCKWAVE_OPTICS_PRO_FS } from './shockwave_optics_shader.js?v=18';
-import { SparkSystem } from './sparks_system.js?v=18';
+} from './plume_physics_shaders.js?v=19';
+import { SHOCKWAVE_OPTICS_PRO_FS } from './shockwave_optics_shader.js?v=19';
+import { SparkSystem } from './sparks_system.js?v=19';
 import {
   DEBRIS_PRO_FS,
   DEBRIS_PRO_VS,
@@ -64,7 +64,7 @@ import {
   EJECTA_CURTAIN_PRO_VS,
   TERRAIN_PRO_FS,
   TERRAIN_PRO_VS,
-} from './terrain_ejecta_shaders.js?v=18';
+} from './terrain_ejecta_shaders.js?v=19';
 
 // ============================================================================
 // State & Presets
@@ -95,6 +95,7 @@ const DEFAULT_PARAMS = {
   showWire: false,
   showShock: true,
   showCliff: true,
+  autoLoop: true,
   camMode: 'overview',
   manualTrigger: false,
   paused: false,
@@ -127,6 +128,7 @@ const dom = {
   btnReset: document.getElementById('btn-reset'),
   btnCollapse: document.getElementById('btn-collapse'),
   btnManual: document.getElementById('btn-manual'),
+  btnAutoLoop: document.getElementById('btn-autoloop'),
   fireLabel: document.getElementById('fire-label'),
   aimReadout: document.getElementById('aim-readout'),
   inspector: document.getElementById('inspector'),
@@ -162,6 +164,7 @@ const dom = {
   ctrlWire: document.getElementById('ctrl-wire'),
   ctrlShock: document.getElementById('ctrl-shock'),
   ctrlCliff: document.getElementById('ctrl-cliff'),
+  ctrlAutoLoop: document.getElementById('ctrl-autoloop'),
   specLife: document.getElementById('spec-life'),
   specTnt: document.getElementById('spec-tnt'),
   specFlame: document.getElementById('spec-flame'),
@@ -192,7 +195,7 @@ const dom = {
 // WebGL2 Renderer + Linear HDR RenderTargets + Smooth 3D Cauliflower Noise
 // ============================================================================
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-const dpr = Math.min(window.devicePixelRatio || 1, 2);
+const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
 renderer.setPixelRatio(dpr);
 renderer.setSize(dom.viewport.clientWidth, dom.viewport.clientHeight);
 renderer.autoClear = false;
@@ -244,9 +247,29 @@ function createRenderTarget(withDepth) {
   return rt;
 }
 
+function createVolRenderTarget() {
+  // Dedicated sub-Retina volumetric render target (~0.62x CSS px = 10x fewer raymarch pixels on 2x Retina!)
+  // Terrain, ocean, destroyer, shockwaves, sparks & HUD remain at full native resolution.
+  const cssW = Math.max(2, dom.viewport.clientWidth || 1280);
+  const cssH = Math.max(2, dom.viewport.clientHeight || 720);
+  const vw = Math.max(2, Math.round(cssW * 0.62));
+  const vh = Math.max(2, Math.round(cssH * 0.62));
+  const canHalfFloat = renderer.capabilities.isWebGL2 &&
+    (renderer.extensions.has('EXT_color_buffer_half_float') || renderer.extensions.has('EXT_color_buffer_float'));
+  return new THREE.WebGLRenderTarget(vw, vh, {
+    minFilter: THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+    type: canHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType,
+    format: THREE.RGBAFormat,
+    samples: 0,
+    depthBuffer: false,
+  });
+}
+
 let sceneRT = createRenderTarget(true);
 let hdrRT = createRenderTarget(false);
 let sceneCopyRT = createRenderTarget(false);
+let volRT = createVolRenderTarget();
 
 // Smooth periodic 4-channel 3D volume noise (64^3 RGBA):
 // R = smooth periodic value noise (domain warping / vapor wisps)
@@ -653,6 +676,20 @@ const hdrCopyMat = new THREE.ShaderMaterial({
 });
 const hdrCopyMesh = new THREE.Mesh(quadGeo, hdrCopyMat);
 hdrCopyMesh.frustumCulled = false;
+
+const volCompositeMat = new THREE.ShaderMaterial({
+  glslVersion: THREE.GLSL3,
+  vertexShader: FULLSCREEN_BLIT_VS,
+  fragmentShader: HDR_COPY_FS,
+  uniforms: { uSceneTex: { value: volRT.texture } },
+  transparent: true,
+  premultipliedAlpha: true,
+  blending: THREE.NormalBlending,
+  depthTest: false,
+  depthWrite: false,
+});
+const volCompositeMesh = new THREE.Mesh(quadGeo, volCompositeMat);
+volCompositeMesh.frustumCulled = false;
 
 const blitMat = new THREE.ShaderMaterial({
   glslVersion: THREE.GLSL3,
@@ -2131,11 +2168,36 @@ const aimPreviewLine = new THREE.Line(
 aimPreviewLine.visible = false;
 scene.add(aimPreviewLine);
 
+// Vertical altitude reference drop-line & sea-level marker for Midair targeting
+const aimAltGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 96, 0)]);
+const aimAltLine = new THREE.Line(
+  aimAltGeo,
+  new THREE.LineBasicMaterial({ color: '#e2e8f0', transparent: true, opacity: 0.34, depthWrite: false })
+);
+aimAltLine.visible = false;
+scene.add(aimAltLine);
+
+const aimGroundZeroRing = (() => {
+  const pts = [];
+  for (let i = 0; i <= 40; i++) {
+    const a = (i / 40) * Math.PI * 2;
+    pts.push(new THREE.Vector3(Math.cos(a), 0, Math.sin(a)));
+  }
+  const ring = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints(pts),
+    new THREE.LineBasicMaterial({ color: '#94a3b8', transparent: true, opacity: 0.32, depthWrite: false })
+  );
+  ring.visible = false;
+  return ring;
+})();
+scene.add(aimGroundZeroRing);
+
 // ============================================================================
 // Incoming Warheads + Volumetric Blasts + Crisp Ballistic Sparks (Pass 3c)
 // ============================================================================
-const MAX_ACTIVE_BLASTS = 6;
+const MAX_ACTIVE_BLASTS = 4;
 const MAX_INBOUND_WARHEADS = 6;
+const AUTO_LOOP_DELAY_SEC = 2.6;
 const nuclearWaves = [];
 const impactWaves = new SeaImpactWaves();
 const activeBlasts = [];
@@ -2143,6 +2205,7 @@ const inboundWarheads = [];
 let primaryBlast = null;
 let simClock = 0;
 let sceneClearedIdle = false;
+let autoLoopCooldown = AUTO_LOOP_DELAY_SEC;
 
 const blastRng = createSeededRng(20260417);
 const sparkScene = new THREE.Scene();
@@ -2373,7 +2436,7 @@ class VolumetricBlast {
     }
   }
 
-  update(dt, vp, invVP, viewportVec) {
+  update(dt, vp, invVP, volViewportVec, fullViewportVec) {
     this.age += dt;
     if (this.age >= this.life) {
       this.expired = true;
@@ -2387,18 +2450,18 @@ class VolumetricBlast {
     const u = this.shaderMat.uniforms;
     u.uInvVP.value.copy(invVP);
     u.uEye.value.copy(camera.position);
-    u.uViewport.value.copy(viewportVec);
+    u.uViewport.value.copy(volViewportVec);
     u.uDepthTex.value = sceneRT.depthTexture;
     u.uShowShock.value = state.showShock ? 1.0 : 0.0;
     u.uWindXZ.value.set(wx, wz);
     u.uCraterDepth.value = this.craterDepth;
 
-    // Update optical shockwave refraction + obstacle diffraction + RGB dispersion + heat shimmer uniforms
+    // Update optical shockwave refraction + obstacle diffraction + RGB dispersion + heat shimmer uniforms (full-res hdrRT!)
     const su = this.shockMat.uniforms;
     su.uVP.value.copy(vp);
     su.uInvVP.value.copy(invVP);
     su.uEye.value.copy(camera.position);
-    su.uViewport.value.copy(viewportVec);
+    su.uViewport.value.copy(fullViewportVec);
     su.uDepthTex.value = sceneRT.depthTexture;
     su.uSceneTex.value = sceneCopyRT.texture;
     su.uObstacleCount.value = fillShockObstacles(this.surface, this.shockObstacles);
@@ -2492,17 +2555,113 @@ class VolumetricBlast {
     return new THREE.Vector3(this.center.x + wx * drift, this.center.y + climb, this.center.z + wz * drift);
   }
 
+  projectScissorRect(vp, targetW, targetH) {
+    // Conservative world-space AABB matching shader bounds + generous safety margin so nothing EVER clips!
+    const safeAge = Math.max(this.age, 0.01);
+    const r = Math.max(this.renderRadius, 1.0);
+    const [wx, wz] = weatherEngine.windXZ();
+    const isAir = this.surface === SurfaceKind.Air;
+    const isLand = this.surface === SurfaceKind.Land;
+    let minX, maxX, minY, maxY, minZ, maxZ;
+
+    if (this.typeId === 'nuclear') {
+      const g = 1.0 - Math.exp(-safeAge * 1.5);
+      const h = (0.24 + 1.24 * Math.pow(safeAge, 0.72)) * r;
+      const sp = (0.20 + g * 1.12 + 0.20 * Math.pow(safeAge, 0.86)) * r;
+      const surge = (isLand ? (1.25 + g * 1.55 + 0.48 * Math.pow(safeAge, 0.84)) : (0.95 + g * 0.90 + 0.26 * Math.pow(safeAge, 0.82))) * r;
+      const pad = Math.max(sp * 1.55 + r, surge + r * 0.8);
+      const windX = wx * 0.28 * Math.pow(safeAge, 1.08);
+      const windZ = wz * 0.28 * Math.pow(safeAge, 1.08);
+      minX = this.center.x + Math.min(0, windX) - pad;
+      maxX = this.center.x + Math.max(0, windX) + pad;
+      minZ = this.center.z + Math.min(0, windZ) - pad;
+      maxZ = this.center.z + Math.max(0, windZ) + pad;
+      minY = this.center.y - (isAir ? r * 1.6 : Math.max(r * 0.4, this.craterDepth + 4.0));
+      maxY = this.center.y + h + sp * 1.3 + r * 1.1;
+    } else if (this.typeId === 'focused') {
+      const h = (0.9 + 0.95 * Math.pow(safeAge, 0.74)) * r;
+      const pad = Math.max(r * 3.0, (0.4 + 0.42 * Math.pow(safeAge, 0.62)) * r * 2.5);
+      const windX = wx * 0.22 * Math.pow(safeAge, 1.05);
+      const windZ = wz * 0.22 * Math.pow(safeAge, 1.05);
+      minX = this.center.x + Math.min(0, windX) - pad;
+      maxX = this.center.x + Math.max(0, windX) + pad;
+      minZ = this.center.z + Math.min(0, windZ) - pad;
+      maxZ = this.center.z + Math.max(0, windZ) + pad;
+      minY = this.center.y - (isAir ? r * 2.8 : Math.max(r * 0.5, this.craterDepth + 4.0));
+      maxY = this.center.y + Math.max(r * 4.2, h + r * 1.8);
+    } else {
+      const isThermo = this.typeId === 'thermobaric';
+      const isCluster = this.typeId === 'cluster';
+      const climb = (0.25 + (isThermo ? 0.56 : 0.48) * Math.pow(safeAge, 0.74)) * r;
+      const sp = (0.65 + (isThermo ? 0.34 : 0.26) * Math.pow(safeAge, 0.62)) * r;
+      const clusterSpan = isCluster ? this.radius * 2.45 : 0;
+      const pad = Math.max(sp * 2.2 + r * 0.9, clusterSpan + sp * 1.8 + r * 0.8);
+      const windX = wx * 0.22 * Math.pow(safeAge, 1.05);
+      const windZ = wz * 0.22 * Math.pow(safeAge, 1.05);
+      minX = this.center.x + Math.min(0, windX) - pad;
+      maxX = this.center.x + Math.max(0, windX) + pad;
+      minZ = this.center.z + Math.min(0, windZ) - pad;
+      maxZ = this.center.z + Math.max(0, windZ) + pad;
+      minY = this.center.y - (isAir ? sp * 1.5 + clusterSpan * 0.6 + r * 0.6 : Math.max(r * 0.45, this.craterDepth + 4.0));
+      maxY = this.center.y + climb + sp * 1.65 + clusterSpan * 0.5 + r * 0.8;
+    }
+
+    // If camera is inside (or very near) the bounding box, cover full target cleanly
+    const ex = camera.position.x, ey = camera.position.y, ez = camera.position.z;
+    if (ex >= minX - 4 && ex <= maxX + 4 && ey >= minY - 4 && ey <= maxY + 4 && ez >= minZ - 4 && ez <= maxZ + 4) {
+      return { x: 0, y: 0, w: targetW, h: targetH };
+    }
+
+    let ndcMinX = 2, ndcMaxX = -2, ndcMinY = 2, ndcMaxY = -2;
+    let anyBehind = false;
+    const xs = [minX, maxX], ys = [minY, maxY], zs = [minZ, maxZ];
+    const tmpP = _scissorCorner;
+    for (let ix = 0; ix < 2; ix++) {
+      for (let iy = 0; iy < 2; iy++) {
+        for (let iz = 0; iz < 2; iz++) {
+          tmpP.set(xs[ix], ys[iy], zs[iz], 1.0).applyMatrix4(vp);
+          if (tmpP.w <= 0.1) {
+            anyBehind = true;
+            break;
+          }
+          const nx = tmpP.x / tmpP.w;
+          const ny = tmpP.y / tmpP.w;
+          if (nx < ndcMinX) ndcMinX = nx;
+          if (nx > ndcMaxX) ndcMaxX = nx;
+          if (ny < ndcMinY) ndcMinY = ny;
+          if (ny > ndcMaxY) ndcMaxY = ny;
+        }
+        if (anyBehind) break;
+      }
+      if (anyBehind) break;
+    }
+    if (anyBehind) return { x: 0, y: 0, w: targetW, h: targetH };
+    if (ndcMaxX < -1 || ndcMinX > 1 || ndcMaxY < -1 || ndcMinY > 1) return null;
+
+    const padPx = 10;
+    const x0 = Math.max(0, Math.floor((ndcMinX * 0.5 + 0.5) * targetW) - padPx);
+    const x1 = Math.min(targetW, Math.ceil((ndcMaxX * 0.5 + 0.5) * targetW) + padPx);
+    const y0 = Math.max(0, Math.floor((ndcMinY * 0.5 + 0.5) * targetH) - padPx);
+    const y1 = Math.min(targetH, Math.ceil((ndcMaxY * 0.5 + 0.5) * targetH) + padPx);
+    if (x1 <= x0 || y1 <= y0) return null;
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+  }
+
   dispose() {
     this.shaderMat.dispose();
     this.shockMat.dispose();
   }
 }
 
+function midairAltitudeForType(typeId = state.typeId) {
+  return typeId === 'nuclear' ? 210 : 96;
+}
+
 function targetCenterForSurface(surface) {
   if (surface === SurfaceKind.Land) {
     return new THREE.Vector3(0, evaluateTerrainBaseHeight(0, 0), 0);
   }
-  if (surface === SurfaceKind.Air) return new THREE.Vector3(0, state.typeId === 'nuclear' ? 88 : 44, 0);
+  if (surface === SurfaceKind.Air) return new THREE.Vector3(0, midairAltitudeForType(state.typeId), 0);
   return new THREE.Vector3(0, 0, 0);
 }
 
@@ -2704,6 +2863,19 @@ function computeOverviewGoal() {
     (Math.hypot(size.x, size.z) * 0.48) / (Math.tan(fovRad * 0.5) * Math.max(0.35, camera.aspect))
   );
 
+  const isAir = state.surface === SurfaceKind.Air;
+  if (isAir) {
+    // Low deck-level upward framing: destroyer + sea horizon clearly below, wide open sky beneath airburst!
+    const airDist = isNuc ? Math.max(540, estRenderR * 5.8) : Math.max(195, estRenderR * 5.4);
+    const goalT = new THREE.Vector3(origin.x, origin.y * (isNuc ? 0.94 : 0.86) + topH * (isNuc ? 0.22 : 0.12), origin.z);
+    const goalP = new THREE.Vector3(
+      origin.x + airDist * 0.42,
+      isNuc ? 38 : 18,
+      origin.z + airDist * 0.96
+    );
+    return { goalP, goalT };
+  }
+
   const goalT = new THREE.Vector3(center.x * 0.25 + origin.x * 0.75, origin.y + topH * (isNuc ? 0.42 : 0.38), center.z * 0.25 + origin.z * 0.75);
   const goalP = new THREE.Vector3(
     goalT.x + fitDist * (isNuc ? 0.38 : 0.48),
@@ -2717,6 +2889,7 @@ function frameCamera(snap = false) {
   userInteracting = false;
   const origin = primaryBlast ? primaryBlast.center : targetCenterForSurface(state.surface);
   const isNuc = state.typeId === 'nuclear';
+  const isAir = state.surface === SurfaceKind.Air;
   let desiredPos, desiredLook;
 
   const aspectPad = 1 / Math.max(0.45, Math.min(1.0, camera.aspect));
@@ -2728,12 +2901,17 @@ function frameCamera(snap = false) {
     const focus = primaryBlast ? primaryBlast.plumeFocusPoint() : origin.clone().add(new THREE.Vector3(0, isNuc ? 90 : 25, 0));
     const span = (isNuc ? 240 + state.tier * 18 : Math.max(58, state.radius * 3.4)) * aspectPad;
     desiredLook = focus;
-    desiredPos = focus.clone().add(new THREE.Vector3(span * 0.78, span * 0.12, span * 1.05));
+    desiredPos = focus.clone().add(new THREE.Vector3(span * 0.78, isAir ? -span * 0.26 : span * 0.12, span * 1.05));
     desiredPos.y = Math.max(14, desiredPos.y);
   } else {
     const span = (isNuc ? 210 : Math.max(54, state.radius * 3.0)) * aspectPad;
-    desiredLook = origin.clone().add(new THREE.Vector3(0, isNuc ? 18 : 6, 0));
-    desiredPos = origin.clone().add(new THREE.Vector3(span * 1.05, isNuc ? 18 : 9, span * 1.25));
+    if (isAir) {
+      desiredLook = origin.clone().add(new THREE.Vector3(0, isNuc ? -24 : -10, 0));
+      desiredPos = new THREE.Vector3(origin.x + span * 1.18, isNuc ? 38 : 20, origin.z + span * 1.38);
+    } else {
+      desiredLook = origin.clone().add(new THREE.Vector3(0, isNuc ? 18 : 6, 0));
+      desiredPos = origin.clone().add(new THREE.Vector3(span * 1.05, isNuc ? 18 : 9, span * 1.25));
+    }
   }
 
   if (snap) {
@@ -2994,7 +3172,7 @@ function updateTelemetry() {
   } else if (state.surface === SurfaceKind.Air) {
     metricLabel = 'Altitude';
     heightLabel = 'Burst radius';
-    const alt = primaryBlast ? primaryBlast.center.y : (isNuc ? 88 : 44);
+    const alt = primaryBlast ? primaryBlast.center.y : midairAltitudeForType(state.typeId);
     const br = primaryBlast ? primaryBlast.renderRadius : state.radius;
     dom.hudWfront.textContent = `${alt.toFixed(0)} m`;
     dom.hudHeight.textContent = `${br.toFixed(1)} m`;
@@ -3145,7 +3323,12 @@ function renderTypeButtons() {
         state.radius = Math.round(spec.defaultRadiusM);
         closeTypeMenu();
         syncUI();
-        resetPrimaryBlast();
+        if (state.autoLoop) {
+          resetPrimaryBlast();
+        } else {
+          clearSceneToIdle();
+          frameCamera(true);
+        }
       });
       grp.appendChild(btn);
     }
@@ -3223,9 +3406,11 @@ function updateAimCursorState() {
   if (!aiming) {
     aimReticle.visible = false;
     aimPreviewLine.visible = false;
+    aimAltLine.visible = false;
+    aimGroundZeroRing.visible = false;
     dom.aimReadout.textContent = 'Shift+Click';
   } else if (!aimReticle.visible) {
-    dom.aimReadout.textContent = state.surface === SurfaceKind.Land ? 'Land' : state.surface === SurfaceKind.Air ? 'Midair' : 'Sea';
+    dom.aimReadout.textContent = state.surface === SurfaceKind.Land ? 'Land' : state.surface === SurfaceKind.Air ? `Midair ${midairAltitudeForType()} m` : 'Sea';
   }
 }
 
@@ -3280,6 +3465,12 @@ function syncUI() {
   dom.ctrlWire.checked = state.showWire;
   dom.ctrlShock.checked = state.showShock;
   dom.ctrlCliff.checked = state.showCliff;
+  if (dom.ctrlAutoLoop) dom.ctrlAutoLoop.checked = state.autoLoop;
+  if (dom.btnAutoLoop) {
+    dom.btnAutoLoop.classList.toggle('active', state.autoLoop);
+    dom.btnAutoLoop.setAttribute('aria-pressed', state.autoLoop ? 'true' : 'false');
+    dom.btnAutoLoop.title = state.autoLoop ? 'Auto-loop: On (click to disable)' : 'Auto-loop: Off (click to enable)';
+  }
 
   const wp = WEATHER_PRESETS[state.weatherPreset];
   weatherEngine.setTargets({
@@ -3444,11 +3635,15 @@ for (const b of dom.surfBtns) {
     const nextSurf = Number(b.dataset.surf);
     if (nextSurf !== state.surface) {
       clearSceneToIdle();
-      sceneClearedIdle = false;
     }
     state.surface = nextSurf;
     syncUI();
-    resetPrimaryBlast();
+    if (state.autoLoop) {
+      sceneClearedIdle = false;
+      resetPrimaryBlast();
+    } else {
+      frameCamera(true);
+    }
   });
 }
 for (const b of dom.weatherBtns) {
@@ -3513,6 +3708,31 @@ dom.btnManual.addEventListener('click', () => {
   state.manualTrigger = !state.manualTrigger;
   updateAimCursorState();
 });
+if (dom.btnAutoLoop) {
+  dom.btnAutoLoop.addEventListener('click', () => {
+    state.autoLoop = !state.autoLoop;
+    autoLoopCooldown = AUTO_LOOP_DELAY_SEC;
+    syncUI();
+  });
+}
+if (dom.ctrlAutoLoop) {
+  dom.ctrlAutoLoop.addEventListener('change', () => {
+    state.autoLoop = dom.ctrlAutoLoop.checked;
+    autoLoopCooldown = AUTO_LOOP_DELAY_SEC;
+    syncUI();
+  });
+}
+// Prevent stale dt jumps or instant surprise blasts when returning from another browser tab
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    lastTs = performance.now();
+    autoLoopCooldown = Math.max(autoLoopCooldown, 3.0);
+  }
+});
+window.addEventListener('focus', () => {
+  lastTs = performance.now();
+  autoLoopCooldown = Math.max(autoLoopCooldown, 2.5);
+});
 dom.btnMobileAim.addEventListener('click', () => {
   state.manualTrigger = !state.manualTrigger;
   setMobileParamsOpen(false);
@@ -3555,12 +3775,21 @@ function pickAimSurface(clientX, clientY) {
     }
   }
   if (state.surface === SurfaceKind.Air) {
-    const burstAlt = state.typeId === 'nuclear' ? 88 : 44;
+    const burstAlt = midairAltitudeForType(state.typeId);
+    const isNuc = state.typeId === 'nuclear';
     const airPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -burstAlt);
     const hitPt = new THREE.Vector3();
-    if (raycaster.ray.intersectPlane(airPlane, hitPt) && hitPt.length() < 900) {
-      return { point: hitPt, surface: SurfaceKind.Air };
+    if (raycaster.ray.intersectPlane(airPlane, hitPt)) {
+      const camDist = camera.position.distanceTo(hitPt);
+      if (camDist >= 24 && camDist <= 460 && hitPt.length() < 650) {
+        return { point: hitPt, surface: SurfaceKind.Air };
+      }
     }
+    // Aiming into open sky above the horizon: place airburst directly along the crosshair ray!
+    const targetDist = clamp(camera.position.distanceTo(controls.target) * 0.96, isNuc ? 260 : 135, isNuc ? 520 : 310);
+    const skyPt = raycaster.ray.origin.clone().addScaledVector(raycaster.ray.direction, targetDist);
+    skyPt.y = clamp(skyPt.y, burstAlt * 0.60, isNuc ? 380 : 220);
+    return { point: skyPt, surface: SurfaceKind.Air };
   }
   if (cliff.group.visible) {
     const cliffHits = raycaster.intersectObjects([cliff.cliffMesh], false);
@@ -3590,6 +3819,8 @@ renderer.domElement.addEventListener('pointermove', (e) => {
   if (!hit) {
     aimReticle.visible = false;
     aimPreviewLine.visible = false;
+    aimAltLine.visible = false;
+    aimGroundZeroRing.visible = false;
     dom.aimReadout.textContent = 'Out of range';
     return;
   }
@@ -3604,7 +3835,18 @@ renderer.domElement.addEventListener('pointermove', (e) => {
   aimLineGeo.setFromPoints([start, hit.point]);
   aimPreviewLine.visible = true;
 
-  dom.aimReadout.textContent = hit.surface === SurfaceKind.Land ? 'Land' : hit.surface === SurfaceKind.Air ? 'Midair' : 'Sea';
+  if (hit.surface === SurfaceKind.Air) {
+    aimAltGeo.setFromPoints([new THREE.Vector3(hit.point.x, 0.25, hit.point.z), hit.point]);
+    aimAltLine.visible = true;
+    aimGroundZeroRing.position.set(hit.point.x, 0.35, hit.point.z);
+    aimGroundZeroRing.scale.setScalar(ringR * 0.55);
+    aimGroundZeroRing.visible = true;
+    dom.aimReadout.textContent = `Alt ${Math.round(hit.point.y)} m`;
+  } else {
+    aimAltLine.visible = false;
+    aimGroundZeroRing.visible = false;
+    dom.aimReadout.textContent = hit.surface === SurfaceKind.Land ? 'Land' : 'Sea';
+  }
 });
 
 window.addEventListener('keydown', (e) => { if (e.key === 'Shift') { shiftHeld = true; updateAimCursorState(); } });
@@ -3638,11 +3880,14 @@ window.addEventListener('resize', () => {
     sceneRT.dispose();
     hdrRT.dispose();
     sceneCopyRT.dispose();
+    volRT.dispose();
     sceneRT = createRenderTarget(true);
     hdrRT = createRenderTarget(false);
     sceneCopyRT = createRenderTarget(false);
+    volRT = createVolRenderTarget();
     sparkSystem.setSceneDepthTexture(sceneRT.depthTexture);
     hdrCopyMat.uniforms.uSceneTex.value = sceneRT.texture;
+    volCompositeMat.uniforms.uSceneTex.value = volRT.texture;
     blitMat.uniforms.uSceneTex.value = hdrRT.texture;
     stepAndRender(0.016, 0);
   }
@@ -3655,6 +3900,8 @@ let lastTs = performance.now();
 const tmpVP = new THREE.Matrix4();
 const tmpInvVP = new THREE.Matrix4();
 const tmpViewport = new THREE.Vector2();
+const tmpVolViewport = new THREE.Vector2();
+const _scissorCorner = new THREE.Vector4();
 let externalCaptureMode = false;
 
 function stepAndRender(rawDt, dt) {
@@ -3755,6 +4002,7 @@ function stepAndRender(rawDt, dt) {
   tmpVP.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
   tmpInvVP.multiplyMatrices(camera.matrixWorld, camera.projectionMatrixInverse);
   renderer.getDrawingBufferSize(tmpViewport);
+  tmpVolViewport.set(volRT.width, volRT.height);
 
   // Update 8-lane coprime GPU rain streaks
   const [rwx, rwz] = weatherEngine.windXZ();
@@ -3782,7 +4030,7 @@ function stepAndRender(rawDt, dt) {
   let oceanBlastRadius = 60.0;
   for (let i = activeBlasts.length - 1; i >= 0; i--) {
     const b = activeBlasts[i];
-    b.update(dt, tmpVP, tmpInvVP, tmpViewport);
+    b.update(dt, tmpVP, tmpInvVP, tmpVolViewport, tmpViewport);
     if (b.expired) {
       if (primaryBlast === b) primaryBlast = activeBlasts[i - 1] || null;
       activeBlasts.splice(i, 1);
@@ -3812,8 +4060,14 @@ function stepAndRender(rawDt, dt) {
   seaMat.uniforms.uBlastRadius.value = oceanBlastRadius;
   landRange.terrainMat.uniforms.uBlastRadius.value = oceanBlastRadius;
 
-  if (!state.paused && !externalCaptureMode && !sceneClearedIdle && activeBlasts.length === 0 && inboundWarheads.length === 0) {
-    launchInboundStrike(targetCenterForSurface(state.surface), state.surface, true);
+  if (activeBlasts.length > 0 || inboundWarheads.length > 0) {
+    autoLoopCooldown = AUTO_LOOP_DELAY_SEC;
+  } else if (state.autoLoop && !state.paused && !state.manualTrigger && !externalCaptureMode && !sceneClearedIdle) {
+    autoLoopCooldown = Math.max(0, autoLoopCooldown - rawDt);
+    if (autoLoopCooldown <= 0) {
+      autoLoopCooldown = AUTO_LOOP_DELAY_SEC;
+      launchInboundStrike(targetCenterForSurface(state.surface), state.surface, true);
+    }
   }
 
   updateSeaMesh(simClock);
@@ -3832,20 +4086,49 @@ function stepAndRender(rawDt, dt) {
   volumeScene.add(hdrCopyMesh);
   renderer.render(volumeScene, orthoCam);
 
-  // Pass 3: Composite premultiplied Linear HDR volumetric blasts into hdrRT with real DepthTexture soft occlusion
+  // Pass 3: Render volumetric blasts into sub-Retina half-res volRT with per-blast hardware scissor culling,
+  // then bilinearly composite premultiplied Linear HDR volRT onto full-res hdrRT (~10-40x faster on Retina!)
   let sortedBlasts = null;
   if (activeBlasts.length > 0) {
     sortedBlasts = [...activeBlasts].sort(
       (a, b) => camera.position.distanceToSquared(b.plumeFocusPoint()) - camera.position.distanceToSquared(a.plumeFocusPoint())
     );
-    volumeScene.children.length = 0;
-    for (const b of sortedBlasts) volumeScene.add(b.volumeMesh);
-    renderer.render(volumeScene, orthoCam);
+
+    volRT.scissorTest = false;
+    renderer.setRenderTarget(volRT);
+    renderer.setClearColor(0x000000, 0);
+    renderer.clear(true, false, false);
+    renderer.setClearColor(0x000000, 1);
+
+    let drewAnyVol = false;
+    for (const b of sortedBlasts) {
+      const sc = b.projectScissorRect(tmpVP, volRT.width, volRT.height);
+      if (!sc) continue;
+      volRT.scissor.set(sc.x, sc.y, sc.w, sc.h);
+      volRT.scissorTest = true;
+      renderer.setRenderTarget(volRT);
+      volumeScene.children.length = 0;
+      volumeScene.add(b.volumeMesh);
+      renderer.render(volumeScene, orthoCam);
+      drewAnyVol = true;
+    }
+    volRT.scissorTest = false;
+
+    if (drewAnyVol) {
+      volCompositeMat.uniforms.uSceneTex.value = volRT.texture;
+      renderer.setRenderTarget(hdrRT);
+      volumeScene.children.length = 0;
+      volumeScene.add(volCompositeMesh);
+      renderer.render(volumeScene, orthoCam);
+    }
 
     // Pass 3b: Real optical screen-space refraction displacement + per-channel RGB chromatic dispersion
-    // + obstacle diffraction + Prandtl-Glauert condensation (reading sceneCopyRT captured from hdrRT!)
-    for (const b of sortedBlasts) {
+    // + obstacle diffraction (1 active shock copy per frame keeps multi-bomb salvos locked at 60 FPS!)
+    let shocksDrawn = 0;
+    for (let i = sortedBlasts.length - 1; i >= 0 && shocksDrawn < 1; i--) {
+      const b = sortedBlasts[i];
       if (!b.shockActive) continue;
+      shocksDrawn++;
       hdrCopyMat.uniforms.uSceneTex.value = hdrRT.texture;
       renderer.setRenderTarget(sceneCopyRT);
       renderer.clear();

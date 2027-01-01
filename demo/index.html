@@ -6,7 +6,7 @@
   <title>Shockwave — Interactive 3D Blast &amp; Wave Sandbox</title>
   <link rel="icon" type="image/png" sizes="64x64" href="./favicon.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
-  <link rel="stylesheet" href="./style.css?v=18" />
+  <link rel="stylesheet" href="./style.css?v=19" />
   <script type="importmap">
     {
       "imports": {
@@ -214,6 +214,10 @@
               <input id="ctrl-wire" type="checkbox" />
               <span class="toggle-ui"><span>Wireframe</span><span class="toggle-switch" aria-hidden="true"></span></span>
             </label>
+            <label class="toggle-tile">
+              <input id="ctrl-autoloop" type="checkbox" checked />
+              <span class="toggle-ui"><span>Auto-loop</span><span class="toggle-switch" aria-hidden="true"></span></span>
+            </label>
           </div>
         </div>
 
@@ -285,6 +289,12 @@
             </svg>
             <span id="fire-label">Aim</span>
           </button>
+          <button id="btn-autoloop" class="fire-toggle auto-toggle active" type="button" aria-pressed="true" title="Toggle automatic blast replay">
+            <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M12.75 8A4.75 4.75 0 1 1 11.2 4.48M12.75 2.75V5.25H10.25" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" />
+            </svg>
+            <span id="autoloop-label">Auto</span>
+          </button>
           <span id="aim-readout" class="aim-readout">Shift+Click</span>
         </div>
       </div>
@@ -338,6 +348,6 @@
     <div id="copy-toast" class="portal-toast glass" role="status" aria-live="polite" hidden>Copied C++20 snippet</div>
   </div>
 
-  <script type="module" src="./app.js?v=18"></script>
+  <script type="module" src="./app.js?v=19"></script>
 </body>
 </html>
