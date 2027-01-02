@@ -47,53 +47,65 @@ struct ExplosionSpec
     float tntEquivalentKg = 450.0f;
     float overpressureFactor = 1.0f;
     WaveCoupling waveCoupling = WaveCoupling::ImpactRipple;
+    float smokeStartSec = 0.0f;
+    float defaultMidairAltitudeM = 78.0f;
 };
 
-constexpr ExplosionSpec explosionSpec(ExplosionKind kind)
+[[nodiscard]] constexpr ExplosionSpec explosionSpec(ExplosionKind kind) noexcept
 {
     switch (kind) {
     case ExplosionKind::HighExplosive:
         return {ExplosionKind::HighExplosive, 1u, "he", "High Explosive",
-                12.0f, 0.84f, 4.6f, 11.4f, 0.42f, 2.15f, 2.5f, 18.0f, 450.0f, 1.0f, WaveCoupling::ImpactRipple};
+                12.0f, 0.84f, 4.6f, 11.4f, 0.42f, 2.15f, 2.5f, 18.0f, 450.0f, 1.0f, WaveCoupling::ImpactRipple,
+                0.05f, 78.0f};
     case ExplosionKind::Cluster:
         return {ExplosionKind::Cluster, 2u, "cluster", "Cluster Submunition",
-                8.5f, 0.56f, 2.8f, 8.1f, 0.34f, 2.15f, 2.0f, 15.0f, 18.0f, 1.0f, WaveCoupling::ImpactRipple};
+                8.5f, 0.56f, 2.8f, 8.1f, 0.34f, 2.15f, 2.0f, 15.0f, 18.0f, 1.0f, WaveCoupling::ImpactRipple,
+                0.04f, 78.0f};
     case ExplosionKind::Incendiary:
         return {ExplosionKind::Incendiary, 4u, "incendiary", "Incendiary / Thermal",
-                16.5f, 2.45f, 7.2f, 15.8f, 0.38f, 2.15f, 2.5f, 15.4f, 280.0f, 0.88f, WaveCoupling::ImpactRipple};
+                16.5f, 2.45f, 7.2f, 15.8f, 0.38f, 2.15f, 2.5f, 15.4f, 280.0f, 0.88f, WaveCoupling::ImpactRipple,
+                0.06f, 78.0f};
     case ExplosionKind::Thermobaric:
         return {ExplosionKind::Thermobaric, storm::ship::phonk::thermobaricWarhead, "thermobaric", "Thermobaric Fuel-Air",
-                14.0f, 1.35f, 5.8f, 13.4f, 0.56f, 2.85f, 3.2f, 27.3f, 750.0f, 1.28f, WaveCoupling::ImpactRipple};
+                14.0f, 1.35f, 5.8f, 13.4f, 0.56f, 2.85f, 3.2f, 27.3f, 750.0f, 1.28f, WaveCoupling::ImpactRipple,
+                0.08f, 78.0f};
     case ExplosionKind::FocusedJet:
         return {ExplosionKind::FocusedJet, storm::ship::phonk::tandemWarhead, "focused_jet", "Tandem Shaped-Charge Jet",
-                12.0f, 0.62f, 3.2f, 8.2f, 0.28f, 2.85f, 2.6f, 14.0f, 160.0f, 1.30f, WaveCoupling::ImpactRipple};
+                12.0f, 0.62f, 3.2f, 8.2f, 0.28f, 2.85f, 2.6f, 14.0f, 160.0f, 1.30f, WaveCoupling::ImpactRipple,
+                0.05f, 78.0f};
     case ExplosionKind::FocusedContact:
         return {ExplosionKind::FocusedContact, storm::focused_contact_art::style, "focused_contact", "Focused Contact Glint",
                 storm::focused_contact_art::lifetime, storm::focused_contact_art::lifetime, 0.0f, 0.0f, 0.0f, 0.0f,
-                1.0f, storm::focused_contact_art::extent, 0.0f, 1.0f, WaveCoupling::None};
+                1.0f, storm::focused_contact_art::extent, 0.0f, 1.0f, WaveCoupling::None,
+                0.0f, 78.0f};
     case ExplosionKind::Nuclear:
         return {ExplosionKind::Nuclear, 100u, "nuclear", "Nuclear Detonation",
-                9.0f, 4.2f, 6.0f, 9.0f, 8.0f, 1.0f, 1.0f, 220.0f, 15000000.0f, 1.0f, WaveCoupling::NuclearWaveTrain};
+                9.0f, 4.2f, 6.0f, 9.0f, 8.0f, 1.0f, 1.0f, 220.0f, 15000000.0f, 1.0f, WaveCoupling::NuclearWaveTrain,
+                0.0f, 120.0f};
     }
     return explosionSpec(ExplosionKind::HighExplosive);
 }
 
-constexpr float explosionLifetimeSeconds(uint32_t warheadWireId)
+[[nodiscard]] constexpr float explosionLifetimeSeconds(uint32_t warheadWireId) noexcept
 {
     if (warheadWireId == storm::focused_contact_art::style) return storm::focused_contact_art::lifetime;
     if (warheadWireId == 2u) return 8.5f;
     if (warheadWireId == 4u) return 16.5f;
     if (warheadWireId == storm::ship::phonk::thermobaricWarhead) return 14.0f;
+    if (warheadWireId == storm::ship::phonk::tandemWarhead) return 12.0f;
+    if (warheadWireId == 100u) return 9.0f;
     return 12.0f;
 }
 
 // Hopkinson-Cranz cube-root blast scaling normalized against a 450 kg TNT HE reference charge.
-inline float cubeRootBlastRadius(float baseRadiusM, float tntEquivalentKg, float referenceKg = 450.0f,
-                                 float overpressureFactor = 1.0f)
+[[nodiscard]] inline float cubeRootBlastRadius(float baseRadiusM, float tntEquivalentKg, float referenceKg = 450.0f,
+                                               float overpressureFactor = 1.0f) noexcept
 {
     if (!std::isfinite(baseRadiusM) || baseRadiusM <= 0.0f) return 0.0f;
     if (!std::isfinite(tntEquivalentKg) || tntEquivalentKg <= 0.0f) return 0.0f;
     if (!std::isfinite(referenceKg) || referenceKg <= 0.0f) return baseRadiusM;
+    if (!std::isfinite(overpressureFactor)) overpressureFactor = 1.0f;
     const float cubeScale = std::cbrtf(tntEquivalentKg / referenceKg);
     return baseRadiusM * cubeScale * std::max(0.1f, overpressureFactor);
 }
@@ -109,10 +121,13 @@ struct NuclearExplosionState
     float refractionWeight = 0.0f;
     float stemRiseRatio = 0.0f;
     float capRadiusRatio = 0.0f;
+    float bandWidthM = 8.0f;
+    float opticsLifeSec = 8.0f;
 };
 
 // Evaluates nuclear blast geometry and atmospheric shockwave progression aligned with phonkNuclearMSL.
-inline NuclearExplosionState evaluateNuclearState(uint32_t tier, float ageSeconds, SurfaceKind surface = SurfaceKind::Sea)
+[[nodiscard]] inline NuclearExplosionState evaluateNuclearState(uint32_t tier, float ageSeconds,
+                                                                SurfaceKind surface = SurfaceKind::Sea) noexcept
 {
     tier = std::clamp(tier, 1u, 10u);
     const float t = float(tier);
@@ -137,6 +152,8 @@ inline NuclearExplosionState evaluateNuclearState(uint32_t tier, float ageSecond
     const float rise = 1.0f - std::pow(1.0f - u, 1.8f);
     out.stemRiseRatio = 0.25f + 2.35f * rise;
     out.capRadiusRatio = 0.38f + 0.95f * std::sqrt(std::min(1.0f, u * 2.2f));
+    out.bandWidthM = 8.0f + std::min(age, 8.0f) * 2.5f;
+    out.opticsLifeSec = opticsLife;
     return out;
 }
 } // namespace shockwave

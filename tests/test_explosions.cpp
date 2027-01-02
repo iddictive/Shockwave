@@ -1,14 +1,49 @@
 #include <shockwave/shockwave.hpp>
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <cstdio>
+#include <limits>
+#include <map>
+#include <memory>
+#include <string>
 #include <vector>
 
 namespace {
 
+struct MockAttributes {
+    std::map<std::string, uint32_t> dwords;
+    std::map<std::string, float> floats;
+    std::map<std::string, std::unique_ptr<MockAttributes>> children;
+
+    void SetAttributeUseDword(const char *k, uint32_t v) { dwords[k] = v; }
+    void SetAttributeUseFloat(const char *k, float v) { floats[k] = v; }
+
+    uint32_t GetAttributeAsDword(const char *k, uint32_t def = 0u) const {
+        const auto it = dwords.find(k);
+        return it != dwords.end() ? it->second : def;
+    }
+
+    float GetAttributeAsFloat(const char *k, float def = 0.0f) const {
+        const auto it = floats.find(k);
+        return it != floats.end() ? it->second : def;
+    }
+
+    MockAttributes *VerifyAttributeClass(const char *k) {
+        auto &ptr = children[k];
+        if (!ptr) ptr = std::make_unique<MockAttributes>();
+        return ptr.get();
+    }
+
+    const MockAttributes *GetAttributeClass(const char *k) const {
+        const auto it = children.find(k);
+        return it != children.end() ? it->second.get() : nullptr;
+    }
+};
+
 void testNuclearWaveKinematicsAndSlopes()
 {
-    SeaNuclearWave wave{};
+    shockwave::SeaNuclearWave wave{};
     wave.x = 25.0f;
     wave.z = -15.0f;
     wave.active = true;
@@ -18,7 +53,7 @@ void testNuclearWaveKinematicsAndSlopes()
     wave.Advance(0.12f);
     assert(wave.active);
     assert(wave.craterAmplitude > 8.0f);
-    const auto centerSample = EvaluateSeaNuclearWave(wave, wave.x, wave.z);
+    const auto centerSample = shockwave::EvaluateSeaNuclearWave(wave, wave.x, wave.z);
     assert(centerSample.height < -4.0f);
     assert(centerSample.foam > 0.5f);
 
@@ -43,15 +78,26 @@ void testNuclearWaveKinematicsAndSlopes()
         const float fdX = (sxPlus.height - sxMinus.height) / (2.0f * eps);
         const float fdZ = (szPlus.height - szMinus.height) / (2.0f * eps);
         assert(std::isfinite(s.height) && std::isfinite(s.slopeX) && std::isfinite(s.slopeZ));
+        assert(std::isfinite(s.dx) && std::isfinite(s.dz));
         assert(std::fabs(s.slopeX - fdX) < 0.03f);
         assert(std::fabs(s.slopeZ - fdZ) < 0.03f);
     }
+
+    // Retiring decay smoothly zeros amplitude and deactivates after retirementTime
+    SeaNuclearWave retiringWave = wave;
+    retiringWave.retiring = true;
+    retiringWave.retirementRemaining = SeaNuclearWave::retirementTime;
+    const float ampBeforeRetire = retiringWave.amplitude;
+    retiringWave.Advance(1.0f);
+    assert(retiringWave.active && retiringWave.amplitude < ampBeforeRetire * 0.75f);
+    retiringWave.Advance(2.0f);
+    assert(!retiringWave.active && retiringWave.amplitude == 0.0f);
 
     // Advance past total lifetime -> cleanly deactivated
     wave.Advance(wave.Lifetime());
     assert(!wave.active);
     const auto expired = EvaluateSeaNuclearWave(wave, wave.x, wave.z);
-    assert(expired.height == 0.0f && expired.foam == 0.0f);
+    assert(expired.height == 0.0f && expired.foam == 0.0f && expired.dx == 0.0f && expired.dz == 0.0f);
 }
 
 void testNuclearWaveAccumulatorSaturation()
@@ -67,7 +113,7 @@ void testNuclearWaveAccumulatorSaturation()
         waves.push_back(w);
     }
     const auto combined = shockwave::EvaluateSeaNuclearWaveField(waves, 10.0f, 0.0f);
-    assert(std::isfinite(combined.height));
+    assert(std::isfinite(combined.height) && std::isfinite(combined.dx) && std::isfinite(combined.dz));
     assert(std::fabs(combined.height) <= 22.0f + 1e-4f);
     const float slopeMag = std::hypot(combined.slopeX, combined.slopeZ);
     assert(slopeMag <= 0.55f + 1e-4f);
@@ -75,7 +121,11 @@ void testNuclearWaveAccumulatorSaturation()
 
 void testImpactWaveRingAndSlopes()
 {
-    SeaImpactWaves impacts;
+    static_assert(shockwave::SeaImpactWaves::capacity == 8);
+    static_assert(shockwave::SeaImpactWaves::speed == 11.0f);
+    static_assert(shockwave::SeaImpactWaves::lifetime == 6.0f);
+
+    shockwave::SeaImpactWaves impacts;
     assert(!impacts.Active());
     // Capacity is 8; hits beyond capacity are ignored gracefully, and close simultaneous hits coalesce
     impacts.Start(0.0f, 0.0f, 18.0f);
@@ -88,13 +138,31 @@ void testImpactWaveRingAndSlopes()
 
     impacts.Advance(1.2f);
     // Wave #0 was coalesced with 36m radius -> scale = sqrt(2), spatialScale = 2^(1/4)
-    const float r7 = 1.2f * 11.0f; // waves at x=100..700 use r=18m -> spatialScale=1
+    const float r7 = 1.2f * SeaImpactWaves::speed; // waves at x=100..700 use r=18m -> spatialScale=1
     const auto sample = impacts.Evaluate(700.0f + r7, 0.0f);
     assert(sample.height > 0.25f);
+    assert(sample.foam > 0.0f && sample.foam <= 0.95f);
     constexpr float eps = 0.02f;
     const float hPlus = impacts.Evaluate(700.0f + r7 + eps, 0.0f).height;
     const float hMinus = impacts.Evaluate(700.0f + r7 - eps, 0.0f).height;
     assert(std::fabs(sample.slopeX - (hPlus - hMinus) / (2.0f * eps)) < 0.02f);
+
+    // Zero-distance guard never divides by zero
+    SeaImpactWaves originWave;
+    originWave.Start(0.0f, 0.0f, 18.0f);
+    originWave.Advance(0.05f);
+    const auto atOrigin = originWave.Evaluate(0.0f, 0.0f);
+    assert(std::isfinite(atOrigin.height) && std::isfinite(atOrigin.slopeX) && std::isfinite(atOrigin.slopeZ));
+
+    // strengthMultiplier scales wave height cleanly
+    SeaImpactWaves weakW, strongW;
+    weakW.Start(0.0f, 0.0f, 18.0f, 0.5f);
+    strongW.Start(0.0f, 0.0f, 18.0f, 2.0f);
+    weakW.Advance(1.0f);
+    strongW.Advance(1.0f);
+    const float hWeak = weakW.Evaluate(SeaImpactWaves::speed * std::sqrt(0.5f), 0.0f).height;
+    const float hStrong = strongW.Evaluate(SeaImpactWaves::speed * std::sqrt(2.0f), 0.0f).height;
+    assert(hStrong > hWeak * 2.0f);
 
     // Wave #8 (x=800) exceeded capacity=8 and was safely ignored without popping #0
     const auto ignored = impacts.Evaluate(800.0f + r7, 0.0f);
@@ -102,6 +170,27 @@ void testImpactWaveRingAndSlopes()
 
     impacts.Advance(6.0f);
     assert(!impacts.Active());
+}
+
+void testFocusedContactArt()
+{
+    static_assert(shockwave::focused_contact_art::style == storm::focused_contact_art::style);
+    static_assert(shockwave::focused_contact_art::style == 11u);
+    static_assert(shockwave::focused_contact_art::lifetime == 0.22f);
+    static_assert(shockwave::focused_contact_art::extent == 11.0f);
+
+    assert(shockwave::focused_contact_art::drawFlightMesh(false, 0u));
+    assert(shockwave::focused_contact_art::drawFlightMesh(false, 3u));
+    assert(shockwave::focused_contact_art::drawFlightMesh(true, 0u));
+    assert(!shockwave::focused_contact_art::drawFlightMesh(true, 1u));
+
+    assert(!shockwave::focused_contact_art::useCue(false, false, true, false, false, 0u));
+    assert(!shockwave::focused_contact_art::useCue(true, true, true, false, false, 0u));
+    assert(shockwave::focused_contact_art::useCue(true, false, true, false, false, 0u));
+    assert(!shockwave::focused_contact_art::useCue(true, false, true, true, false, 0u));
+    assert(!shockwave::focused_contact_art::useCue(true, false, false, false, false, 0u));
+    assert(shockwave::focused_contact_art::useCue(true, false, false, true, true, 0u));
+    assert(!shockwave::focused_contact_art::useCue(true, false, true, false, true, 1u));
 }
 
 void testWarheadPhasesAndExplosionSpecs()
@@ -126,26 +215,35 @@ void testWarheadPhasesAndExplosionSpecs()
     assert(!pLate.visible && mLate.visible && std::fabs(mLate.radiusScale - 1.0f) < 1e-4f);
 
     using namespace shockwave;
+    static_assert(explosionLifetimeSeconds(100u) == 9.0f);
+    static_assert(explosionLifetimeSeconds(7u) == 12.0f);
+    static_assert(explosionSpec(ExplosionKind::Nuclear).defaultMidairAltitudeM == 120.0f);
+    static_assert(explosionSpec(ExplosionKind::HighExplosive).defaultMidairAltitudeM == 78.0f);
+
     for (ExplosionKind k : {ExplosionKind::HighExplosive, ExplosionKind::Cluster, ExplosionKind::Incendiary,
                             ExplosionKind::Thermobaric, ExplosionKind::FocusedJet,
                             ExplosionKind::FocusedContact, ExplosionKind::Nuclear}) {
         const auto spec = explosionSpec(k);
         assert(spec.lifetimeSec > 0.0f);
         assert(spec.defaultRadiusM > 0.0f);
-        if (k != ExplosionKind::Nuclear && k != ExplosionKind::FocusedJet) {
-            assert(std::fabs(explosionLifetimeSeconds(spec.wireId) - spec.lifetimeSec) < 1e-4f);
-        }
+        assert(spec.smokeStartSec >= 0.0f);
+        assert(spec.defaultMidairAltitudeM >= 78.0f);
+        assert(std::fabs(explosionLifetimeSeconds(spec.wireId) - spec.lifetimeSec) < 1e-4f);
     }
 
     float prevRadius = 0.0f;
     float prevShock = 0.0f;
     for (uint32_t tier = 1; tier <= 10; ++tier) {
-        const auto s = evaluateNuclearState(tier, 1.0f, SurfaceKind::Sea);
-        assert(s.radiusM > prevRadius);
-        assert(s.visibleShockRadiusM > prevShock);
-        assert(s.refractionWeight > 0.5f);
-        prevRadius = s.radiusM;
-        prevShock = s.visibleShockRadiusM;
+        const auto sSea = evaluateNuclearState(tier, 1.0f, SurfaceKind::Sea);
+        const auto sLand = evaluateNuclearState(tier, 1.0f, SurfaceKind::Land);
+        assert(sSea.radiusM > prevRadius);
+        assert(sSea.visibleShockRadiusM > prevShock);
+        assert(sSea.refractionWeight > 0.5f);
+        assert(std::fabs(sSea.bandWidthM - 10.5f) < 1e-4f);
+        assert(std::fabs(sSea.opticsLifeSec - 8.0f) < 1e-4f);
+        assert(std::fabs(sLand.opticsLifeSec - 5.5f) < 1e-4f);
+        prevRadius = sSea.radiusM;
+        prevShock = sSea.visibleShockRadiusM;
     }
     assert(cubeRootBlastRadius(18.0f, 750.0f, 450.0f, 1.28f) > 25.0f);
 }
@@ -177,6 +275,31 @@ void testWeatherEngineAndOrography()
     assert(stormSample.rain > 0.4f && stormSample.storm > 0.3f && stormSample.speed >= 0.5f && stormSample.speed <= 40.0f);
     assert(eng.seaSwellState() > 0.0f);
 
+    // Save/load round-trip must persist Conditions::mist on from, to, and current
+    eng.from.mist = 0.33f;
+    eng.to.mist = 0.61f;
+    eng.current.mist = 0.78f;
+    MockAttributes saved;
+    eng.save(&saved);
+    Engine restored;
+    assert(restored.load(&saved));
+    assert(std::fabs(restored.from.mist - 0.33f) < 1e-5f);
+    assert(std::fabs(restored.to.mist - 0.61f) < 1e-5f);
+    assert(std::fabs(restored.current.mist - 0.78f) < 1e-5f);
+    assert(restored.seed == eng.seed && restored.climateSeed == eng.climateSeed);
+
+    // Huge hours must be bounded and remain finite without hanging
+    restored.advanceFront(1.0e9f);
+    restored.advanceHours(1.0e9f);
+    const auto bounded = restored.local();
+    assert(std::isfinite(bounded.coverage) && std::isfinite(bounded.speed) && std::isfinite(bounded.mist));
+
+    // Zero seed must self-heal inside random()
+    restored.seed = 0u;
+    const float r0 = restored.random();
+    const float r1 = restored.random();
+    assert(restored.seed != 0u && std::isfinite(r0) && std::isfinite(r1) && r0 != r1);
+
     // Orography: windward uplift vs leeward shelter
     const auto oro = evaluateOrography(95.0f, 608.0f, -1.0f, 0.0f);
     assert(oro.windwardUplift >= 0.0f && oro.leeShelter >= 0.0f);
@@ -190,7 +313,7 @@ void testRainFieldWrappingAndLayout()
     static_assert(sizeof(Draw) == 336);
     Field field;
     field.advance(500u, 14.0f, -6.0f);
-    const Draw d1 = field.draw(0.0f, 10.0f, 0.0f, 14.0f, -6.0f);
+    Draw d1 = field.draw(0.0f, 10.0f, 0.0f, 14.0f, -6.0f);
     for (unsigned i = 0; i < 8; ++i) {
         assert(d1.lanes[i].shift[0] >= 0.0f && d1.lanes[i].shift[0] <= 1.0f);
         assert(d1.lanes[i].shift[1] >= 0.0f && d1.lanes[i].shift[1] <= 1.0f);
@@ -198,6 +321,13 @@ void testRainFieldWrappingAndLayout()
         assert(d1.lanes[i].shift[3] == Field::spanXZ[i]);
         assert(d1.lanes[i].velocity[1] < 0.0f);
     }
+    setRoofOcclusion(d1, 12.0f, -8.0f, 200.0f, 24.0f, 35.0f);
+    assert(std::fabs(d1.roofBounds[0] - 12.0f) < 1e-5f);
+    assert(std::fabs(d1.roofBounds[1] + 8.0f) < 1e-5f);
+    assert(std::fabs(d1.roofBounds[2] - 0.005f) < 1e-6f);
+    assert(std::fabs(d1.roofBounds[3] - 24.0f) < 1e-5f);
+    assert(std::fabs(d1.roofEye[3] - 35.0f) < 1e-5f);
+
     // Camera jump by huge offset must remain wrapped in [0, 1]
     const Draw dFar = field.draw(12345.6f, 99.0f, -9876.5f, 14.0f, -6.0f);
     for (unsigned i = 0; i < 8; ++i) {
@@ -276,7 +406,7 @@ void testSeaInteractionUnifiedField()
     const auto prRim = evaluatePressureWaterResponse(0.0f, 0.0f, 100.0f, 18.0f, 1.0f, 112.0f, 0.0f);
     assert(prRim.foam > 0.3f);
 
-    // 5. Combined unified surface + hull buoyancy
+    // 5. Combined unified surface + 5-point center-weighted hull buoyancy
     std::vector<SeaNuclearWave> nw(1);
     nw[0].x = 0.0f;
     nw[0].z = 0.0f;
@@ -295,17 +425,81 @@ void testSeaInteractionUnifiedField()
         48.0f, 0.0f, 0.4f);
     assert(std::isfinite(pose.heaveY) && std::isfinite(pose.pitchRad) && std::isfinite(pose.rollRad));
     assert(std::fabs(pose.pitchRad) <= 0.34f && std::fabs(pose.rollRad) <= 0.32f);
+
+    // Verify 5-point center-weighted buoyancy gives midship weight 2/6
+    const auto weighted = sampleHullBuoyancy(
+        [](float qx, float qz) {
+            SeaSurfaceSample s{};
+            s.dy = (std::fabs(qx) < 1e-3f && std::fabs(qz) < 1e-3f) ? 3.0f : 0.0f;
+            return s;
+        },
+        0.0f, 0.0f, 0.0f, 22.0f, 6.0f, 0.0f);
+    assert(std::fabs(weighted.heaveY - 1.0f) < 1e-5f);
+}
+
+void testSeaWaveDiffraction()
+{
+    using namespace shockwave;
+    using namespace shockwave::sea;
+
+    const ObstacleObb cliff{60.0f, 10.0f, 0.0f, 0.0f, 12.0f, 16.0f, 24.0f, 1u, 0.42f};
+    // Windward face of basalt cliff: ~1.8x wave height amplification + breaking surf boost
+    const auto windward = evaluateSeaWaveDiffraction(47.5f, 0.0f, 0.0f, 0.0f, 48.5f, 40.0f, &cliff, 1);
+    assert(windward.amplitudeScale >= 1.70f && windward.amplitudeScale <= 1.85f);
+    assert(windward.surfBoost > 1.2f && windward.lagMeters == 0.0f && windward.wakeShelter == 0.0f);
+
+    // Immediate leeward wake behind cliff: attenuated 0.30..0.55x + significant lateral detour lag
+    const auto nearWake = evaluateSeaWaveDiffraction(76.0f, 0.0f, 0.0f, 0.0f, 80.0f, 40.0f, &cliff, 1);
+    assert(nearWake.amplitudeScale >= 0.28f && nearWake.amplitudeScale <= 0.56f);
+    assert(nearWake.lagMeters > 10.0f && nearWake.wakeShelter > 0.40f);
+
+    // Far downstream behind cliff: wave bends inward & reconnects smoothly
+    const auto farWake = evaluateSeaWaveDiffraction(260.0f, 0.0f, 0.0f, 0.0f, 260.0f, 40.0f, &cliff, 1);
+    assert(farWake.amplitudeScale > nearWake.amplitudeScale + 0.15f);
+    assert(farWake.lagMeters < nearWake.lagMeters);
+
+    // Unobstructed open sea to the side of the headland
+    const auto openSea = evaluateSeaWaveDiffraction(60.0f, 80.0f, 0.0f, 0.0f, 100.0f, 40.0f, &cliff, 1);
+    assert(std::fabs(openSea.amplitudeScale - 1.0f) < 1e-4f && openSea.lagMeters == 0.0f);
+
+    // Inside solid cliff rock -> zero wave amplitude
+    const auto inside = evaluateSeaWaveDiffraction(60.0f, 0.0f, 0.0f, 0.0f, 60.0f, 40.0f, &cliff, 1);
+    assert(inside.amplitudeScale == 0.0f && inside.wakeShelter == 1.0f);
+
+    // Ship hull OBB leeward shelter
+    const ObstacleObb hull{45.0f, 1.5f, 0.0f, 0.35f, 6.2f, 5.5f, 41.0f, 2u, 0.68f};
+    const auto hullLee = evaluateSeaWaveDiffraction(62.0f, 0.0f, 0.0f, 0.0f, 65.0f, 32.0f, &hull, 1);
+    assert(hullLee.amplitudeScale < 0.85f && hullLee.lagMeters > 0.0f && hullLee.wakeShelter > 0.15f);
 }
 
 void testSmokePlumeDescriptors()
 {
     using namespace shockwave::smoke;
-    static_assert(NuclearCrownSpec::raymarchSteps == 104);
+    static_assert(NuclearCrownSpec::raymarchSteps == 96);
+    static_assert(NuclearCrownSpec::metalRaymarchSteps == 72);
     static_assert(NuclearCrownSpec::noiseGridSize == 64);
-    static_assert(NuclearCrownSpec::boxMax.y == 4.40f);
+    static_assert(NuclearCrownSpec::sunShadowTaps == 2);
+    static_assert(NuclearCrownSpec::boxMax.y == 6.40f);
+    static_assert(NuclearCrownSpec::disperseStartSec == 5.0f);
+    static_assert(NuclearCrownSpec::disperseEndSec == 9.5f);
+    static_assert(NuclearCrownSpec::maxLifetimeSec == 9.8f);
+
+    // Verify locked stratified Nuclear climb parity
+    const float h1 = NuclearCrownSpec::stemHeight(1.0f);
+    const float expectedH1 = 0.24f + 0.92f * std::pow(1.0f, 0.62f) / (1.0f + 0.12f * 1.0f);
+    assert(std::fabs(h1 - expectedH1) < 1e-5f);
+    const float h4 = NuclearCrownSpec::stemHeight(4.0f);
+    const float expectedH4 = 0.24f + 0.92f * std::pow(4.0f, 0.62f) / (1.0f + 0.12f * 4.0f);
+    assert(std::fabs(h4 - expectedH4) < 1e-5f);
+    assert(h4 > h1 && NuclearCrownSpec::capSpread(4.0f) > NuclearCrownSpec::capSpread(1.0f));
+
     assert(NuclearCrownSpec::fitsCeiling(0.5f));
     assert(NuclearCrownSpec::fitsCeiling(4.0f));
-    assert(NuclearCrownSpec::fitsCeiling(8.9f));
+    assert(NuclearCrownSpec::fitsCeiling(9.8f));
+
+    // smooth01 zero-denom safety
+    assert(smooth01(1.0f, 1.0f, 0.5f) == 0.0f);
+    assert(smooth01(1.0f, 1.0f, 1.5f) == 1.0f);
 
     const SmokeFlowDescriptor flow{};
     assert(flow.unpackedBytes == 163840);
@@ -333,7 +527,7 @@ void testLandTerrainAndNormals()
         assert(std::fabs(nx) < 1e-5f && std::fabs(ny - 1.0f) < 1e-5f && std::fabs(nz) < 1e-5f);
     }
 
-    // Rolling plain and perimeter volcanic ridges: finite height and accurate unit normal
+    // Rolling plain and smooth C-infinity perimeter volcanic ridges: finite height and accurate unit normal
     constexpr float eps = 0.6f;
     for (auto pt : std::array<std::pair<float, float>, 4>{{{80.0f, 20.0f}, {-95.0f, 60.0f}, {-220.0f, -180.0f}, {260.0f, -150.0f}}}) {
         const float h = evaluateTerrainBaseHeight(pt.first, pt.second);
@@ -349,6 +543,15 @@ void testLandTerrainAndNormals()
         assert(std::fabs(nz + dhz * invL) < 1e-4f);
     }
 
+    // Verify C-infinity ridge crest smoothness where sin(x*0.018 + z*0.011 + 0.6) == 0 (no C0 cusp!)
+    // Solve x*0.018 + (-240)*0.011 + 0.6 = 0 => x = 113.3333f
+    const float cx = (240.0f * 0.011f - 0.6f) / 0.018f;
+    const float cz = -240.0f;
+    constexpr float hStep = 0.05f;
+    const float dLeft = (evaluateTerrainBaseHeight(cx, cz) - evaluateTerrainBaseHeight(cx - hStep, cz)) / hStep;
+    const float dRight = (evaluateTerrainBaseHeight(cx + hStep, cz) - evaluateTerrainBaseHeight(cx, cz)) / hStep;
+    assert(std::fabs(dRight - dLeft) < 0.05f); // C0 abs cusp would have a large discontinuous slope jump!
+
     // Front sea-facing corridor (ang = 0.55 + pi/2) averages lower than opposite back ridges
     const float angFront = 0.55f + 1.5707963f;
     const float angBack = 0.55f - 1.5707963f;
@@ -358,7 +561,8 @@ void testLandTerrainAndNormals()
         sumFront += evaluateTerrainBaseHeight(std::cos(angFront) * r, std::sin(angFront) * r);
         sumBack += evaluateTerrainBaseHeight(std::cos(angBack) * r, std::sin(angBack) * r);
     }
-    assert(sumBack / 9.0f > sumFront / 9.0f + 2.0f);
+    assert(sumBack / 9.0f > sumFront / 9.0f + 1.5f);
+    assert(sumBack > sumFront * 1.8f);
 }
 
 void testLandCraterFieldLifecycleAndSlopes()
@@ -389,23 +593,28 @@ void testLandCraterFieldLifecycleAndSlopes()
     assert(onRim.dy > 0.2f);
     assert(onRim.rimMask > 0.5f);
 
-    // Analytical radial slope matches radial finite difference tightly; full 2D gradient includes
-    // slight azimuthal wave asymmetry term omitted in land_interaction.hpp (~0.03 at rim flank).
-    constexpr float eps = 0.05f;
-    for (float frac : {0.35f, 0.72f, 1.08f, 1.35f}) {
-        const float ux = 0.8f, uz = 0.6f;
-        const float px = 10.0f + rApp * frac * ux;
-        const float pz = -5.0f + rApp * frac * uz;
-        const auto s = field.evaluate(px, pz);
-        const float fdx = (field.evaluate(px + eps, pz).dy - field.evaluate(px - eps, pz).dy) / (2.0f * eps);
-        const float fdz = (field.evaluate(px, pz + eps).dy - field.evaluate(px, pz - eps).dy) / (2.0f * eps);
-        const float sRad = s.slopeX * ux + s.slopeZ * uz;
-        const float fdRad = fdx * ux + fdz * uz;
-        assert(std::isfinite(s.slopeX) && std::isfinite(s.slopeZ));
-        assert(std::fabs(sRad - fdRad) < 0.01f);
-        assert(std::fabs(s.slopeX - fdx) < 0.05f);
-        assert(std::fabs(s.slopeZ - fdz) < 0.05f);
+    // Exact 2D azimuthal + radial gradient must match central finite differences < 0.005 everywhere!
+    constexpr float eps = 0.02f;
+    for (float angle : {0.0f, 0.6435f, 1.35f, 2.41f, 4.12f}) {
+        const float ux = std::cos(angle), uz = std::sin(angle);
+        for (float frac : {0.35f, 0.72f, 1.08f, 1.35f}) {
+            const float px = 10.0f + rApp * frac * ux;
+            const float pz = -5.0f + rApp * frac * uz;
+            const auto s = field.evaluate(px, pz);
+            const float fdx = (field.evaluate(px + eps, pz).dy - field.evaluate(px - eps, pz).dy) / (2.0f * eps);
+            const float fdz = (field.evaluate(px, pz + eps).dy - field.evaluate(px, pz - eps).dy) / (2.0f * eps);
+            assert(std::isfinite(s.slopeX) && std::isfinite(s.slopeZ));
+            assert(std::fabs(s.slopeX - fdx) < 0.005f);
+            assert(std::fabs(s.slopeZ - fdz) < 0.005f);
+        }
     }
+
+    // Unified terrain + crater query & cross-section helper
+    const auto surf = evaluateTerrainWithCraters(10.0f, -5.0f, field);
+    assert(std::isfinite(surf.height) && surf.height < -1.0f && surf.ny > 0.5f);
+    std::array<CraterCrossSectionPoint, 9> xsec{};
+    sampleCraterCrossSection(field, 10.0f, -5.0f, 1.0f, 0.0f, rApp * 1.5f, xsec);
+    assert(xsec[0].heightM < -1.0f && xsec[8].radiusM > rApp);
 
     // Coalescing within 25% radius preserves slot: smaller deepens, larger replaces
     const float prevDepth = field.craters[idx0].depth;
@@ -434,14 +643,87 @@ void testLandCraterFieldLifecycleAndSlopes()
     }
     assert(field.activeCount() == LandCraterField::capacity);
 
-    // Stacked deep craters saturate smoothly without exceeding -14.5m
+    // C1-smooth saturation across |dy| = 8.0m and exact sech^2 gradient match (< 0.005)
     field.clear();
-    for (int i = 0; i < 12; ++i) {
-        field.add(float(i) * 0.1f, 0.0f, 0.0f, ExplosionKind::Nuclear, 220.0f, float(i), 2.0f);
-        field.advance(1.5f); // bypass age < 1.2s coalesce to force stacking
+    for (int i = 0; i < 4; ++i) {
+        field.add(float(i) * 0.1f, 0.0f, 0.0f, ExplosionKind::Nuclear, 220.0f, 1.0f, 1.4f);
+        field.advance(1.5f); // bypass age < 1.2s coalesce to force stacking past -8.0m
     }
-    const auto stacked = field.evaluate(0.5f, 0.0f);
-    assert(std::isfinite(stacked.dy) && stacked.dy < -10.0f && stacked.dy >= -14.5f - 1e-4f);
+    // Sweep radially across the |dy| == 8.0m threshold verifying zero jump & exact C1 2D gradient
+    float prevDy = field.evaluate(0.0f, 0.0f).dy;
+    assert(prevDy < -10.0f && prevDy >= -14.5f - 1e-4f);
+    bool crossedThreshold = false;
+    for (int step = 1; step <= 200; ++step) {
+        const float px = float(step) * 0.25f;
+        const float pz = float(step) * 0.10f;
+        const auto s = field.evaluate(px, pz);
+        assert(std::fabs(s.dy - prevDy) < 0.6f); // no 0.72m C0 jump!
+        if (prevDy < -8.0f && s.dy > -8.0f) crossedThreshold = true;
+        prevDy = s.dy;
+        if (step % 10 == 0) {
+            const float fdx = (field.evaluate(px + eps, pz).dy - field.evaluate(px - eps, pz).dy) / (2.0f * eps);
+            const float fdz = (field.evaluate(px, pz + eps).dy - field.evaluate(px, pz - eps).dy) / (2.0f * eps);
+            assert(std::fabs(s.slopeX - fdx) < 0.005f);
+            assert(std::fabs(s.slopeZ - fdz) < 0.005f);
+        }
+    }
+    assert(crossedThreshold);
+}
+
+void testObstacleDiffraction3D()
+{
+    using namespace shockwave;
+
+    // Concrete blast baffle wall centered at (20, 3, 0), 2m thick (hx=1), 6m tall (hy=3), 24m wide (hz=12)
+    const ObstacleObb wall{20.0f, 3.0f, 0.0f, 0.0f, 1.0f, 3.0f, 12.0f, 0u, 0.55f};
+    const float ox = 0.0f, oy = 1.0f, oz = 0.0f;
+
+    // 1. Windward Mach reflection right in front of wall at shock arrival: 1.8x..2.6x pressure!
+    const auto windward = evaluateObstacleDiffraction(18.5f, 1.0f, 0.0f, ox, oy, oz, 19.5f, 8.0f, &wall, 1);
+    const float windwardPressure = 1.0f + windward.reflectionBoost;
+    assert(windwardPressure >= 1.8f && windwardPressure <= 2.6f);
+    assert(windward.lagMeters == 0.0f && windward.transmission == 1.0f && windward.shadowMask == 0.0f);
+    assert(std::fabs(windward.signedDist - 0.5f) < 1e-4f);
+    assert(windward.nx < -0.99f); // outward normal points back toward blast (-X)
+
+    // 2. Immediate leeward acoustic shadow pocket: significant lag (>0) & strong attenuation (<0.6)
+    const auto leeNear = evaluateObstacleDiffraction(22.0f, 1.0f, 0.0f, ox, oy, oz, 24.0f, 8.0f, &wall, 1);
+    assert(leeNear.shadowMask == 1.0f && leeNear.reflectionBoost == 0.0f);
+    assert(leeNear.lagMeters > 2.0f);
+    assert(leeNear.transmission >= 0.20f && leeNear.transmission < 0.60f);
+
+    // 3. Downstream Huygens reconnection: lag shrinks and transmission recovers behind the baffle
+    const auto leeFar = evaluateObstacleDiffraction(85.0f, 1.0f, 0.0f, ox, oy, oz, 86.0f, 8.0f, &wall, 1);
+    assert(leeFar.shadowMask == 1.0f);
+    assert(leeFar.lagMeters > 0.0f && leeFar.lagMeters < leeNear.lagMeters);
+    assert(leeFar.transmission > leeNear.transmission + 0.12f);
+
+    // 4. Unobstructed lateral flank outside wall end (z = 16 > 12)
+    const auto flank = evaluateObstacleDiffraction(22.0f, 1.0f, 16.0f, ox, oy, oz, 27.0f, 8.0f, &wall, 1);
+    assert(flank.shadowMask == 0.0f && flank.lagMeters == 0.0f && flank.transmission == 1.0f);
+
+    // 5. Point inside solid wall -> negative SDF, shadowed, heavily attenuated
+    const auto inside = evaluateObstacleDiffraction(20.0f, 3.0f, 0.0f, ox, oy, oz, 20.0f, 8.0f, &wall, 1);
+    assert(inside.signedDist < 0.0f && inside.shadowMask == 1.0f && inside.transmission <= 0.25f);
+
+    // 6. Rigid-rotation invariance under arbitrary yaw
+    const float yaw = 0.73f;
+    const float cy = std::cos(yaw), sy = std::sin(yaw);
+    const auto rotXZ = [&](float x, float z, float &rx, float &rz) {
+        rx = cy * x + sy * z;
+        rz = -sy * x + cy * z;
+    };
+    float rcx = 0.f, rcz = 0.f, rpx = 0.f, rpz = 0.f, rwx = 0.f, rwz = 0.f;
+    rotXZ(20.0f, 0.0f, rcx, rcz);
+    rotXZ(22.0f, 0.0f, rpx, rpz);
+    rotXZ(18.5f, 0.0f, rwx, rwz);
+    const ObstacleObb rotWall{rcx, 3.0f, rcz, yaw, 1.0f, 3.0f, 12.0f, 0u, 0.55f};
+    const auto rotLee = evaluateObstacleDiffraction(rpx, 1.0f, rpz, 0.0f, 1.0f, 0.0f, 24.0f, 8.0f, &rotWall, 1);
+    const auto rotWind = evaluateObstacleDiffraction(rwx, 1.0f, rwz, 0.0f, 1.0f, 0.0f, 19.5f, 8.0f, &rotWall, 1);
+    assert(std::fabs(rotLee.lagMeters - leeNear.lagMeters) < 1e-4f);
+    assert(std::fabs(rotLee.transmission - leeNear.transmission) < 1e-4f);
+    assert(std::fabs(rotWind.reflectionBoost - windward.reflectionBoost) < 1e-4f);
+    assert(std::fabs(rotWind.signedDist - windward.signedDist) < 1e-4f);
 }
 
 void testEjectaCurtainMachStemAndPalettes()
@@ -512,6 +794,136 @@ void testEjectaCurtainMachStemAndPalettes()
     }
 }
 
+void testNaNInfFuzzAllHeaders()
+{
+    using namespace shockwave;
+    const float kNan = std::numeric_limits<float>::quiet_NaN();
+    const float kInf = std::numeric_limits<float>::infinity();
+    const std::array<float, 6> nasty = {kNan, kInf, -kInf, 0.0f, -0.0f, -1.0e6f};
+
+    for (float v : nasty) {
+        // explosion_profiles.hpp & phonk_warhead.hpp
+        assert(std::isfinite(cubeRootBlastRadius(v, v, v, v)));
+        assert(std::isfinite(cubeRootBlastRadius(18.0f, 450.0f, 450.0f, v)));
+        const auto ns = evaluateNuclearState(0u, v, SurfaceKind::Land);
+        assert(std::isfinite(ns.radiusM) && std::isfinite(ns.pressureFrontM) && std::isfinite(ns.bandWidthM));
+        const auto tp = tandemPrecursor(v);
+        const auto tm = tandemMain(v);
+        assert(std::isfinite(tp.age) && std::isfinite(tm.age));
+        (void)impactNeedsPressureSnapshot(tandemWarhead, v);
+
+        // smoke_plume.hpp
+        assert(std::isfinite(smoke::NuclearCrownSpec::stemHeight(v)));
+        assert(std::isfinite(smoke::NuclearCrownSpec::capSpread(v)));
+        assert(std::isfinite(smoke::NuclearCrownSpec::crownTopNorm(v)));
+        assert(std::isfinite(smoke::smooth01(v, v, v)));
+        const auto bb = smoke::evaluateBlackbodyRamp(v);
+        assert(std::isfinite(bb.r) && std::isfinite(bb.g) && std::isfinite(bb.b));
+        const auto td = smoke::evaluateThermalDissipation(v, v, v, v);
+        assert(std::isfinite(td.density) && std::isfinite(td.thermalTemp) && std::isfinite(td.emission.r));
+
+        // land_interaction.hpp
+        assert(std::isfinite(land::evaluateTerrainBaseHeight(v, v)));
+        float nx = 0.f, ny = 0.f, nz = 0.f;
+        land::evaluateTerrainBaseNormal(v, v, nx, ny, nz);
+        assert(std::isfinite(nx) && std::isfinite(ny) && std::isfinite(nz));
+        land::LandCraterField cf;
+        (void)cf.add(v, v, v, ExplosionKind::HighExplosive, v, v, v);
+        cf.advance(v);
+        const auto cs = cf.evaluate(v, v);
+        assert(std::isfinite(cs.dy) && std::isfinite(cs.slopeX) && std::isfinite(cs.slopeZ));
+        const auto ts = land::evaluateTerrainWithCraters(v, v, cf);
+        assert(std::isfinite(ts.height) && std::isfinite(ts.nx) && std::isfinite(ts.ny));
+        const auto gm = land::evaluateGroundMachStem(v, v, v, v, v, v, v);
+        assert(std::isfinite(gm.dustLift) && std::isfinite(gm.pressureWall) && std::isfinite(gm.slopeRadial));
+        const ObstacleObb badObs{v, v, v, v, v, v, v, 0u, v};
+        const auto df = evaluateObstacleDiffraction(v, v, v, 0.f, 0.f, 0.f, v, v, &badObs, 1);
+        assert(std::isfinite(df.lagMeters) && std::isfinite(df.transmission) && std::isfinite(df.reflectionBoost));
+
+        // sea_impact_wave.hpp & sea_nuclear_wave.hpp
+        SeaImpactWaves siw;
+        siw.Start(v, v, v, v);
+        siw.Advance(v);
+        const auto sis = siw.Evaluate(v, v);
+        assert(std::isfinite(sis.height) && std::isfinite(sis.slopeX) && std::isfinite(sis.foam));
+
+        SeaNuclearWave snw{};
+        snw.active = true;
+        snw.x = v;
+        snw.z = v;
+        snw.lengthScale = v;
+        assert(std::isfinite(snw.Lifetime()));
+        snw.Advance(v);
+        const auto sns = EvaluateSeaNuclearWave(snw, v, v);
+        assert(std::isfinite(sns.height) && std::isfinite(sns.slopeX) && std::isfinite(sns.dx));
+        (void)snw.IntersectsBox(v, v, v, v);
+
+        // sea_interaction.hpp
+        const auto ger = sea::evaluateGerstnerOcean(v, v, v, v, v);
+        assert(std::isfinite(ger.dy) && std::isfinite(ger.slopeX) && std::isfinite(ger.foam));
+        const sea::HullWakeSource badHull{v, v, v, v, v, v};
+        const auto kw = sea::evaluateKelvinWake(badHull, v, v, v);
+        assert(std::isfinite(kw.height) && std::isfinite(kw.foam));
+        sea::SplashCrownSystem scs;
+        sea::BlastSplashParams bsp{};
+        bsp.impact = {v, v, v};
+        bsp.radius = v;
+        scs.trigger(bsp);
+        scs.advance(v);
+        const auto scsS = scs.evaluate(v, v);
+        assert(std::isfinite(scsS.height) && std::isfinite(scsS.foam));
+        const auto pwr = sea::evaluatePressureWaterResponse(v, v, v, v, v, v, v);
+        assert(std::isfinite(pwr.height) && std::isfinite(pwr.foam));
+        const auto swd = sea::evaluateSeaWaveDiffraction(v, v, 0.f, 0.f, v, v, &badObs, 1);
+        assert(std::isfinite(swd.amplitudeScale) && std::isfinite(swd.lagMeters) && std::isfinite(swd.surfBoost));
+        const auto bp = sea::sampleHullBuoyancy(
+            [&](float qx, float qz) { return sea::evaluateGerstnerOcean(qx, qz, 1.0f); },
+            v, v, v, v, v, v);
+        assert(std::isfinite(bp.heaveY) && std::isfinite(bp.pitchRad) && std::isfinite(bp.rollRad));
+
+        // atmosphere.hpp
+        assert(std::isfinite(atmosphere::marineAerosol(v)));
+        assert(std::isfinite(atmosphere::marineColumn(v, v, v)));
+        assert(std::isfinite(atmosphere::marineColumn(30.0e-6f, kNan, 0.0f)));
+        const auto tr = atmosphere::spectralTransmission(1000.0f, 30.0e-6f, v, v);
+        assert(std::isfinite(tr.x) && std::isfinite(tr.y) && std::isfinite(tr.z));
+        const auto ta = atmosphere::throughAir({v, v, v}, {v, v, v}, {v, v, v});
+        assert(std::isfinite(ta.x) && std::isfinite(ta.y) && std::isfinite(ta.z));
+        weather::Conditions badCond{v, v, v, v, v, v};
+        assert(std::isfinite(badCond.fogDensity()));
+        const auto sh = atmosphere::evaluateSkyIrradianceSH({v, v, v}, badCond);
+        const auto irr = atmosphere::skyIrradiance({v, v, v}, sh);
+        assert(std::isfinite(irr.x) && std::isfinite(irr.y) && std::isfinite(irr.z));
+        const auto fg = atmosphere::fromWeather(badCond, v);
+        assert(std::isfinite(fg.fogDensity) && std::isfinite(fg.horizonColor.x));
+        atmosphere::DynamicSkyTemporal dst;
+        dst.update(v, v, v);
+        assert(std::isfinite(dst.coverage) && std::isfinite(dst.density));
+
+        // weather_engine.hpp
+        const auto oro = weather::evaluateOrography(v, v, v, v, v);
+        assert(std::isfinite(oro.windwardUplift) && std::isfinite(oro.leeShelter) && std::isfinite(oro.bayMistRetention));
+        weather::Engine we;
+        we.initialize(0u, 1u);
+        we.current = badCond;
+        we.request(v, v, v, v, false, false);
+        we.advanceFront(v);
+        we.advanceHours(v);
+        const auto wc = we.sample(v, v);
+        assert(std::isfinite(wc.coverage) && std::isfinite(wc.speed) && std::isfinite(wc.mist));
+
+        // rain_field.hpp
+        rain::Field rf;
+        rf.advance(500u, v, v);
+        auto rd = rf.draw(v, v, v, v, v);
+        rain::setRoofOcclusion(rd, v, v, v, v, v);
+        for (unsigned i = 0; i < 8; ++i) {
+            assert(std::isfinite(rd.lanes[i].shift[0]) && std::isfinite(rd.lanes[i].velocity[0]));
+        }
+        assert(std::isfinite(rd.roofBounds[2]) && std::isfinite(rd.roofEye[3]));
+    }
+}
+
 } // namespace
 
 int main()
@@ -519,15 +931,19 @@ int main()
     testNuclearWaveKinematicsAndSlopes();
     testNuclearWaveAccumulatorSaturation();
     testImpactWaveRingAndSlopes();
+    testFocusedContactArt();
     testWarheadPhasesAndExplosionSpecs();
     testWeatherEngineAndOrography();
     testRainFieldWrappingAndLayout();
     testAtmosphereCoupling();
     testSeaInteractionUnifiedField();
+    testSeaWaveDiffraction();
     testSmokePlumeDescriptors();
     testLandTerrainAndNormals();
     testLandCraterFieldLifecycleAndSlopes();
+    testObstacleDiffraction3D();
     testEjectaCurtainMachStemAndPalettes();
-    std::printf("All shockwave tests passed.\n");
+    testNaNInfFuzzAllHeaders();
+    std::printf("All shockwave tests passed (16 suites).\n");
     return 0;
 }

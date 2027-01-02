@@ -17,8 +17,10 @@ struct Conditions {
     float storm = 0.0f;
     float mist = 0.0f;
 
-    float fogDensity() const {
-        return 0.000005f + 0.00004f * rain + 0.000018f * mist * (1.0f - rain);
+    [[nodiscard]] float fogDensity() const noexcept {
+        const float safeRain = std::isfinite(rain) ? std::clamp(rain, 0.0f, 1.0f) : 0.0f;
+        const float safeMist = std::isfinite(mist) ? std::clamp(mist, 0.0f, 1.0f) : 0.0f;
+        return 0.000005f + 0.00004f * safeRain + 0.000018f * safeMist * (1.0f - safeRain);
     }
 };
 
@@ -43,16 +45,19 @@ struct OrographicProfile {
     float bayMistRetention = 0.0f;
 };
 
-inline OrographicProfile evaluateOrography(float x, float z, float windX, float windZ,
-                                           float worldSpan = 2300.0f) {
+[[nodiscard]] inline OrographicProfile evaluateOrography(float x, float z, float windX, float windZ,
+                                                         float worldSpan = 2300.0f) noexcept {
     OrographicProfile out{};
     if (!std::isfinite(x) || !std::isfinite(z)) return out;
-    const float scale = std::clamp(worldSpan / 2300.0f, 0.65f, 1.45f);
+    const float safeSpan = std::isfinite(worldSpan) ? worldSpan : 2300.0f;
+    const float scale = std::clamp(safeSpan / 2300.0f, 0.65f, 1.45f);
     const float nx = x / scale;
     const float nz = z / scale;
-    const float wMag = std::sqrt(windX * windX + windZ * windZ);
-    const float wx = wMag > 1.0e-4f ? (windX / wMag) : -0.85f;
-    const float wz = wMag > 1.0e-4f ? (windZ / wMag) : 0.52f;
+    const float safeWX = std::isfinite(windX) ? windX : 0.0f;
+    const float safeWZ = std::isfinite(windZ) ? windZ : 0.0f;
+    const float wMag = std::sqrt(safeWX * safeWX + safeWZ * safeWZ);
+    const float wx = wMag > 1.0e-4f ? (safeWX / wMag) : -0.85f;
+    const float wz = wMag > 1.0e-4f ? (safeWZ / wMag) : 0.52f;
     const auto s01 = [](float v) {
         const float t = std::clamp(v, 0.0f, 1.0f);
         return t * t * (3.0f - 2.0f * t);
@@ -148,9 +153,10 @@ struct Engine {
     bool waterspoutEmitted = false;
     unsigned month = 1;
 
-    static double calendar(int year, unsigned m, unsigned day, float hour) {
+    [[nodiscard]] static double calendar(int year, unsigned m, unsigned day, float hour) noexcept {
         constexpr unsigned before[] = {0, 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
-        return (double(year) * 365.0 + before[std::clamp(m, 1u, 12u)] + std::max(day, 1u) - 1.0) * 24.0 + hour;
+        const double safeHour = std::isfinite(hour) ? double(hour) : 0.0;
+        return (double(year) * 365.0 + before[std::clamp(m, 1u, 12u)] + std::max(day, 1u) - 1.0) * 24.0 + safeHour;
     }
 
     void setWorldSize(float x, float z) {
@@ -234,16 +240,26 @@ struct Engine {
         return true;
     }
 
-    Conditions sample(float x, float z) const {
-        Conditions c = current;
-        if (!std::isfinite(x) || !std::isfinite(z)) return c;
-        float cloud = 0.08f + 0.12f * current.coverage;
+    [[nodiscard]] Conditions sample(float x, float z) const noexcept {
+        const auto safeClamp = [](float v, float lo, float hi, float fallback) noexcept {
+            return std::clamp(std::isfinite(v) ? v : fallback, lo, hi);
+        };
+        Conditions cur{};
+        cur.coverage = safeClamp(current.coverage, 0.0f, 1.0f, 0.45f);
+        cur.rain = safeClamp(current.rain, 0.0f, 1.0f, 0.0f);
+        cur.speed = safeClamp(current.speed, 0.5f, 40.0f, 10.0f);
+        cur.angle = std::isfinite(current.angle) ? current.angle : 0.0f;
+        cur.storm = safeClamp(current.storm, 0.0f, 1.0f, 0.0f);
+        cur.mist = safeClamp(current.mist, 0.0f, 1.0f, 0.0f);
+        Conditions c = cur;
+        if (!std::isfinite(x) || !std::isfinite(z) || !std::isfinite(calendarHours)) return c;
+        float cloud = 0.08f + 0.12f * cur.coverage;
         float rain = 0.0f;
         float storm = 0.0f;
         float mist = 0.0f;
         float windBoost = 0.0f;
-        float windX = 0.15f * std::sin(current.angle);
-        float windZ = 0.15f * std::cos(current.angle);
+        float windX = 0.15f * std::sin(cur.angle);
+        float windZ = 0.15f * std::cos(cur.angle);
         float eyeCalm = 0.0f;
 
         for (unsigned i = 0; i < frontCount; ++i) {
@@ -295,14 +311,14 @@ struct Engine {
         }
 
         const float requestBlend = locked ? 1.0f : std::clamp(requestRemaining / 12.0f, 0.0f, 1.0f);
-        c.coverage = cloud + (current.coverage - cloud) * requestBlend;
-        c.rain = 1.0f - (1.0f - std::clamp(current.rain, 0.0f, 1.0f)) * (1.0f - rain * (1.0f - requestBlend));
-        c.storm = std::max(current.storm, storm * (1.0f - requestBlend));
-        c.mist = mist * (1.0f - requestBlend);
+        c.coverage = cloud + (cur.coverage - cloud) * requestBlend;
+        c.rain = 1.0f - (1.0f - cur.rain) * (1.0f - rain * (1.0f - requestBlend));
+        c.storm = std::max(cur.storm, storm * (1.0f - requestBlend));
+        c.mist = mist * (1.0f - requestBlend) + cur.mist * requestBlend;
 
         const float leeWindDamp = 1.0f - 0.18f * oro.leeShelter * (1.0f - 0.60f * std::clamp(storm, 0.0f, 1.0f)) * (1.0f - requestBlend);
         const float eyeWindDamp = 1.0f - 0.42f * eyeCalm * (1.0f - requestBlend);
-        const float baseSpeed = (current.speed + (windBoost * 0.65f + 16.0f * storm) * (1.0f - requestBlend)) * leeWindDamp * eyeWindDamp;
+        const float baseSpeed = (cur.speed + (windBoost * 0.65f + 16.0f * storm) * (1.0f - requestBlend)) * leeWindDamp * eyeWindDamp;
 
         // Deterministic multi-period gusting keeps rain slant and wave chop alive.
         const double gustClock = calendarHours * 350.0;
@@ -313,13 +329,14 @@ struct Engine {
         c.speed = std::clamp(baseSpeed * (1.0f + gustWave * gustScale), 0.5f, 40.0f);
 
         const float direction = std::atan2(windX, windZ);
-        c.angle = direction + std::remainder(current.angle - direction, 6.2831853f) * requestBlend + gustWave * (0.055f + 0.05f * c.storm);
+        c.angle = direction + std::remainder(cur.angle - direction, 6.2831853f) * requestBlend + gustWave * (0.055f + 0.05f * c.storm);
         return c;
     }
 
-    Conditions local() const { return sample(mapX, mapZ); }
+    [[nodiscard]] Conditions local() const noexcept { return sample(mapX, mapZ); }
 
-    float random() {
+    float random() noexcept {
+        if (seed == 0u) seed = 1u;
         seed ^= seed << 13;
         seed ^= seed >> 17;
         seed ^= seed << 5;
@@ -352,12 +369,16 @@ struct Engine {
     float seaWindState() const { return seaWind; }
     float seaSwellState() const { return swellEnergy; }
 
-    void request(float rain, float storm, float wind, float seconds, bool waterspout, bool lock) {
-        const bool snap = seconds < 0.0f;
-        requestedRain = std::clamp(rain, 0.0f, 1.0f);
-        requestedStorm = std::clamp(storm, 0.0f, 1.0f);
-        requestedWind = std::clamp(wind, 0.0f, 40.0f);
-        requestRemaining = snap ? 0.0f : std::max(0.0f, seconds);
+    void request(float rain, float storm, float wind, float seconds, bool waterspout, bool lock) noexcept {
+        const float safeRain = std::isfinite(rain) ? std::clamp(rain, 0.0f, 1.0f) : 0.0f;
+        const float safeStorm = std::isfinite(storm) ? std::clamp(storm, 0.0f, 1.0f) : 0.0f;
+        const float safeWind = std::isfinite(wind) ? std::clamp(wind, 0.0f, 40.0f) : 10.0f;
+        const float safeSec = std::isfinite(seconds) ? seconds : 0.0f;
+        const bool snap = safeSec < 0.0f;
+        requestedRain = safeRain;
+        requestedStorm = safeStorm;
+        requestedWind = safeWind;
+        requestRemaining = snap ? 0.0f : std::max(0.0f, safeSec);
         locked = lock;
         requestedWaterspout = waterspout;
         waterspoutEmitted = false;
@@ -374,27 +395,36 @@ struct Engine {
         }
     }
 
-    void release() {
+    void release() noexcept {
         locked = false;
         requestRemaining = 0.0f;
         requestedWaterspout = false;
     }
 
-    void advanceFront(float hours) {
+    void advanceFront(float hours) noexcept {
         if (!std::isfinite(hours) || hours == 0.0f) return;
-        calendarHours += double(hours);
-        elapsed += std::abs(hours) * 180.0f;
-        while (elapsed >= duration) {
+        const float clampedHours = std::clamp(hours, -240.0f, 240.0f);
+        if (!std::isfinite(calendarHours)) calendarHours = 0.0;
+        calendarHours += double(clampedHours);
+        if (!std::isfinite(elapsed) || elapsed < 0.0f) elapsed = 0.0f;
+        if (!std::isfinite(duration) || duration < 1.0f) duration = 300.0f;
+        elapsed += std::abs(clampedHours) * 180.0f;
+        unsigned guard = 0;
+        while (elapsed >= duration && guard < 256u) {
             const float remainder = elapsed - duration;
             nextFront();
             elapsed = remainder;
+            ++guard;
         }
+        if (elapsed >= duration) elapsed = std::fmod(elapsed, std::max(duration, 1.0f));
     }
 
-    void advanceHours(float hours) {
+    void advanceHours(float hours) noexcept {
         if (!std::isfinite(hours) || hours <= 0.0f) return;
-        calendarHours += hours;
-        double remaining = double(hours) * 350.0;
+        const float clampedHours = std::min(hours, 240.0f);
+        if (!std::isfinite(calendarHours)) calendarHours = 0.0;
+        calendarHours += double(clampedHours);
+        double remaining = double(clampedHours) * 350.0;
         while (remaining > 0.0) {
             const float step = static_cast<float>(std::min(remaining, 1.0));
             updateStep(step);
@@ -417,6 +447,7 @@ struct Engine {
 
     template <class Attributes>
     void save(Attributes *a) const {
+        if (!a) return;
         a->SetAttributeUseDword("version", 1);
         a->SetAttributeUseDword("seed", seed);
         a->SetAttributeUseDword("climateSeed", climateSeed);
@@ -449,22 +480,23 @@ struct Engine {
         if (!climateSeed) climateSeed = seed;
         setWorldSize(a->GetAttributeAsFloat("worldSizeX", 2000.0f), a->GetAttributeAsFloat("worldSizeZ", 2000.0f));
         month = a->GetAttributeAsDword("month", 1);
-        elapsed = a->GetAttributeAsFloat("elapsed");
-        duration = std::max(1.0f, a->GetAttributeAsFloat("duration", 300.0f));
-        requestRemaining = a->GetAttributeAsFloat("remaining");
-        lightningRemaining = a->GetAttributeAsFloat("lightning", 15.0f);
-        requestedRain = a->GetAttributeAsFloat("rain");
-        requestedStorm = a->GetAttributeAsFloat("storm");
-        requestedWind = a->GetAttributeAsFloat("wind");
+        const auto finiteOr = [](float v, float def) noexcept { return std::isfinite(v) ? v : def; };
+        elapsed = std::max(0.0f, finiteOr(a->GetAttributeAsFloat("elapsed"), 0.0f));
+        duration = std::max(1.0f, finiteOr(a->GetAttributeAsFloat("duration", 300.0f), 300.0f));
+        requestRemaining = std::max(0.0f, finiteOr(a->GetAttributeAsFloat("remaining"), 0.0f));
+        lightningRemaining = std::max(0.0f, finiteOr(a->GetAttributeAsFloat("lightning", 15.0f), 15.0f));
+        requestedRain = std::clamp(finiteOr(a->GetAttributeAsFloat("rain"), 0.0f), 0.0f, 1.0f);
+        requestedStorm = std::clamp(finiteOr(a->GetAttributeAsFloat("storm"), 0.0f), 0.0f, 1.0f);
+        requestedWind = std::clamp(finiteOr(a->GetAttributeAsFloat("wind"), 0.0f), 0.0f, 40.0f);
         locked = a->GetAttributeAsDword("locked") != 0;
         requestedWaterspout = a->GetAttributeAsDword("waterspout") != 0;
         waterspoutEmitted = a->GetAttributeAsDword("emitted") != 0;
         from = loadConditions(a->GetAttributeClass("from"));
         to = loadConditions(a->GetAttributeClass("to"));
         current = loadConditions(a->GetAttributeClass("current"));
-        seaWind = a->GetAttributeAsFloat("seaWind", current.speed);
+        seaWind = std::clamp(finiteOr(a->GetAttributeAsFloat("seaWind", current.speed), current.speed), 0.5f, 40.0f);
         swellEnergy = std::clamp(
-            a->GetAttributeAsFloat("swellEnergy", std::max(current.storm, std::clamp((seaWind - 8.0f) / 20.0f, 0.0f, 1.0f))),
+            finiteOr(a->GetAttributeAsFloat("swellEnergy", std::max(current.storm, std::clamp((seaWind - 8.0f) / 20.0f, 0.0f, 1.0f))), 0.0f),
             0.0f, 1.0f);
         return true;
     }
@@ -515,11 +547,13 @@ struct Engine {
 
     template <class Attributes>
     static void saveConditions(Attributes *a, const Conditions &c) {
+        if (!a) return;
         a->SetAttributeUseFloat("coverage", c.coverage);
         a->SetAttributeUseFloat("rain", c.rain);
         a->SetAttributeUseFloat("speed", c.speed);
         a->SetAttributeUseFloat("angle", c.angle);
         a->SetAttributeUseFloat("storm", c.storm);
+        a->SetAttributeUseFloat("mist", c.mist);
     }
 
     template <class Attributes>
@@ -527,7 +561,7 @@ struct Engine {
         if (!a) return {};
         return {a->GetAttributeAsFloat("coverage", 0.45f), a->GetAttributeAsFloat("rain"),
                 a->GetAttributeAsFloat("speed", 10.0f), a->GetAttributeAsFloat("angle"),
-                a->GetAttributeAsFloat("storm")};
+                a->GetAttributeAsFloat("storm"), a->GetAttributeAsFloat("mist", 0.0f)};
     }
 };
 

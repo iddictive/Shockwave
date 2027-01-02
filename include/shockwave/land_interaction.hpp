@@ -11,15 +11,16 @@ namespace shockwave {
 
 namespace land {
 
-inline float smooth01(float edge0, float edge1, float x)
+[[nodiscard]] inline float smooth01(float edge0, float edge1, float x) noexcept
 {
+    if (!std::isfinite(edge0) || !std::isfinite(edge1) || !std::isfinite(x)) return 0.0f;
     const float denom = edge1 - edge0;
     if (std::fabs(denom) < 1e-6f) return x >= edge1 ? 1.0f : 0.0f;
     const float t = std::clamp((x - edge0) / denom, 0.0f, 1.0f);
     return t * t * (3.0f - 2.0f * t);
 }
 
-inline float clamp01(float v)
+[[nodiscard]] inline float clamp01(float v) noexcept
 {
     return std::clamp(std::isfinite(v) ? v : 0.0f, 0.0f, 1.0f);
 }
@@ -115,29 +116,33 @@ constexpr PlumeSurfacePalette surfacePlumePalette(ExplosionKind kind, SurfaceKin
 }
 
 // Analytical proving-range terrain heightfield centered at (0, 0, 0).
-// Flat concrete pad inside r <= 32m, gentle rolling loess/basalt plain to r = 185m,
-// dramatic perimeter volcanic ridges rising beyond r = 210m.
-inline float evaluateTerrainBaseHeight(float x, float z)
+// Flat concrete pad inside r <= 29m, gentle rolling loess/basalt plain to r = 185m,
+// smooth C-infinity perimeter volcanic ridges rising beyond r = 145m with far low-pass taper.
+[[nodiscard]] inline float evaluateTerrainBaseHeight(float x, float z) noexcept
 {
+    if (!std::isfinite(x) || !std::isfinite(z)) return 0.0f;
     const float r = std::hypot(x, z);
     const float padBlend = smooth01(29.0f, 62.0f, r);
     const float rangeBlend = smooth01(145.0f, 295.0f, r);
+    const float farLowPass = 1.0f - 0.35f * smooth01(320.0f, 580.0f, r);
 
     const float broadRoll =
         std::sin(x * 0.0125f + 0.4f) * std::cos(z * 0.0110f - 0.3f) * 3.8f +
         std::sin(x * 0.024f - z * 0.019f + 1.1f) * 1.9f;
     const float microUnd =
-        std::cos(x * 0.056f + z * 0.044f) * 0.48f +
-        std::sin(x * 0.089f - z * 0.072f + 0.7f) * 0.26f;
+        (std::cos(x * 0.056f + z * 0.044f) * 0.48f +
+         std::sin(x * 0.089f - z * 0.072f + 0.7f) * 0.26f) * farLowPass;
 
-    // Slight bowl-shaped coastal proving valley with sculpted basalt ridge crestlines in background
+    // Slight bowl-shaped coastal proving valley with smooth C-infinity basalt ridge crestlines
     const float ang = std::atan2(z, x);
     const float ridgeMask = 0.55f + 0.45f * std::sin(ang * 3.0f - 0.9f + std::cos(ang * 2.0f) * 0.55f);
     // Lower sea-facing corridor toward +X/+Z front camera so camera sightlines never clip ridges
     const float frontOpening = 1.0f - 0.76f * smooth01(0.05f, 0.85f, std::sin(ang - 0.55f));
-    const float r1 = 1.0f - std::fabs(std::sin(x * 0.018f + z * 0.011f + 0.6f));
-    const float r2 = 1.0f - std::fabs(std::cos(x * 0.036f - z * 0.027f - 0.8f));
-    const float ridge = (r1 * r1 * 34.0f + r2 * r2 * 14.0f) * rangeBlend * ridgeMask * frontOpening;
+    const float s1 = std::sin(x * 0.018f + z * 0.011f + 0.6f);
+    const float s2 = std::cos(x * 0.036f - z * 0.027f - 0.8f);
+    const float r1 = 1.0f - std::sqrt(s1 * s1 + 0.05f);
+    const float r2 = 1.0f - std::sqrt(s2 * s2 + 0.05f);
+    const float ridge = (r1 * r1 * 34.0f + r2 * r2 * 14.0f * farLowPass) * rangeBlend * ridgeMask * frontOpening;
 
     // Subtle straight gravel access track flattening along -X -> bunker side
     const float roadDist = std::fabs(z + 0.62f * x);
@@ -147,8 +152,14 @@ inline float evaluateTerrainBaseHeight(float x, float z)
     return plain + ridge;
 }
 
-inline void evaluateTerrainBaseNormal(float x, float z, float &nx, float &ny, float &nz)
+inline void evaluateTerrainBaseNormal(float x, float z, float &nx, float &ny, float &nz) noexcept
 {
+    if (!std::isfinite(x) || !std::isfinite(z)) {
+        nx = 0.0f;
+        ny = 1.0f;
+        nz = 0.0f;
+        return;
+    }
     constexpr float eps = 0.6f;
     const float hx = evaluateTerrainBaseHeight(x + eps, z) - evaluateTerrainBaseHeight(x - eps, z);
     const float hz = evaluateTerrainBaseHeight(x, z + eps) - evaluateTerrainBaseHeight(x, z - eps);
@@ -220,8 +231,9 @@ class LandCraterField
     }
 
     // Maxwell-Z inspired apparent crater scaling normalized across all 6 warhead profiles.
-    static LandCraterRecord makeRecord(float x, float y, float z, ExplosionKind kind,
-                                       float blastRadiusM, float seed = 1.0f, float scaleOverride = 1.0f)
+    [[nodiscard]] static LandCraterRecord makeRecord(float x, float y, float z, ExplosionKind kind,
+                                                     float blastRadiusM, float seed = 1.0f,
+                                                     float scaleOverride = 1.0f) noexcept
     {
         LandCraterRecord rec{};
         const auto pal = surfacePlumePalette(kind, SurfaceKind::Land);
@@ -242,9 +254,9 @@ class LandCraterField
                              : kind == ExplosionKind::Incendiary ? 2.2f
                              : 5.5f;
 
-        rec.x = x;
-        rec.y = y;
-        rec.z = z;
+        rec.x = std::isfinite(x) ? x : 0.0f;
+        rec.y = std::isfinite(y) ? y : 0.0f;
+        rec.z = std::isfinite(z) ? z : 0.0f;
         rec.apparentRadius = apparentR;
         rec.rimRadius = apparentR * 1.48f;
         rec.depth = std::clamp(apparentR * pal.craterDepthRatio * 1.65f, 0.6f, maxDepth);
@@ -255,15 +267,17 @@ class LandCraterField
         rec.scorchStrength = pal.scorchGain;
         rec.emberStrength = (kind == ExplosionKind::Incendiary || kind == ExplosionKind::FocusedJet || kind == ExplosionKind::Nuclear) ? 1.15f : 0.85f;
         rec.warheadWireId = explosionSpec(kind).wireId;
-        rec.seed = seed;
+        rec.seed = std::isfinite(seed) ? seed : 1.0f;
         rec.active = true;
         return rec;
     }
 
-    size_t add(float x, float y, float z, ExplosionKind kind, float blastRadiusM, float seed = 1.0f, float scaleOverride = 1.0f)
+    size_t add(float x, float y, float z, ExplosionKind kind, float blastRadiusM, float seed = 1.0f, float scaleOverride = 1.0f) noexcept
     {
         if (!std::isfinite(x) || !std::isfinite(z)) return capacity;
-        const auto next = makeRecord(x, y, z, kind, blastRadiusM, seed, scaleOverride);
+        const float safeY = std::isfinite(y) ? y : 0.0f;
+        const float safeSeed = std::isfinite(seed) ? seed : 1.0f;
+        const auto next = makeRecord(x, safeY, z, kind, blastRadiusM, safeSeed, scaleOverride);
 
         // Coalesce near-identical overlapping blasts within 25% of radius to preserve ring capacity
         for (size_t i = 0; i < capacity; ++i) {
@@ -298,9 +312,10 @@ class LandCraterField
         }
     }
 
-    LandCraterSample evaluate(float x, float z) const
+    [[nodiscard]] LandCraterSample evaluate(float x, float z) const noexcept
     {
         LandCraterSample out{};
+        if (!std::isfinite(x) || !std::isfinite(z)) return out;
         float dy = 0.0f;
         float sx = 0.0f;
         float sz = 0.0f;
@@ -324,28 +339,36 @@ class LandCraterField
             // Azimuthal irregularity so craters never look like smooth stamped circles
             const float theta = std::atan2(dz, dx);
             const float asym = 1.0f + 0.09f * std::sin(theta * 3.0f + c.seed) + 0.06f * std::cos(theta * 5.0f - c.seed * 1.7f);
+            const float dAsymDTheta = 0.27f * std::cos(theta * 3.0f + c.seed) - 0.30f * std::sin(theta * 5.0f - c.seed * 1.7f);
             const float rApp = c.apparentRadius * asym;
-            const float q = dist / std::max(rApp, 0.5f);
+            const bool clampedR = rApp < 0.5f;
+            const float safeRApp = clampedR ? 0.5f : rApp;
+            const float q = dist / safeRApp;
 
             // Parabolic excavation bowl (q < 1.0) + smooth overturned ejecta rim blanket (q ~ 1.12)
             float localDy = 0.0f;
-            float dDyDr = 0.0f;
+            float dDyDq = 0.0f;
             if (q < 1.0f) {
                 const float bowl = 1.0f - q * q;
                 const float bowlShape = bowl * bowl;
                 localDy -= c.depth * bowlShape * exc;
-                dDyDr += (c.depth * 4.0f * q * bowl / rApp) * exc;
+                dDyDq += (c.depth * 4.0f * q * bowl) * exc;
             }
             const float rimCenter = 1.12f;
             const float rimW = 0.34f;
             const float rq = (q - rimCenter) / rimW;
             const float rimEnv = std::exp(-rq * rq);
             localDy += c.rimHeight * rimEnv * exc;
-            dDyDr += c.rimHeight * rimEnv * (-2.0f * rq / (rimW * rApp)) * exc;
+            dDyDq += c.rimHeight * rimEnv * (-2.0f * rq / rimW) * exc;
+
+            const float dDyDr = dDyDq / safeRApp;
+            const float dDyDThetaOverR = (!clampedR && dist > 1e-4f)
+                ? (-dDyDr * (dAsymDTheta / asym))
+                : 0.0f;
 
             dy += localDy;
-            sx += dDyDr * nx;
-            sz += dDyDr * nz;
+            sx += dDyDr * nx - dDyDThetaOverR * nz;
+            sz += dDyDr * nz + dDyDThetaOverR * nx;
             rimMask = std::max(rimMask, rimEnv * exc);
 
             const float sq = dist / std::max(c.scorchRadius * (0.94f + 0.10f * asym), 0.5f);
@@ -358,16 +381,103 @@ class LandCraterField
             ember = std::max(ember, clamp01(heatCore));
         }
 
-        // Smooth saturation so stacked craters never punch through infinite negative depth
-        out.dy = std::fabs(dy) > 8.0f ? -14.5f * std::tanh(-dy / 14.5f) : dy;
-        out.slopeX = sx;
-        out.slopeZ = sz;
+        // C1-smooth saturation above |dy| = 8.0m toward asymptote 14.5m so stacked craters
+        // never jump discontinuously or punch through infinite depth.
+        constexpr float kSatStart = 8.0f;
+        constexpr float kSatMax = 14.5f;
+        constexpr float kSatSpan = kSatMax - kSatStart;
+        float satScale = 1.0f;
+        if (std::fabs(dy) > kSatStart) {
+            const float excess = std::fabs(dy) - kSatStart;
+            const float u = excess / kSatSpan;
+            const float th = std::tanh(u);
+            const float ch = std::cosh(std::min(u, 6.0f));
+            satScale = 1.0f / (ch * ch);
+            dy = (dy < 0.0f ? -1.0f : 1.0f) * (kSatStart + kSatSpan * th);
+        }
+        out.dy = dy;
+        out.slopeX = sx * satScale;
+        out.slopeZ = sz * satScale;
         out.scorch = clamp01(scorch);
         out.rimMask = clamp01(rimMask);
         out.emberHeat = clamp01(ember);
         return out;
     }
 };
+
+struct TerrainSurfaceSample
+{
+    float height = 0.0f;
+    float nx = 0.0f;
+    float ny = 1.0f;
+    float nz = 0.0f;
+    float scorch = 0.0f;
+    float rimMask = 0.0f;
+    float emberHeat = 0.0f;
+};
+
+[[nodiscard]] inline TerrainSurfaceSample evaluateTerrainWithCraters(
+    float x, float z, const LandCraterField &field) noexcept
+{
+    TerrainSurfaceSample out{};
+    if (!std::isfinite(x) || !std::isfinite(z)) return out;
+    constexpr float eps = 0.6f;
+    const float baseH = evaluateTerrainBaseHeight(x, z);
+    const float baseSx = (evaluateTerrainBaseHeight(x + eps, z) - evaluateTerrainBaseHeight(x - eps, z)) / (2.0f * eps);
+    const float baseSz = (evaluateTerrainBaseHeight(x, z + eps) - evaluateTerrainBaseHeight(x, z - eps)) / (2.0f * eps);
+    const LandCraterSample cs = field.evaluate(x, z);
+    out.height = baseH + cs.dy;
+    const float sx = baseSx + cs.slopeX;
+    const float sz = baseSz + cs.slopeZ;
+    const float invLen = 1.0f / std::sqrt(sx * sx + 1.0f + sz * sz);
+    out.nx = -sx * invLen;
+    out.ny = invLen;
+    out.nz = -sz * invLen;
+    out.scorch = cs.scorch;
+    out.rimMask = cs.rimMask;
+    out.emberHeat = cs.emberHeat;
+    return out;
+}
+
+struct CraterCrossSectionPoint
+{
+    float radiusM = 0.0f;
+    float heightM = 0.0f;
+    float scorch = 0.0f;
+    float rimMask = 0.0f;
+};
+
+inline void sampleCraterCrossSection(const LandCraterField &field,
+                                     float originX, float originZ,
+                                     float dirX, float dirZ,
+                                     float maxRadiusM,
+                                     CraterCrossSectionPoint *out,
+                                     std::size_t count) noexcept
+{
+    if (!out || count == 0u) return;
+    const float dirLen = (std::isfinite(dirX) && std::isfinite(dirZ)) ? std::hypot(dirX, dirZ) : 0.0f;
+    const float ux = (std::isfinite(dirLen) && dirLen > 1e-6f) ? (dirX / dirLen) : 1.0f;
+    const float uz = (std::isfinite(dirLen) && dirLen > 1e-6f) ? (dirZ / dirLen) : 0.0f;
+    const float span = (std::isfinite(maxRadiusM) && maxRadiusM > 0.0f) ? maxRadiusM : 0.0f;
+    const float ox = std::isfinite(originX) ? originX : 0.0f;
+    const float oz = std::isfinite(originZ) ? originZ : 0.0f;
+    for (std::size_t i = 0; i < count; ++i) {
+        const float u = count > 1u ? float(i) / float(count - 1u) : 0.0f;
+        const float r = span * u;
+        const LandCraterSample s = field.evaluate(ox + ux * r, oz + uz * r);
+        out[i] = {r, s.dy, s.scorch, s.rimMask};
+    }
+}
+
+template <std::size_t N>
+inline void sampleCraterCrossSection(const LandCraterField &field,
+                                     float originX, float originZ,
+                                     float dirX, float dirZ,
+                                     float maxRadiusM,
+                                     std::array<CraterCrossSectionPoint, N> &out) noexcept
+{
+    sampleCraterCrossSection(field, originX, originZ, dirX, dirZ, maxRadiusM, out.data(), N);
+}
 
 struct EjectaCurtainState
 {
@@ -426,10 +536,14 @@ struct GroundMachStemSample
 };
 
 // Triple-point Mach stem shock front sweeping horizontally across dry terrain.
-inline GroundMachStemSample evaluateGroundMachStem(float originX, float originZ, float frontRadius,
-                                                   float width, float strength, float x, float z)
+[[nodiscard]] inline GroundMachStemSample evaluateGroundMachStem(float originX, float originZ, float frontRadius,
+                                                                 float width, float strength, float x, float z) noexcept
 {
     GroundMachStemSample out{};
+    if (!std::isfinite(originX) || !std::isfinite(originZ) || !std::isfinite(frontRadius) ||
+        !std::isfinite(width) || !std::isfinite(strength) || !std::isfinite(x) || !std::isfinite(z)) {
+        return out;
+    }
     if (!(frontRadius > 0.5f) || !(width > 0.5f) || !(strength > 0.001f)) return out;
     const float dx = x - originX;
     const float dz = z - originZ;
@@ -447,6 +561,226 @@ inline GroundMachStemSample evaluateGroundMachStem(float originX, float originZ,
     return out;
 }
 
+} // namespace land
+
+// Unified 3D Oriented Bounding Box (OBB) spatial blast diffraction contract shared across C++20, Metal, and WebGL2.
+struct ObstacleObb {
+    float cx = 0.f, cy = 0.f, cz = 0.f, yaw = 0.f;
+    float hx = 1.f, hy = 1.f, hz = 1.f;
+    uint32_t kind = 0u; // 0=concrete/steel structure, 1=rock/cliff, 2=ship hull
+    float restitution = 0.48f;
+};
+
+struct DiffractionSample {
+    float lagMeters = 0.f;       // Huygens shortest detour path lag (> 0 in lee shadow)
+    float transmission = 1.f;    // Fresnel-Kirchhoff attenuation [0.20..1.0]
+    float reflectionBoost = 0.f; // Windward Mach reflection boost [0.0..1.6] -> 1.0 + boost = 1.8x..2.6x
+    float shadowMask = 0.f;      // Radial blast-light geometric occlusion [0..1]
+    float signedDist = 1e4f;     // Nearest OBB surface SDF (m, <0 inside solid)
+    float nx = 0.f, ny = 1.f, nz = 0.f; // Nearest OBB outward normal
+};
+
+[[nodiscard]] inline DiffractionSample evaluateObstacleDiffraction(
+    float px, float py, float pz,
+    float ox, float oy, float oz,
+    float frontR, float frontWidth,
+    const ObstacleObb *obs, std::size_t count) noexcept
+{
+    DiffractionSample out{};
+    if (!obs || count == 0u) return out;
+    if (!std::isfinite(px) || !std::isfinite(py) || !std::isfinite(pz) ||
+        !std::isfinite(ox) || !std::isfinite(oy) || !std::isfinite(oz)) {
+        return out;
+    }
+
+    const float safeFrontR = (std::isfinite(frontR) && frontR > 0.0f) ? frontR : 0.0f;
+    const float safeFrontW = (std::isfinite(frontWidth) && frontWidth > 0.5f) ? frontWidth : 1.5f;
+    const float directDist = std::sqrt((px - ox) * (px - ox) + (py - oy) * (py - oy) + (pz - oz) * (pz - oz));
+
+    for (std::size_t i = 0; i < count; ++i) {
+        const ObstacleObb &o = obs[i];
+        if (!std::isfinite(o.cx) || !std::isfinite(o.cy) || !std::isfinite(o.cz) || !std::isfinite(o.yaw) ||
+            !std::isfinite(o.hx) || !std::isfinite(o.hy) || !std::isfinite(o.hz) ||
+            !(o.hx > 1e-3f) || !(o.hy > 1e-3f) || !(o.hz > 1e-3f)) {
+            continue;
+        }
+
+        const float cy = std::cos(o.yaw);
+        const float sy = std::sin(o.yaw);
+
+        // World -> local OBB frame via R_y(-yaw)
+        const float rpx = px - o.cx, rpy = py - o.cy, rpz = pz - o.cz;
+        const float rox = ox - o.cx, roy = oy - o.cy, roz = oz - o.cz;
+        const float pLx = cy * rpx - sy * rpz;
+        const float pLy = rpy;
+        const float pLz = sy * rpx + cy * rpz;
+        const float oLx = cy * rox - sy * roz;
+        const float oLy = roy;
+        const float oLz = sy * rox + cy * roz;
+
+        // Exact 3D box SDF + outward normal in local frame
+        const float qx = std::fabs(pLx) - o.hx;
+        const float qy = std::fabs(pLy) - o.hy;
+        const float qz = std::fabs(pLz) - o.hz;
+        const float oxPos = std::max(qx, 0.0f);
+        const float oyPos = std::max(qy, 0.0f);
+        const float ozPos = std::max(qz, 0.0f);
+        const float outsideDist = std::sqrt(oxPos * oxPos + oyPos * oyPos + ozPos * ozPos);
+        const float insideDist = std::min(std::max({qx, qy, qz}), 0.0f);
+        const float sd = outsideDist + insideDist;
+
+        float nLx = 0.0f, nLy = 1.0f, nLz = 0.0f;
+        if (outsideDist > 1e-6f) {
+            const float inv = 1.0f / outsideDist;
+            nLx = (pLx >= 0.0f ? 1.0f : -1.0f) * oxPos * inv;
+            nLy = (pLy >= 0.0f ? 1.0f : -1.0f) * oyPos * inv;
+            nLz = (pLz >= 0.0f ? 1.0f : -1.0f) * ozPos * inv;
+        } else if (qx >= qy && qx >= qz) {
+            nLx = pLx >= 0.0f ? 1.0f : -1.0f;
+            nLy = 0.0f;
+            nLz = 0.0f;
+        } else if (qy >= qz) {
+            nLx = 0.0f;
+            nLy = pLy >= 0.0f ? 1.0f : -1.0f;
+            nLz = 0.0f;
+        } else {
+            nLx = 0.0f;
+            nLy = 0.0f;
+            nLz = pLz >= 0.0f ? 1.0f : -1.0f;
+        }
+
+        // Rotate local normal back to world frame via R_y(+yaw)
+        if (sd < out.signedDist) {
+            out.signedDist = sd;
+            out.nx = cy * nLx + sy * nLz;
+            out.ny = nLy;
+            out.nz = -sy * nLx + cy * nLz;
+        }
+
+        // Exact ray-slab intersection of segment oL -> pL against [-h, +h]
+        const float dLx = pLx - oLx;
+        const float dLy = pLy - oLy;
+        const float dLz = pLz - oLz;
+        float tEnter = -1e9f;
+        float tExit = 1e9f;
+        bool slabHit = true;
+        const auto testSlab = [&](float oA, float dA, float hA) noexcept {
+            if (std::fabs(dA) < 1e-6f) {
+                if (oA < -hA || oA > hA) slabHit = false;
+                return;
+            }
+            const float invD = 1.0f / dA;
+            float t0 = (-hA - oA) * invD;
+            float t1 = (hA - oA) * invD;
+            if (t0 > t1) std::swap(t0, t1);
+            tEnter = std::max(tEnter, t0);
+            tExit = std::min(tExit, t1);
+        };
+        testSlab(oLx, dLx, o.hx);
+        if (slabHit) testSlab(oLy, dLy, o.hy);
+        if (slabHit) testSlab(oLz, dLz, o.hz);
+
+        const bool occluded = slabHit && (tEnter < tExit) && (tExit > 1e-4f) && (tEnter < 1.0f - 1e-4f);
+
+        if (sd <= 0.0f) {
+            // Query point is inside solid obstacle
+            out.shadowMask = 1.0f;
+            out.transmission = std::min(out.transmission, 0.20f);
+            continue;
+        }
+
+        if (occluded && tEnter > 0.0f && tExit < 1.0f) {
+            // Leeward acoustic shadow + exact 3D Huygens shortest creeping-wave detour
+            out.shadowMask = 1.0f;
+            float bestDetour = 1e9f;
+
+            // Horizontal side-wall detours (-X, +X, -Z, +Z) validated to stay outside the box
+            const float dyTotal = pLy - oLy;
+            const auto trySideX = [&](float wallX) noexcept {
+                const bool oClear = (wallX < 0.0f ? (oLx <= wallX) : (oLx >= wallX)) || (std::fabs(oLz) >= o.hz);
+                const bool pClear = (wallX < 0.0f ? (pLx <= wallX) : (pLx >= wallX)) || (std::fabs(pLz) >= o.hz);
+                if (!oClear || !pClear) return;
+                const float z1 = std::clamp(oLz, -o.hz, o.hz);
+                const float z2 = std::clamp(pLz, -o.hz, o.hz);
+                const float l1 = std::hypot(wallX - oLx, z1 - oLz);
+                const float l2 = std::fabs(z2 - z1);
+                const float l3 = std::hypot(pLx - wallX, pLz - z2);
+                bestDetour = std::min(bestDetour, std::hypot(l1 + l2 + l3, dyTotal));
+            };
+            const auto trySideZ = [&](float wallZ) noexcept {
+                const bool oClear = (wallZ < 0.0f ? (oLz <= wallZ) : (oLz >= wallZ)) || (std::fabs(oLx) >= o.hx);
+                const bool pClear = (wallZ < 0.0f ? (pLz <= wallZ) : (pLz >= wallZ)) || (std::fabs(pLx) >= o.hx);
+                if (!oClear || !pClear) return;
+                const float x1 = std::clamp(oLx, -o.hx, o.hx);
+                const float x2 = std::clamp(pLx, -o.hx, o.hx);
+                const float l1 = std::hypot(x1 - oLx, wallZ - oLz);
+                const float l2 = std::fabs(x2 - x1);
+                const float l3 = std::hypot(pLx - x2, pLz - wallZ);
+                bestDetour = std::min(bestDetour, std::hypot(l1 + l2 + l3, dyTotal));
+            };
+            trySideX(-o.hx);
+            trySideX(o.hx);
+            trySideZ(-o.hz);
+            trySideZ(o.hz);
+
+            // Roof creeping-wave detour over y = +hy along the vertical blast-query plane
+            const float horizDist = std::hypot(dLx, dLz);
+            const float rEnter = std::clamp(tEnter, 0.0f, 1.0f) * horizDist;
+            const float rExit = std::clamp(tExit, 0.0f, 1.0f) * horizDist;
+            float roofDetour = 0.0f;
+            if (oLy >= o.hy) {
+                roofDetour = std::hypot(rExit, o.hy - oLy) + std::hypot(horizDist - rExit, pLy - o.hy);
+            } else if (pLy >= o.hy) {
+                roofDetour = std::hypot(rEnter, o.hy - oLy) + std::hypot(horizDist - rEnter, pLy - o.hy);
+            } else {
+                roofDetour = std::hypot(rEnter, o.hy - oLy) +
+                             std::max(0.0f, rExit - rEnter) +
+                             std::hypot(horizDist - rExit, pLy - o.hy);
+            }
+            bestDetour = std::min(bestDetour, roofDetour);
+
+            const float lag = std::max(0.0f, bestDetour - directDist);
+            const float tDiff = std::clamp(
+                1.0f / (1.0f + 1.85f * std::sqrt(lag / std::max(safeFrontW, 1.5f))),
+                0.20f, 1.0f);
+            out.lagMeters = std::max(out.lagMeters, lag);
+            out.transmission = std::min(out.transmission, tDiff);
+        } else if (!occluded && sd <= 1.35f * safeFrontW) {
+            // Windward Mach reflection off blast-facing surface (1.8x..2.6x pressure amplification)
+            const float fLx = std::clamp(pLx, -o.hx, o.hx);
+            const float fLy = std::clamp(pLy, -o.hy, o.hy);
+            const float fLz = std::clamp(pLz, -o.hz, o.hz);
+            const float toBx = oLx - fLx;
+            const float toBy = oLy - fLy;
+            const float toBz = oLz - fLz;
+            const float toBLen = std::sqrt(toBx * toBx + toBy * toBy + toBz * toBz);
+            if (toBLen > 1e-4f) {
+                const float cosInc = (nLx * toBx + nLy * toBy + nLz * toBz) / toBLen;
+                if (cosInc > 0.05f) {
+                    const float rRefl = toBLen + sd;
+                    const float proxEnv = 1.0f - land::smooth01(0.25f * safeFrontW, 1.35f * safeFrontW, sd);
+                    const float bandSigma = std::max(safeFrontW * 0.85f, 1.0f);
+                    const float reflBand = safeFrontR > 1e-3f
+                        ? std::exp(-0.5f * ((rRefl - safeFrontR) / bandSigma) * ((rRefl - safeFrontR) / bandSigma))
+                        : 1.0f;
+                    const float machNorm = std::clamp(1.0f - land::smooth01(0.0f, 180.0f, rRefl) * 0.75f, 0.0f, 1.0f);
+                    const float mBoost = std::pow(cosInc, 1.4f) * (0.85f + 0.75f * machNorm) * proxEnv * reflBand;
+                    out.reflectionBoost = std::max(out.reflectionBoost, std::clamp(mBoost, 0.0f, 1.6f));
+                }
+            }
+        }
+    }
+
+    if (out.shadowMask > 0.5f) {
+        out.reflectionBoost = 0.0f;
+    }
+    return out;
+}
+
+namespace land {
+using shockwave::ObstacleObb;
+using shockwave::DiffractionSample;
+using shockwave::evaluateObstacleDiffraction;
 } // namespace land
 
 } // namespace shockwave

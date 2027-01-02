@@ -22,37 +22,53 @@ struct SeaNuclearWave
     float craterAmplitude = 0.f, craterRadius = width;
     float invWidth = 1.f / width, invCraterRadius = 1.f / width, craterNorm = 0.f;
 
-    float Front() const { return front; }
-    float Lifetime() const { return radius * std::sqrt(lengthScale) / speed; }
-    bool IntersectsBox(float minX, float minZ, float maxX, float maxZ) const
+    [[nodiscard]] float SafeLengthScale() const noexcept
+    {
+        return std::clamp(std::isfinite(lengthScale) ? lengthScale : 1.f, 0.25f, 10.f);
+    }
+    [[nodiscard]] float Front() const noexcept { return std::isfinite(front) ? front : 0.f; }
+    [[nodiscard]] float Lifetime() const noexcept { return radius * std::sqrt(SafeLengthScale()) / speed; }
+    [[nodiscard]] bool IntersectsBox(float minX, float minZ, float maxX, float maxZ) const noexcept
     {
         if (!active || (amplitude <= 0.f && craterAmplitude <= 0.f)) return false;
-        const float nearX = std::clamp(x, minX, maxX);
-        const float nearZ = std::clamp(z, minZ, maxZ);
+        if (!std::isfinite(x) || !std::isfinite(z) || !std::isfinite(minX) || !std::isfinite(minZ) ||
+            !std::isfinite(maxX) || !std::isfinite(maxZ)) return false;
+        const float loX = std::min(minX, maxX), hiX = std::max(minX, maxX);
+        const float loZ = std::min(minZ, maxZ), hiZ = std::max(minZ, maxZ);
+        const float nearX = std::clamp(x, loX, hiX);
+        const float nearZ = std::clamp(z, loZ, hiZ);
         const float nDx = nearX - x, nDz = nearZ - z;
         if (nDx * nDx + nDz * nDz >= outerSquared) return false;
         if (innerSquared > 0.f) {
-            const float fDx = std::max(std::abs(x - minX), std::abs(x - maxX));
-            const float fDz = std::max(std::abs(z - minZ), std::abs(z - maxZ));
+            const float fDx = std::max(std::abs(x - loX), std::abs(x - hiX));
+            const float fDz = std::max(std::abs(z - loZ), std::abs(z - hiZ));
             if (fDx * fDx + fDz * fDz <= innerSquared) return false;
         }
         return true;
     }
-    void Advance(float seconds)
+    void Advance(float seconds) noexcept
     {
         if (!active || !(seconds > 0.f) || !std::isfinite(seconds)) return;
+        if (!std::isfinite(x) || !std::isfinite(z)) {
+            active = false;
+            amplitude = craterAmplitude = normalizedAmplitude = 0.f;
+            return;
+        }
+        if (!std::isfinite(age) || age < 0.f) age = 0.f;
         age += seconds;
+        const float safeScale = SafeLengthScale();
+        lengthScale = safeScale;
         const float lifetime = Lifetime();
         if (age >= lifetime) { active = false; amplitude = craterAmplitude = normalizedAmplitude = 0.f; return; }
-        const float scaleRoot = std::sqrt(lengthScale);
-        sampleWidth = width * lengthScale;
+        const float scaleRoot = std::sqrt(safeScale);
+        sampleWidth = width * safeScale;
         invWidth = 1.f / std::max(1.f, sampleWidth);
         front = age * speed * scaleRoot;
         craterRadius = sampleWidth * .85f;
         invCraterRadius = 1.f / std::max(1.f, craterRadius);
 
-        const auto smooth = [](float t) {
-            t = std::clamp(t, 0.f, 1.f);
+        const auto smooth = [](float t) noexcept {
+            t = std::isfinite(t) ? std::clamp(t, 0.f, 1.f) : 0.f;
             return t * t * (3.f - 2.f * t);
         };
 
@@ -70,6 +86,7 @@ struct SeaNuclearWave
         const float tailFade = smooth((lifetime - age) / (lifetime * .35f));
         normalizedAmplitude = smooth(age / .18f) * radialDecay * tailFade;
         if (retiring) {
+            if (!std::isfinite(retirementRemaining)) retirementRemaining = 0.f;
             retirementRemaining = std::max(0.f, retirementRemaining - seconds);
             if (retirementRemaining <= 0.f) { active = false; amplitude = craterAmplitude = normalizedAmplitude = 0.f; return; }
             const float retireFade = smooth(retirementRemaining / retirementTime);
@@ -96,10 +113,11 @@ struct SeaNuclearWave
 struct SeaNuclearWaveSample
 {
     float height = 0.f, slopeX = 0.f, slopeZ = 0.f, foam = 0.f, load = 0.f;
+    float dx = 0.f, dz = 0.f;
 };
 
 namespace detail {
-inline float fastExpNegNuclear(float x)
+inline float fastExpNegNuclear(float x) noexcept
 {
     if (x <= 0.f) return 1.f;
     if (x >= 12.f) return 0.f;
@@ -109,7 +127,7 @@ inline float fastExpNegNuclear(float x)
     return 1.f / (t2 * t2);
 }
 
-inline void fastSinCosNuclear(float angle, float &outSin, float &outCos)
+inline void fastSinCosNuclear(float angle, float &outSin, float &outCos) noexcept
 {
     constexpr float invTwoPi = 0.159154943f;
     constexpr float twoPi = 6.283185307f;
@@ -127,12 +145,16 @@ inline void fastSinCosNuclear(float angle, float &outSin, float &outCos)
 }
 }
 
-inline SeaNuclearWaveSample EvaluateSeaNuclearWave(const SeaNuclearWave &wave, float x, float z)
+[[nodiscard]] inline SeaNuclearWaveSample EvaluateSeaNuclearWave(const SeaNuclearWave &wave, float x, float z) noexcept
 {
-    if (!wave.active || (wave.amplitude <= 0.f && wave.craterAmplitude <= 0.f)) return {};
+    if (!wave.active || !std::isfinite(x) || !std::isfinite(z) ||
+        !std::isfinite(wave.x) || !std::isfinite(wave.z) ||
+        !std::isfinite(wave.sampleWidth) || wave.sampleWidth <= 0.f ||
+        (wave.amplitude <= 0.f && wave.craterAmplitude <= 0.f)) return {};
     const float dx = x - wave.x, dz = z - wave.z;
     const float squared = dx * dx + dz * dz;
-    if (squared >= wave.outerSquared || (wave.innerSquared > 0.f && squared <= wave.innerSquared)) return {};
+    if (!std::isfinite(squared) || squared >= wave.outerSquared ||
+        (wave.innerSquared > 0.f && squared <= wave.innerSquared)) return {};
 
     const float width = wave.sampleWidth;
     const float front = wave.Front();
@@ -217,13 +239,19 @@ inline SeaNuclearWaveSample EvaluateSeaNuclearWave(const SeaNuclearWave &wave, f
         }
     }
 
+    const float crestPush = height > 0.f ? height * 0.22f : 0.f;
     return {height, radialSlope * nx - angularSlope * nz,
-            radialSlope * nz + angularSlope * nx, foam, load};
+            radialSlope * nz + angularSlope * nx, foam, load,
+            crestPush * nx, crestPush * nz};
 }
 
 namespace shockwave
 {
-inline void AccumulateAndClampNuclearWaves(SeaNuclearWaveSample &result)
+using ::SeaNuclearWave;
+using ::SeaNuclearWaveSample;
+using ::EvaluateSeaNuclearWave;
+
+inline void AccumulateAndClampNuclearWaves(SeaNuclearWaveSample &result) noexcept
 {
     constexpr float maxCombinedHeight = 22.f;
     if (std::abs(result.height) > maxCombinedHeight * 0.5f)
@@ -237,12 +265,22 @@ inline void AccumulateAndClampNuclearWaves(SeaNuclearWaveSample &result)
         result.slopeX *= scale;
         result.slopeZ *= scale;
     }
+    constexpr float maxCombinedPush = 6.0f;
+    const float pushSq = result.dx * result.dx + result.dz * result.dz;
+    if (pushSq > 1.0f) {
+        const float pushLen = std::sqrt(pushSq);
+        const float clampedPush = maxCombinedPush * std::tanh(pushLen / maxCombinedPush);
+        const float scale = clampedPush / pushLen;
+        result.dx *= scale;
+        result.dz *= scale;
+    }
 }
 
 template <class Range>
-inline SeaNuclearWaveSample EvaluateSeaNuclearWaveField(const Range &waves, float x, float z)
+[[nodiscard]] inline SeaNuclearWaveSample EvaluateSeaNuclearWaveField(const Range &waves, float x, float z) noexcept
 {
     SeaNuclearWaveSample result;
+    if (!std::isfinite(x) || !std::isfinite(z)) return result;
     for (const auto &wave : waves) {
         if (!wave.active) continue;
         const auto sample = EvaluateSeaNuclearWave(wave, x, z);
@@ -251,6 +289,8 @@ inline SeaNuclearWaveSample EvaluateSeaNuclearWaveField(const Range &waves, floa
         result.slopeZ += sample.slopeZ;
         result.foam = std::max(result.foam, sample.foam);
         result.load = std::max(result.load, sample.load);
+        result.dx += sample.dx;
+        result.dz += sample.dz;
     }
     AccumulateAndClampNuclearWaves(result);
     return result;

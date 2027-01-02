@@ -1,0 +1,109 @@
+name: C++20 & Metal CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cpp-linux:
+    name: C++20 (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure & build
+        run: |
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSHOCKWAVE_BUILD_TESTS=ON \
+            -DSHOCKWAVE_BUILD_EXAMPLES=ON \
+            -DSHOCKWAVE_ENABLE_WARNINGS=ON
+          cmake --build build --parallel
+
+      - name: Run CTest & quickstart
+        run: |
+          ctest --test-dir build --output-on-failure
+          ./build/shockwave_quickstart
+
+      - name: Strict -Werror compile check
+        run: |
+          c++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -Iinclude tests/test_explosions.cpp -o /tmp/shockwave_tests_strict
+          /tmp/shockwave_tests_strict
+          c++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -Iinclude examples/quickstart.cpp -o /tmp/shockwave_quick_strict
+          /tmp/shockwave_quick_strict
+
+      - name: Verify CMake install & find_package(shockwave)
+        run: |
+          cmake --install build --prefix /tmp/shockwave-install
+          test -z "$(find /tmp/shockwave-install -name '.DS_Store')"
+          mkdir -p /tmp/shockwave-consumer
+          cat <<'EOF' > /tmp/shockwave-consumer/CMakeLists.txt
+          cmake_minimum_required(VERSION 3.16)
+          project(shockwave_consumer LANGUAGES CXX)
+          find_package(shockwave CONFIG REQUIRED)
+          add_executable(consumer main.cpp)
+          target_link_libraries(consumer PRIVATE shockwave::shockwave)
+          EOF
+          cp examples/quickstart.cpp /tmp/shockwave-consumer/main.cpp
+          cmake -S /tmp/shockwave-consumer -B /tmp/shockwave-consumer/build -DCMAKE_PREFIX_PATH=/tmp/shockwave-install
+          cmake --build /tmp/shockwave-consumer/build --parallel
+          /tmp/shockwave-consumer/build/consumer
+
+  cpp-metal-macos:
+    name: C++20 & Apple Metal (macOS)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure & build (C++20 + Metal)
+        run: |
+          cmake -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DSHOCKWAVE_BUILD_TESTS=ON \
+            -DSHOCKWAVE_BUILD_EXAMPLES=ON \
+            -DSHOCKWAVE_BUILD_METAL_TESTS=ON \
+            -DSHOCKWAVE_ENABLE_WARNINGS=ON
+          cmake --build build --parallel
+
+      - name: Run CTest (shockwave_tests + shockwave_metal_tests) & quickstart
+        run: |
+          ctest --test-dir build --output-on-failure
+          ./build/shockwave_quickstart
+
+      - name: Strict -Werror compile check (C++20 & Apple Metal without AppKit)
+        run: |
+          clang++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror \
+            -Iinclude tests/test_explosions.cpp -o /tmp/shockwave_tests_strict
+          /tmp/shockwave_tests_strict
+          clang++ -std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror \
+            -Iinclude examples/quickstart.cpp -o /tmp/shockwave_quick_strict
+          /tmp/shockwave_quick_strict
+          clang++ -std=c++20 -ObjC++ -fobjc-arc -O2 -Wall -Wextra -Wpedantic -Werror \
+            -Iinclude tests/test_metal_shaders.mm -framework Metal -framework Foundation \
+            -o /tmp/shockwave_metal_strict
+          ! otool -L /tmp/shockwave_metal_strict | grep -qi AppKit
+          /tmp/shockwave_metal_strict
+
+      - name: Verify CMake install & find_package(shockwave)
+        run: |
+          cmake --install build --prefix /tmp/shockwave-install
+          test -z "$(find /tmp/shockwave-install -name '.DS_Store')"
+          mkdir -p /tmp/shockwave-consumer
+          cat <<'EOF' > /tmp/shockwave-consumer/CMakeLists.txt
+          cmake_minimum_required(VERSION 3.16)
+          project(shockwave_consumer LANGUAGES CXX)
+          find_package(shockwave CONFIG REQUIRED)
+          add_executable(consumer main.cpp)
+          target_link_libraries(consumer PRIVATE shockwave::shockwave)
+          EOF
+          cp examples/quickstart.cpp /tmp/shockwave-consumer/main.cpp
+          cmake -S /tmp/shockwave-consumer -B /tmp/shockwave-consumer/build -DCMAKE_PREFIX_PATH=/tmp/shockwave-install
+          cmake --build /tmp/shockwave-consumer/build --parallel
+          /tmp/shockwave-consumer/build/consumer

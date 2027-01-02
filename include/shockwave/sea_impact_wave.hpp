@@ -9,14 +9,22 @@
 // foam, allocation, or nuclear-wave state is involved.
 class SeaImpactWaves
 {
+  public:
     static constexpr std::size_t capacity = 8;
-    static constexpr float lifetime = 6.f, speed = 11.f, width = 10.f, height = 0.95f;
+    static constexpr float lifetime = 6.f;
+    static constexpr float speed = 11.f;
+    static constexpr float width = 10.f;
+    static constexpr float height = 0.95f;
+
+    struct Sample { float height = 0.f, slopeX = 0.f, slopeZ = 0.f, foam = 0.f; };
+
+  private:
     struct Wave { float x = 0.f, z = 0.f, age = 0.f, scale = 1.f, spatialScale = 1.f; };
     std::array<Wave, capacity> waves{};
     std::size_t count = 0;
     float minX = 0.f, maxX = 0.f, minZ = 0.f, maxZ = 0.f;
 
-    void Bounds()
+    void Bounds() noexcept
     {
         if (!count) return;
         const float firstRadius = (speed * lifetime + width * 1.35f) * waves[0].spatialScale;
@@ -28,30 +36,30 @@ class SeaImpactWaves
             minZ = std::min(minZ, waves[i].z - r); maxZ = std::max(maxZ, waves[i].z + r);
         }
     }
-    static float Smooth(float t)
+    [[nodiscard]] static float Smooth(float t) noexcept
     {
-        t = std::clamp(t, 0.f, 1.f);
+        t = std::isfinite(t) ? std::clamp(t, 0.f, 1.f) : 0.f;
         return t * t * (3.f - 2.f * t);
     }
 
   public:
-    struct Sample { float height = 0.f, slopeX = 0.f, slopeZ = 0.f; };
-    bool Active() const { return count != 0; }
-    float HeightBound() const {
+    [[nodiscard]] bool Active() const noexcept { return count != 0; }
+    [[nodiscard]] float HeightBound() const noexcept {
         float bound = 0.f;
         for (std::size_t i = 0; i < count; ++i) bound += height * waves[i].scale;
         return bound;
     }
-    void Clear() { count = 0; }
+    void Clear() noexcept { count = 0; }
 
     // Near-simultaneous, nearby cluster hits share an existing impulse. When
     // full, retain current waves to avoid popping and ignore excess hits.
-    void Start(float x, float z, float blastRadius)
+    void Start(float x, float z, float blastRadius, float strengthMultiplier = 1.0f) noexcept
     {
         if (!std::isfinite(x) || !std::isfinite(z) || !std::isfinite(blastRadius) || blastRadius <= 0.f) return;
+        const float mult = std::clamp(std::isfinite(strengthMultiplier) ? strengthMultiplier : 1.0f, 0.25f, 3.0f);
         // The 18 m conventional blast is the reference; cap large impacts
         // below the nuclear crest while retaining continuous yield variation.
-        const float scale = std::clamp(std::sqrt(blastRadius / 18.f), .18f, 3.2f);
+        const float scale = std::clamp(std::sqrt(blastRadius / 18.f) * mult, .18f, 3.2f);
         for (std::size_t i = 0; i < count; ++i) {
             const float dx = x - waves[i].x, dz = z - waves[i].z;
             if (waves[i].age < .5f && dx * dx + dz * dz < 100.f) {
@@ -68,7 +76,7 @@ class SeaImpactWaves
         Bounds();
     }
 
-    void Advance(float seconds)
+    void Advance(float seconds) noexcept
     {
         if (!(seconds > 0.f) || !std::isfinite(seconds)) return;
         std::size_t out = 0;
@@ -79,10 +87,11 @@ class SeaImpactWaves
         if (out != count) { count = out; Bounds(); }
     }
 
-    Sample Evaluate(float x, float z) const
+    [[nodiscard]] Sample Evaluate(float x, float z) const noexcept
     {
         Sample result;
-        if (!count || x < minX || x > maxX || z < minZ || z > maxZ) return result;
+        if (!count || !std::isfinite(x) || !std::isfinite(z) ||
+            x < minX || x > maxX || z < minZ || z > maxZ) return result;
         for (std::size_t i = 0; i < count; ++i) {
             const auto &wave = waves[i];
             const float dx = x - wave.x, dz = z - wave.z;
@@ -97,15 +106,28 @@ class SeaImpactWaves
             const float q = (distance - front) / waveWidth;
             const float p = 1.f - q * q;
             const float radialFalloff = 1.f / std::sqrt(1.f + distance / std::max(4.f, waveWidth));
-            const float amplitude = height * wave.scale * radialFalloff * Smooth(wave.age / .35f) * Smooth((lifetime - wave.age) / 2.2f);
+            const float envTime = Smooth(wave.age / .35f) * Smooth((lifetime - wave.age) / 2.2f);
+            const float amplitude = height * wave.scale * radialFalloff * envTime;
             const float t = std::min(distance / waveWidth, 1.f);
             const float ramp = Smooth(t);
             const float rampSlope = 6.f * t * (1.f - t) / waveWidth;
-            result.height += amplitude * p * p * p * ramp;
-            const float slope = amplitude * (p * p * p * rampSlope - 6.f * q * p * p * ramp / waveWidth) / distance;
-            result.slopeX += slope * dx;
-            result.slopeZ += slope * dz;
+            const float crest = p * p * p * ramp;
+            result.height += amplitude * crest;
+            if (distance > 1e-4f) {
+                const float slope = amplitude * (p * p * p * rampSlope - 6.f * q * p * p * ramp / waveWidth) / distance;
+                result.slopeX += slope * dx;
+                result.slopeZ += slope * dz;
+            }
+            const float waveFoam = std::clamp(
+                crest * Smooth(wave.age / .22f) * Smooth((lifetime - wave.age) / 2.2f) *
+                    std::clamp(wave.scale * 0.72f, 0.15f, 1.0f),
+                0.f, 0.95f);
+            result.foam = std::max(result.foam, waveFoam);
         }
         return result;
     }
 };
+
+namespace shockwave {
+using ::SeaImpactWaves;
+} // namespace shockwave

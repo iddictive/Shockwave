@@ -33,37 +33,59 @@ struct Field {
 
     std::array<std::array<double, 3>, 8> phase{};
 
-    static float wind(float speed) {
+    [[nodiscard]] static float wind(float speed) noexcept {
         return std::isfinite(speed) ? std::clamp(speed, 0.0f, 42.0f) : 0.0f;
     }
 
-    void advance(uint32_t ms, float wx, float wz) {
+    void advance(uint32_t ms, float wx, float wz) noexcept {
+        const double safeWx = std::isfinite(wx) ? double(std::clamp(wx, -42.0f, 42.0f)) : 0.0;
+        const double safeWz = std::isfinite(wz) ? double(std::clamp(wz, -42.0f, 42.0f)) : 0.0;
         const double dt = double(ms) * 0.001;
         for (unsigned i = 0; i < 8; ++i) {
             auto &p = phase[i];
-            p[0] = std::remainder(p[0] + wx * drift[i] * dt, double(spanXZ[i]));
+            p[0] = std::remainder(p[0] + safeWx * drift[i] * dt, double(spanXZ[i]));
             p[1] = std::remainder(p[1] - fall[i] * dt, double(spanY[i]));
-            p[2] = std::remainder(p[2] + wz * drift[i] * dt, double(spanXZ[i]));
+            p[2] = std::remainder(p[2] + safeWz * drift[i] * dt, double(spanXZ[i]));
         }
     }
 
-    Draw draw(float x, float y, float z, float wx, float wz) const {
+    [[nodiscard]] Draw draw(float x, float y, float z, float wx, float wz) const noexcept {
+        const float safeX = std::isfinite(x) ? x : 0.0f;
+        const float safeY = std::isfinite(y) ? y : 0.0f;
+        const float safeZ = std::isfinite(z) ? z : 0.0f;
+        const float safeWx = std::isfinite(wx) ? std::clamp(wx, -42.0f, 42.0f) : 0.0f;
+        const float safeWz = std::isfinite(wz) ? std::clamp(wz, -42.0f, 42.0f) : 0.0f;
         Draw d{};
         for (unsigned i = 0; i < 8; ++i) {
             const auto &p = phase[i];
             d.lanes[i] = {
-                {float(std::remainder((p[0] - x) / spanXZ[i], 1.0) + 0.5),
-                 float(std::remainder((p[1] - y) / spanY[i], 1.0) + 0.5),
-                 float(std::remainder((p[2] - z) / spanXZ[i], 1.0) + 0.5),
+                {float(std::remainder((p[0] - safeX) / spanXZ[i], 1.0) + 0.5),
+                 float(std::remainder((p[1] - safeY) / spanY[i], 1.0) + 0.5),
+                 float(std::remainder((p[2] - safeZ) / spanXZ[i], 1.0) + 0.5),
                  spanXZ[i]},
-                {wx * drift[i], -fall[i], wz * drift[i], spanY[i]}
+                {safeWx * drift[i], -fall[i], safeWz * drift[i], spanY[i]}
             };
         }
-        d.roofEye[0] = x;
-        d.roofEye[1] = y;
-        d.roofEye[2] = z;
+        d.roofEye[0] = safeX;
+        d.roofEye[1] = safeY;
+        d.roofEye[2] = safeZ;
         return d;
     }
 };
+
+inline void setRoofOcclusion(Draw &d, float centerX, float centerZ,
+                             float coverageM, float topY, float depthEnvelope) noexcept {
+    const float safeCx = std::isfinite(centerX) ? centerX : 0.0f;
+    const float safeCz = std::isfinite(centerZ) ? centerZ : 0.0f;
+    const float safeCov = (std::isfinite(coverageM) && coverageM > 1e-3f) ? coverageM : 0.0f;
+    const float safeTopY = std::isfinite(topY) ? topY : 0.0f;
+    const float safeEnv = (std::isfinite(depthEnvelope) && depthEnvelope > 0.0f && safeCov > 0.0f)
+        ? depthEnvelope : 0.0f;
+    d.roofBounds[0] = safeCx;
+    d.roofBounds[1] = safeCz;
+    d.roofBounds[2] = safeCov > 0.0f ? (1.0f / safeCov) : 0.0f;
+    d.roofBounds[3] = safeTopY;
+    d.roofEye[3] = safeEnv;
+}
 
 } // namespace shockwave::rain
