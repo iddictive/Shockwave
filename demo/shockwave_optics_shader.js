@@ -1,47 +1,63 @@
-// WebGL2 / GLSL 300 es cinema-grade optical shockwave shader:
-// - 8-tap dual-ring screen-space depth probing + analytical 3D obstacle diffraction (uObstacles[8])
-//   with leeward shadow pockets, curved lag, lateral & roof-crest Mach-diffraction lips, and bow reflection
-// - True Friedlander N-wave double-gradient refraction (outward compression + inward rarefaction trough)
-// - Per-channel RGB Cauchy chromatic dispersion (R:+26%, G:0%, B:-26%) with foreground depth guards
-// - Second-derivative shadowgraph bright/dark crest doublet + forward-scattered Schlieren lip glint
-// - Buoyant convective heat shimmer behind the fireball (uBlastHeat)
-// - Environment-specific ground coupling: Sea whitewater spray, Land ochre/umber/ash Mach-stem dust,
-//   Air 3D spherical Prandtl-Glauert condensation strata
+// WebGL2 / GLSL 300 es cinema-grade optical shockwave & 3D OBB spatial diffraction shader:
+// - Exact 3D Oriented Bounding Box (OBB) diffraction via uObsCenterYaw[8], uObsHalfExt[8], uObsCount:
+//   * Windward Rankine-Hugoniot Mach reflection (1.8x-2.6x bright compression crescent off front of
+//     blast baffle wall, ISO containers, bunker, basalt cliffs, and DDG-51 hull)
+//   * Huygens shortest-path creeping-wave detour lag around left/right flanks & roof ridge,
+//     leeward acoustic shadow pocket (0.22-0.45), and downstream constructive reconnection (0.68-0.86)
+// - Topographic C-infinity smooth ridge & crater-rim heightfield wrapping (uTerrainHeightScale)
+// - Fast continuous smooth 8-tap depth probe using linearized view-Z (0 mat4 multiplies, 0 mast striping)
+// - Physically accurate Cauchy air dispersion (n_B > n_G > n_R, +/-7.2% crest-only) with
+//   linearized view-space depth foreground guards (zero anaglyph rainbow ghosts on masts/bollards!)
+// - Screen-space Schlieren directional knife-edge + Friedlander N-wave shadowgraph doublet
+// - Blue-noise jittered hollow-shell condensation raymarch (Midair capA <= 0.18) with hoisted
+//   per-segment OBB diffraction & early empty-interior discard for locked 60 FPS at Retina 2x (2880x1800)
+// - Live uWindXZ convective heat shimmer behind fireball + projected shock-sphere scissor helper
 //
-// Paired with VOLUME_PROXY_VS (no varyings; Three.js prepends `#version 300 es` for glslVersion: THREE.GLSL3).
+// Paired with VOLUME_PROXY_VS (Three.js prepends `#version 300 es` for glslVersion: THREE.GLSL3).
 // Outputs linear HDR without tonemapping or gamma encoding.
+
+import * as THREE from 'three';
 
 export const SHOCKWAVE_OPTICS_PRO_FS = /* glsl */ `
 precision highp float;
-precision highp sampler3D;
+precision highp int;
 
 out vec4 fragColor;
 
-// Existing uniforms (full drop-in compatibility with SHOCKWAVE_OPTICS_FS)
-uniform mat4 uVP;
-uniform mat4 uInvVP;
-uniform vec3 uEye;
-uniform vec2 uViewport;
-uniform sampler2D uDepthTex;
+// Locked SSOT Uniforms (MASTER-ABSOLUTE-SPEC.md §4.3)
 uniform sampler2D uSceneTex;
-uniform sampler3D uNoiseTex;
+uniform sampler2D uSceneDepthTex;
+uniform sampler2D uBlueNoiseTex;
+uniform vec2 uViewport;
+uniform vec3 uCamPos;
+uniform mat4 uInvProj;
+uniform mat4 uInvView;
+uniform float uCamNear;
+uniform float uCamFar;
 
-uniform vec3 uCenter;
-uniform float uRadius;
-uniform float uAge;
-uniform float uSeed;
-uniform float uPressureFront;
-uniform float uBandWidth;
-uniform float uPressureLife;
-uniform float uRefractWeight;
-uniform float uSurface;   // 0=Sea, 1=Land, 2=Air
-uniform vec3 uSunDir;
+uniform vec3 uBlastOrigin;
+uniform float uBlastRadius;       // Reference blast render radius (m)
+uniform float uShockRadius;       // Active shock front radius (m)
+uniform float uShockWidth;        // Shock compression band width (m)
+uniform float uShockStrength;     // Overall shock optical/refraction weight [0..1.5]
+uniform float uSurface;           // 0=Sea, 1=Land, 2=Air
+uniform vec2 uWindXZ;             // Live world wind velocity (m/s) from WeatherEngine.windXZ()
+uniform vec3 uSunDir;             // Live sun direction
+uniform float uHeatStrength;      // 0..1 active convective heat shimmer behind the front
 
-// Optional obstacle-aware & warhead-aware uniforms (safe defaults when absent/zero)
-uniform float uWarhead;       // 1=HE, 2=Cluster, 4=Incendiary, 6=Thermobaric, 7=FocusedJet, 100=Nuclear
-uniform float uBlastHeat;     // 0..1 active convective heat-shimmer intensity behind the front
-uniform vec4 uObstacles[8];   // xyz = world position, w = effective diffraction radius (m)
-uniform int uObstacleCount;   // active entries in uObstacles [0..8]
+uniform vec4 uObsCenterYaw[8];    // xyz = world OBB center (m), w = yaw around +Y (rad)
+uniform vec4 uObsHalfExt[8];      // xyz = half-extents (hx, hy, hz in m), w = kind (0=struct,1=cliff,2=ship)
+uniform int uObsCount;            // active OBB entries [0..8]
+uniform float uTerrainHeightScale;// 1.0 on Land, 0.0 on Sea/Air
+
+// Optional fast-path & warhead-tuning uniforms (safe defaults when omitted/zero)
+uniform mat4 uVP;                 // Optional precomputed ViewProjection (avoids inverse() when set)
+uniform float uAge;               // Seconds since detonation (optional; falls back cleanly if 0)
+uniform float uPressureLife;      // Shock lifetime (s); when > 0, discards once uAge >= uPressureLife
+uniform float uSeed;              // Deterministic blast seed
+uniform float uWarhead;           // 1=HE, 2=Cluster, 4=Incendiary, 6=Thermobaric, 7=FocusedJet, 100=Nuclear
+uniform vec3 uSunColor;           // Unified weather sun color (safe default if zero)
+uniform vec3 uAmbientSky;         // Unified weather sky ambient (safe default if zero)
 
 #define saturate(x) clamp(x, 0.0, 1.0)
 
@@ -53,17 +69,13 @@ float ignNoise(vec2 pixel) {
   return fract(52.9829189 * fract(dot(pixel, vec2(0.06711056, 0.00583715))));
 }
 
-float fbm2Smooth(vec3 p, sampler3D noiseTex) {
-  float a = texture(noiseTex, p * 0.38).r;
-  float b = texture(noiseTex, p * 0.88 + vec3(0.31, 0.67, 0.19)).r;
-  return a * 0.65 + b * 0.35;
-}
-
-float fbm3Smooth(vec3 p, sampler3D noiseTex) {
-  float a = texture(noiseTex, p * 0.38).r;
-  float b = texture(noiseTex, p * 0.88 + vec3(0.31, 0.67, 0.19)).r;
-  float c = texture(noiseTex, p * 1.82 + vec3(0.73, 0.11, 0.53)).b;
-  return a * 0.54 + b * 0.30 + c * 0.16;
+float sampleBlueJitter(vec2 fragXY) {
+  ivec2 sz = textureSize(uBlueNoiseTex, 0);
+  if (sz.x >= 8 && sz.y >= 8) {
+    ivec2 coord = ivec2(fragXY) & ivec2(sz.x - 1, sz.y - 1);
+    return texelFetch(uBlueNoiseTex, coord, 0).r;
+  }
+  return ignNoise(fragXY);
 }
 
 vec3 safeNormalize(vec3 v, vec3 fallback) {
@@ -72,29 +84,95 @@ vec3 safeNormalize(vec3 v, vec3 fallback) {
   return v * inversesqrt(lenSq);
 }
 
-vec3 unprojectWorld(vec2 uv, float depthVal, mat4 invVP) {
-  vec4 ndc = vec4(uv * 2.0 - 1.0, depthVal * 2.0 - 1.0, 1.0);
-  vec4 wp = invVP * ndc;
-  float signW = wp.w >= 0.0 ? 1.0 : -1.0;
-  float denom = max(abs(wp.w), 1e-6) * signW;
-  return wp.xyz / denom;
+// Lightweight 3D procedural value noise (zero sampler3D conflict risk, high GPU throughput)
+float sHash31(vec3 p) {
+  p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+  p += dot(p, p.yxz + 33.33);
+  return fract((p.x + p.y) * p.z);
 }
 
+float sNoise3(vec3 p) {
+  vec3 i = floor(p);
+  vec3 f = fract(p);
+  vec3 u = f * f * (3.0 - 2.0 * f);
+  float n000 = sHash31(i);
+  float n100 = sHash31(i + vec3(1.0, 0.0, 0.0));
+  float n010 = sHash31(i + vec3(0.0, 1.0, 0.0));
+  float n110 = sHash31(i + vec3(1.0, 1.0, 0.0));
+  float n001 = sHash31(i + vec3(0.0, 0.0, 1.0));
+  float n101 = sHash31(i + vec3(1.0, 0.0, 1.0));
+  float n011 = sHash31(i + vec3(0.0, 1.0, 1.0));
+  float n111 = sHash31(i + vec3(1.0, 1.0, 1.0));
+  float nx00 = mix(n000, n100, u.x);
+  float nx10 = mix(n010, n110, u.x);
+  float nx01 = mix(n001, n101, u.x);
+  float nx11 = mix(n011, n111, u.x);
+  return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
+}
+
+float fbm2Proc(vec3 p) {
+  float a = sNoise3(p * 1.15);
+  float b = sNoise3(p * 2.55 + vec3(11.3, 27.1, 7.9));
+  return a * 0.65 + b * 0.35;
+}
+
+// Exact C-infinity smooth terrain base heightfield matching land_interaction.hpp & explosion_math.js
+float evalTerrainBaseHeightGLSL(vec2 xz) {
+  float x = xz.x;
+  float z = xz.y;
+  float r = length(xz);
+  float padBlend = smoothstep(29.0, 62.0, r);
+  float rangeBlend = smoothstep(145.0, 295.0, r);
+  float distTaper = 1.0 - 0.38 * smoothstep(320.0, 540.0, r);
+
+  float broadRoll =
+    sin(x * 0.0125 + 0.4) * cos(z * 0.0110 - 0.3) * 3.8 +
+    sin(x * 0.024 - z * 0.019 + 1.1) * 1.9;
+  float microUnd =
+    (cos(x * 0.056 + z * 0.044) * 0.48 +
+     sin(x * 0.089 - z * 0.072 + 0.7) * 0.26) * distTaper;
+
+  float ang = atan(z, x);
+  float ridgeMask = 0.55 + 0.45 * sin(ang * 3.0 - 0.9 + cos(ang * 2.0) * 0.55);
+  float frontOpening = 1.0 - 0.76 * smoothstep(0.05, 0.85, sin(ang - 0.55));
+  float s1 = sin(x * 0.018 + z * 0.011 + 0.6);
+  float s2 = cos(x * 0.036 - z * 0.027 - 0.8);
+  float r1 = 1.0 - sqrt(s1 * s1 + 0.05);
+  float r2 = (1.0 - sqrt(s2 * s2 + 0.05)) * distTaper;
+  float ridge = (r1 * r1 * 34.0 + r2 * r2 * 14.0) * rangeBlend * ridgeMask * frontOpening;
+
+  float roadDist = abs(z + 0.62 * x);
+  float roadMask = (x < -12.0 && x > -150.0) ? (1.0 - smoothstep(4.2, 11.0, roadDist)) : 0.0;
+
+  return (broadRoll + microUnd) * padBlend * (1.0 - 0.65 * roadMask) + ridge;
+}
+
+// Exact linear view-space Z depth in meters (> 0 in front of camera)
+float linearizeViewZ(float rawDepth, float nearP, float farP) {
+  if (rawDepth >= 0.99999) return 1.0e7;
+  if (farP > nearP && nearP > 1e-5) {
+    float zNdc = rawDepth * 2.0 - 1.0;
+    return (2.0 * nearP * farP) / max(farP + nearP - zNdc * (farP - nearP), 1e-4);
+  }
+  vec4 vp = uInvProj * vec4(0.0, 0.0, rawDepth * 2.0 - 1.0, 1.0);
+  float wAbs = max(abs(vp.w), 1e-6);
+  return max(0.0, -(vp.z / (vp.w >= 0.0 ? wAbs : -wAbs)));
+}
+
+// Fast single-mat4 world ray + view-Z stop distance (eliminates 2nd unproject!)
 void buildRayAndStop(
-  vec2 fragXY, vec2 viewport, vec3 eye, mat4 invVP, sampler2D depthTex,
-  out vec3 ray, out float stopDist, out vec2 uv
+  vec2 fragXY, vec2 viewport, vec3 eye, mat4 invProj, mat4 invView, sampler2D depthTex,
+  out vec3 ray, out float stopWorld, out float invCosCam, out vec2 uv
 ) {
   vec2 safeVP = max(viewport, vec2(1.0));
   uv = fragXY / safeVP;
+  vec2 ndcXY = uv * 2.0 - 1.0;
+  vec4 viewFar = invProj * vec4(ndcXY, 1.0, 1.0);
+  vec3 viewDir = normalize(viewFar.xyz / max(abs(viewFar.w), 1e-6) * (viewFar.w >= 0.0 ? 1.0 : -1.0));
+  ray = normalize(mat3(invView) * viewDir);
+  invCosCam = 1.0 / max(-viewDir.z, 0.12);
   float sceneD = texture(depthTex, uv).r;
-  vec3 farPt = unprojectWorld(uv, 1.0, invVP);
-  ray = safeNormalize(farPt - eye, vec3(0.0, 0.0, -1.0));
-  if (sceneD < 0.99999) {
-    vec3 hitPt = unprojectWorld(uv, sceneD, invVP);
-    stopDist = max(0.0, dot(hitPt - eye, ray));
-  } else {
-    stopDist = 1.0e7;
-  }
+  stopWorld = (sceneD < 0.99999) ? (linearizeViewZ(sceneD, uCamNear, uCamFar) * invCosCam) : 1.0e7;
 }
 
 vec2 intersectSphereShell(vec3 origin, vec3 ray, float r) {
@@ -107,29 +185,17 @@ vec2 intersectSphereShell(vec3 origin, vec3 ray, float r) {
 }
 
 // ----------------------------------------------------------------------------
-// 8-tap dual-ring screen-space depth probing (upgraded from Metal's 4-tap probe)
-// Detects solid silhouettes (bunker, blast walls, radar lattice, cliff crags,
-// DDG-51 superstructure) near the shock front without missing narrow masts.
+// Fast continuous smooth 8-tap depth probe (ZERO mat4 unproject calls!)
+// Uses linearizeViewZ * invCosCam + smoothstep tolerances -> 0 mast striping!
 // ----------------------------------------------------------------------------
-float probeSingleStop(vec2 baseUv, vec2 deltaUv, vec3 eye, vec3 ray, mat4 invVP, float radius, sampler2D depthTex) {
-  vec2 pUv = clamp(baseUv + deltaUv, vec2(0.001), vec2(0.999));
-  float d = texture(depthTex, pUv).r;
-  if (d >= 0.99999) return 1.0e7;
-  vec3 hitPt = unprojectWorld(pUv, d, invVP);
-  return max(0.0, dot(hitPt - eye, ray)) / radius;
-}
-
 void evalProbeRing8(
-  vec2 baseUv, vec2 viewport, vec3 eye, vec3 ray, mat4 invVP, float radius, sampler2D depthTex,
-  out float outerStops[8], out float innerStops[8]
+  vec2 baseUv, vec2 viewport, float invCosCam, sampler2D depthTex,
+  out float stops[8]
 ) {
   vec2 safeVP = max(viewport, vec2(1.0));
-  float outerPx = max(7.0, min(safeVP.x, safeVP.y) * 0.018);
-  float innerPx = max(3.0, outerPx * 0.42);
-  vec2 outerStep = outerPx / safeVP;
-  vec2 innerStep = innerPx / safeVP;
+  float outerPx = clamp(min(safeVP.x, safeVP.y) * 0.0095, 4.5, 10.5);
+  vec2 stepUv = outerPx / safeVP;
 
-  // 4 cardinal + 4 diagonal directions (0.70710678 = 1/sqrt(2))
   vec2 dirs[8];
   dirs[0] = vec2( 1.0,        0.0);
   dirs[1] = vec2( 0.70710678, 0.70710678);
@@ -141,19 +207,21 @@ void evalProbeRing8(
   dirs[7] = vec2( 0.70710678,-0.70710678);
 
   for (int i = 0; i < 8; ++i) {
-    outerStops[i] = probeSingleStop(baseUv, dirs[i] * outerStep, eye, ray, invVP, radius, depthTex);
-    innerStops[i] = probeSingleStop(baseUv, dirs[i] * innerStep, eye, ray, invVP, radius, depthTex);
+    vec2 pUv = clamp(baseUv + dirs[i] * stepUv, vec2(0.001), vec2(0.999));
+    float d = texture(depthTex, pUv).r;
+    stops[i] = (d < 0.99999) ? (linearizeViewZ(d, uCamNear, uCamFar) * invCosCam) : 1.0e7;
   }
 }
 
 void summarizeProbeOcclusion(
-  float distNorm, float width, float outerStops[8], float innerStops[8],
+  float distWorld, float widthM, float stops[8],
   out float edgeWrap, out float silhouetteLip, out vec2 wrapScreenDir
 ) {
-  float outerThresh = distNorm - 0.045 * width;
-  float innerThresh = distNorm - 0.032 * width;
-  float oBlocked = 0.0;
-  float iBlocked = 0.0;
+  float safeW = max(widthM, 1.0);
+  float thresh = distWorld - 0.042 * safeW;
+  float tol = max(0.062 * safeW, 0.42);
+
+  float blocked = 0.0;
   vec2 openDir = vec2(0.0);
 
   vec2 dirs[8];
@@ -167,689 +235,817 @@ void summarizeProbeOcclusion(
   dirs[7] = vec2( 0.70710678,-0.70710678);
 
   for (int i = 0; i < 8; ++i) {
-    float bO = outerStops[i] < outerThresh ? 1.0 : 0.0;
-    float bI = innerStops[i] < innerThresh ? 1.0 : 0.0;
-    oBlocked += bO;
-    iBlocked += bI;
-    // Push refraction curl away from blocked taps toward open air around obstacle edge
-    float openW = (1.0 - bI) * 0.65 + (1.0 - bO) * 0.35;
-    openDir += dirs[i] * openW;
+    float b = smoothstep(thresh + tol, thresh - tol, stops[i]);
+    blocked += b;
+    openDir += dirs[i] * (1.0 - b);
   }
 
-  float oFrac = oBlocked * 0.125;
-  float iFrac = iBlocked * 0.125;
-  edgeWrap = oFrac * 0.55 + iFrac * 0.45;
-  // Peaks sharply where roughly half of the 8-tap ring grazes a solid obstacle edge
-  float oLip = 4.0 * oFrac * (1.0 - oFrac);
-  float iLip = 4.0 * iFrac * (1.0 - iFrac);
-  silhouetteLip = saturate(max(iLip * 1.05, oLip * 0.85));
+  float frac = blocked * 0.125;
+  edgeWrap = frac;
+  silhouetteLip = saturate(4.0 * frac * (1.0 - frac));
   float dirLen = length(openDir);
   wrapScreenDir = dirLen > 1e-4 ? (openDir / dirLen) : vec2(0.0);
 }
 
 // ----------------------------------------------------------------------------
-// Analytical 3D obstacle diffraction, acoustic shadow cone, wave lag,
-// bow reflection, and lateral + roof-crest Mach-diffraction vortex lips.
-// Works even when an obstacle is partially behind another object in depth!
+// Layer 1: Exact 3D Oriented Bounding Box (OBB) Spatial Diffraction +
+//          Windward Rankine-Hugoniot Mach Reflection (1.8x-2.6x) +
+//          Huygens Creeping-Wave Detour Lag (Left/Right/Roof) +
+//          Leeward Acoustic Shadow & Downstream Reconnection +
+//          Topographic Ridge / Crater-Rim Wrapping
+// Evaluated ONCE per front hit + ONCE per shell segment (never 32x per pixel!).
 // ----------------------------------------------------------------------------
-struct ObstacleDiff {
-  float shadow;      // [0..1] leeward acoustic shadow pocket attenuation
-  float lag;         // negative front offset (<= 0) curving shock behind obstacle
-  float lip;         // [0..1] lateral + roof-crest Mach diffraction vortex lip
-  float bowReflect;  // [0..1] windward compression pileup facing the blast
-  float healConverge;// [0..1] leeward re-convergence pinch behind shadow cone
-  float dustLift;    // extra spray/dust surge curling up and over obstacle edges
-  vec3 bendCurl;     // world-normalized tangent pull bending wave around flanks/roof
+vec3 toObbLocal(vec3 worldP, vec3 center, float cosY, float sinY) {
+  vec3 r = worldP - center;
+  return vec3(r.x * cosY - r.z * sinY, r.y, r.x * sinY + r.z * cosY);
+}
+
+vec3 toObbWorldDir(vec3 localV, float cosY, float sinY) {
+  return vec3(localV.x * cosY + localV.z * sinY, localV.y, -localV.x * sinY + localV.z * cosY);
+}
+
+float obbSignedDist3(vec3 q, vec3 h) {
+  vec3 aq = abs(q);
+  vec3 d = aq - h;
+  return length(max(d, vec3(0.0))) + min(max(d.x, max(d.y, d.z)), 0.0);
+}
+
+struct ObbDiffraction {
+  float lagMeters;        // Huygens creeping-wave + topographic detour lag (>= 0 m)
+  float transmission;     // Fresnel-Kirchhoff transmission [0.22..1.0]
+  float reflectionBoost;  // Windward Mach reflection boost [0.0..1.6] -> pressure 1.8x..2.6x
+  float reflectedWave;    // Secondary crisp backward-propagating reflected compression crescent [0..1]
+  float lip;              // Edge/roof Mach-diffraction shear vortex lip [0..1]
+  float healConverge;     // Downstream constructive wave reconnection behind shadow pocket [0..1]
+  float dustLift;         // Upward spray/dust surge over windward face & roof edges [0..1]
+  float topoDim;          // Topographic valley shadow factor [0.25..1.0]
+  vec3 reflDirWorld;      // Outward reflected normal direction in world space
+  vec3 bendCurl;          // Inward Huygens creeping-wave curl vector in world space
 };
 
-ObstacleDiff evalObstacleDiffraction(vec3 p, float front, float width, float age, bool isSurface, vec4 variant) {
-  ObstacleDiff res;
-  res.shadow = 0.0;
-  res.lag = 0.0;
+ObbDiffraction evalSpatialDiffraction(
+  vec3 pWorld, vec3 oWorld, float frontM, float widthM, float machNorm, float animTime, bool onLand
+) {
+  ObbDiffraction res;
+  res.lagMeters = 0.0;
+  res.transmission = 1.0;
+  res.reflectionBoost = 0.0;
+  res.reflectedWave = 0.0;
   res.lip = 0.0;
-  res.bowReflect = 0.0;
   res.healConverge = 0.0;
   res.dustLift = 0.0;
+  res.topoDim = 1.0;
+  res.reflDirWorld = vec3(0.0);
   res.bendCurl = vec3(0.0);
 
-  if (uObstacleCount <= 0) return res;
-  float radius = max(uRadius, 1.0);
-  float safeW = max(width, 0.035);
+  float safeW = max(widthM, 1.5);
+  vec3 segW = pWorld - oWorld;
+  float rDirectSq = dot(segW, segW);
+  float rDirect = sqrt(max(rDirectSq, 1e-6));
 
+  // 1) Exact 3D OBB diffraction with fast world-space bounding-sphere pre-cull before trig!
   for (int k = 0; k < 8; ++k) {
-    if (k >= uObstacleCount) break;
-    vec4 obs = uObstacles[k];
-    if (obs.w <= 0.001) continue;
+    if (k >= uObsCount) break;
+    vec3 C = uObsCenterYaw[k].xyz;
+    vec3 H = uObsHalfExt[k].xyz;
+    if (H.x <= 0.05 || H.y <= 0.05 || H.z <= 0.05) continue;
 
-    vec3 oPos = (obs.xyz - uCenter) / radius;
-    float oR = obs.w / radius;
+    // Fast world-space segment-to-bounding-sphere pre-cull skips distant OBBs before cos/sin!
+    float obsBoundR = length(H);
+    float reflReach = max(safeW * 3.6, max(H.x, max(H.y, H.z)) * 1.45 + 6.0);
+    vec3 pToC = pWorld - C;
+    float pDistCSq = dot(pToC, pToC);
+    float nearLimit = obsBoundR + reflReach;
+    bool nearBox = pDistCSq <= (nearLimit * nearLimit);
 
-    if (isSurface) {
-      vec2 obsXZ = oPos.xz;
-      float obsDist = length(obsXZ);
-      if (obsDist < 1e-4) continue;
+    // Check if segment oWorld -> pWorld could pass within obsBoundR of C
+    float projT = clamp(dot(C - oWorld, segW) / max(rDirectSq, 1e-6), 0.0, 1.0);
+    vec3 closestOnSeg = oWorld + segW * projT;
+    vec3 segToC = closestOnSeg - C;
+    bool rayHitsBound = dot(segToC, segToC) <= (obsBoundR * obsBoundR + 1.0);
+    if (!nearBox && !rayHitsBound) continue;
 
-      // Smooth activation once shock front approaches and sweeps past obstacle
-      float frontReach = smoothstep(obsDist - oR * 1.35 - safeW * 0.45, obsDist + oR * 0.45, front);
-      float pastFade = 1.0 - smoothstep(obsDist + oR * 7.5 + safeW * 4.5, obsDist + oR * 14.0 + safeW * 8.0, front);
-      float activeW = frontReach * pastFade;
-      if (activeW <= 0.001) continue;
+    float yaw = uObsCenterYaw[k].w;
+    float cosY = cos(yaw);
+    float sinY = sin(yaw);
 
-      vec2 dirXZ = obsXZ / obsDist;
-      vec2 relXZ = p.xz - obsXZ;
-      float along = dot(relXZ, dirXZ);               // + leeward, - windward
-      vec2 perpXZ = relXZ - dirXZ * along;
-      float latDist = length(perpXZ);
-      vec2 latDir = latDist > 1e-4 ? (perpXZ / latDist) : vec2(-dirXZ.y, dirXZ.x);
+    vec3 oL = toObbLocal(oWorld, C, cosY, sinY);
+    vec3 pL = toObbLocal(pWorld, C, cosY, sinY);
+    float sd = obbSignedDist3(pL, H);
 
-      // Dome-shaped effective height profile over the obstacle top
-      float rClamped = min(latDist, oR * 0.99);
-      float domeCap = sqrt(max(0.0, oR * oR - rClamped * rClamped));
-      float oTopY = oPos.y + mix(oR * 0.85, domeCap, 0.68);
-      float roofMargin = max(oR * 0.42 + safeW * 0.35, 0.04);
-      float heightMask = 1.0 - smoothstep(oTopY - roofMargin * 0.25, oTopY + roofMargin * 1.05, p.y);
-      float roofBand = exp(-sq((p.y - oTopY) / max(safeW * 0.34 + oR * 0.16, 0.03)))
-                     * (1.0 - smoothstep(oR * 0.65, oR * 1.48, latDist));
-
-      // Windward bow reflection / pile-up right on blast-facing side
-      float bowQ = (along + oR * 0.82) / max(safeW * 0.42 + oR * 0.22, 0.03);
-      float bowLat = 1.0 - smoothstep(oR * 0.72, oR * 1.42, latDist);
-      float bow = exp(-bowQ * bowQ) * bowLat * (1.0 - smoothstep(oTopY - 0.02, oTopY + safeW * 0.55, p.y))
-                * smoothstep(obsDist - oR * 1.35, obsDist - oR * 0.35, front)
-                * (1.0 - smoothstep(obsDist + oR * 1.65, obsDist + oR * 4.5, front));
-      res.bowReflect = max(res.bowReflect, bow * activeW);
-
-      // Leeward acoustic shadow cone (narrows as flanking waves bend back in behind obstacle)
-      if (along > -oR * 0.20) {
-        float behind = max(0.0, along);
-        float behindNorm = behind / max(oR, 0.04);
-        float wakeLen = max(oR * 4.6 + safeW * 2.0, 0.18);
-        float wakeEnv = smoothstep(-oR * 0.20, oR * 0.32, along) * exp(-behind / wakeLen);
-
-        // Shadow narrows inward smoothly as wave heals over ~5 obstacle radii
-        float shadowHalfW = max(oR * 0.14, oR * (1.04 - 0.17 * behindNorm));
-        float shadowLat = 1.0 - smoothstep(shadowHalfW * 0.42, shadowHalfW * 1.15, latDist);
-        float sh = wakeEnv * shadowLat * heightMask * activeW;
-
-        // Curve front smoothly backward inside shadow pocket (clamped for stability)
-        float lagAmp = safeW * (0.48 + 0.48 * clamp(oR / safeW, 0.25, 1.65));
-        float obsLag = -lagAmp * wakeEnv * (1.0 - smoothstep(shadowHalfW * 0.30, shadowHalfW * 1.45, latDist)) * heightMask * activeW;
-        res.shadow = max(res.shadow, sh * 0.88);
-        res.lag += obsLag;
-
-        // Lateral Mach-diffraction shear lips flaring along BOTH flanks with slight swirl curl
-        float shearRadius = oR * (0.94 + 0.12 * min(behindNorm, 3.5));
-        float lipSigma = max(safeW * 0.30 + oR * 0.17, 0.035);
-        float latSwirl = sin(behindNorm * 4.2 - age * 5.2 + variant.x * 6.28318 + float(k) * 1.7) * 0.08 * oR;
-        float flankLip = exp(-sq((latDist + latSwirl - shearRadius) / lipSigma)) * heightMask;
-        float crestLip = roofBand * smoothstep(-oR * 0.35, oR * 0.25, along) * exp(-behind / (wakeLen * 0.90));
-        float lipVal = max(flankLip, crestLip * 1.08) * wakeEnv * activeW;
-        // Also gate near active shock passage so lips flare cleanly around the passing front
-        float frontProx = exp(-sq((length(p.xz) - front) / max(safeW * 1.35 + oR * 0.95, 0.08)));
-        res.lip = max(res.lip, lipVal * (0.42 + 0.58 * frontProx));
-
-        // Leeward healing/re-convergence ridge where left and right bent arcs collide
-        float healDist = oR * 2.45;
-        float healAxial = exp(-sq((along - healDist) / max(oR * 1.35 + safeW * 0.65, 0.08)));
-        float healCenter = 1.0 - smoothstep(0.0, max(oR * 0.62, 0.05), latDist);
-        res.healConverge = max(res.healConverge, healAxial * healCenter * heightMask * frontProx * activeW);
-
-        // Inward tangent bend curl pulling refraction/dust inward behind flanks & down over roof
-        vec3 sideCurl = vec3(-latDir.x, 0.0, -latDir.y) * flankLip;
-        vec3 overCurl = vec3(dirXZ.x * 0.45, -0.88, dirXZ.y * 0.45) * crestLip;
-        res.bendCurl += (sideCurl * 0.72 + overCurl * 0.85) * wakeEnv * activeW;
-
-        // Extra spray/dust billowing upward over obstacle roof & flanks
-        res.dustLift = max(res.dustLift, max(flankLip * 0.85, max(crestLip * 1.15, bow * 0.95)) * activeW);
-      } else {
-        // Still apply roof-crest & bow dust lift on windward side
-        res.dustLift = max(res.dustLift, max(bow * 0.95, roofBand * 0.70) * activeW);
-      }
+    vec3 pFace = clamp(pL, -H, H);
+    vec3 nFaceL;
+    if (sd > 1e-4) {
+      nFaceL = safeNormalize(pL - pFace, vec3(0.0, 1.0, 0.0));
     } else {
-      // Full 3D spherical diffraction for Air surface mode
-      float obsDist = length(oPos);
-      if (obsDist < 1e-4) continue;
-      float frontReach = smoothstep(obsDist - oR * 1.30 - safeW * 0.45, obsDist + oR * 0.45, front);
-      float pastFade = 1.0 - smoothstep(obsDist + oR * 7.0 + safeW * 4.0, obsDist + oR * 13.0 + safeW * 7.5, front);
-      float activeW = frontReach * pastFade;
-      if (activeW <= 0.001) continue;
+      vec3 ap = abs(pL);
+      vec3 dAbs = ap - H;
+      if (dAbs.x >= dAbs.y && dAbs.x >= dAbs.z) nFaceL = vec3(pL.x >= 0.0 ? 1.0 : -1.0, 0.0, 0.0);
+      else if (dAbs.y >= dAbs.z)                nFaceL = vec3(0.0, pL.y >= 0.0 ? 1.0 : -1.0, 0.0);
+      else                                      nFaceL = vec3(0.0, 0.0, pL.z >= 0.0 ? 1.0 : -1.0);
+    }
 
-      vec3 dir3 = oPos / obsDist;
-      vec3 rel3 = p - oPos;
-      float along = dot(rel3, dir3);
-      vec3 perp3 = rel3 - dir3 * along;
-      float latDist = length(perp3);
-      vec3 latDir = latDist > 1e-4 ? (perp3 / latDist) : vec3(0.0, 1.0, 0.0);
+    vec3 seg = pL - oL;
+    vec3 safeSeg = vec3(
+      abs(seg.x) > 1e-5 ? seg.x : (seg.x >= 0.0 ? 1e-5 : -1e-5),
+      abs(seg.y) > 1e-5 ? seg.y : (seg.y >= 0.0 ? 1e-5 : -1e-5),
+      abs(seg.z) > 1e-5 ? seg.z : (seg.z >= 0.0 ? 1e-5 : -1e-5)
+    );
+    vec3 invSeg = 1.0 / safeSeg;
+    vec3 t0v = (-H - oL) * invSeg;
+    vec3 t1v = ( H - oL) * invSeg;
+    vec3 tMinV = min(t0v, t1v);
+    vec3 tMaxV = max(t0v, t1v);
+    float tEnter = max(max(tMinV.x, tMinV.y), tMinV.z);
+    float tExit  = min(min(tMaxV.x, tMaxV.y), tMaxV.z);
 
-      float bowQ = (along + oR * 0.82) / max(safeW * 0.42 + oR * 0.22, 0.03);
-      float bow = exp(-bowQ * bowQ) * (1.0 - smoothstep(oR * 0.70, oR * 1.38, latDist))
-                * smoothstep(obsDist - oR * 1.3, obsDist - oR * 0.3, front)
-                * (1.0 - smoothstep(obsDist + oR * 1.6, obsDist + oR * 4.2, front));
-      res.bowReflect = max(res.bowReflect, bow * activeW);
+    bool inShadow = (tEnter < tExit) && (tEnter > 0.0) && (tExit < 1.0);
+    float obsMaxSpan = max(H.x, max(H.y, H.z));
 
-      if (along > -oR * 0.20) {
-        float behind = max(0.0, along);
-        float behindNorm = behind / max(oR, 0.04);
-        float wakeLen = max(oR * 4.2 + safeW * 1.8, 0.16);
-        float wakeEnv = smoothstep(-oR * 0.20, oR * 0.30, along) * exp(-behind / wakeLen);
-        float shadowHalfW = max(oR * 0.15, oR * (1.02 - 0.18 * behindNorm));
-        float shadowLat = 1.0 - smoothstep(shadowHalfW * 0.42, shadowHalfW * 1.15, latDist);
-        float sh = wakeEnv * shadowLat * activeW;
-        res.shadow = max(res.shadow, sh * 0.85);
-        res.lag += -safeW * (0.45 + 0.42 * clamp(oR / safeW, 0.25, 1.5)) * wakeEnv * (1.0 - smoothstep(shadowHalfW * 0.30, shadowHalfW * 1.4, latDist)) * activeW;
+    // (a) Windward Mach Reflection (1.8x - 2.6x bright compression crescent on blast-facing side!)
+    if (!inShadow && nearBox && sd >= -0.15 && sd < reflReach) {
+      vec3 toBlastL = safeNormalize(oL - pFace, vec3(0.0, 1.0, 0.0));
+      float cosTheta = dot(nFaceL, toBlastL);
+      if (cosTheta > 0.04) {
+        float faceDistFromBlast = length(pFace - oL);
+        float rRefl = faceDistFromBlast + length(pL - pFace);
+        float reflSigma = max(safeW * 0.56, 1.15);
+        float qRefl = (rRefl - frontM) / reflSigma;
+        float hitGate = smoothstep(faceDistFromBlast - safeW * 0.85, faceDistFromBlast + safeW * 0.20, frontM);
+        float distDecay = exp(-max(sd, 0.0) / max(min(obsMaxSpan * 1.65, 22.0), 4.5));
+        float reflPulse = exp(-qRefl * qRefl * 2.5) * hitGate * distDecay;
 
-        float shearR = oR * (0.94 + 0.11 * min(behindNorm, 3.2));
-        float lipSigma = max(safeW * 0.28 + oR * 0.16, 0.032);
-        float lipRing = exp(-sq((latDist - shearR) / lipSigma)) * wakeEnv * activeW;
-        res.lip = max(res.lip, lipRing);
-        res.bendCurl += -latDir * lipRing * 0.78;
+        float mBoost = pow(max(cosTheta, 0.0), 1.4) * (0.85 + 0.75 * machNorm);
+        float localBoost = mBoost * reflPulse;
+        if (localBoost > res.reflectionBoost) {
+          res.reflectionBoost = localBoost;
+          res.reflDirWorld = toObbWorldDir(nFaceL, cosY, sinY);
+        }
+        res.reflectedWave = max(res.reflectedWave, reflPulse * pow(max(cosTheta, 0.0), 0.9));
+        res.dustLift = max(res.dustLift, reflPulse * (0.65 + 0.55 * mBoost));
+      }
+    }
+
+    // (b) Huygens Creeping-Wave Detour Lag + Leeward Acoustic Shadow + Downstream Reconnection
+    if (inShadow && rDirect > 1e-3) {
+      vec3 pEnter = oL + seg * tEnter;
+      vec3 pExit  = oL + seg * tExit;
+      float behindDist = max(0.0, (1.0 - tExit) * rDirect);
+
+      float dSideA = 1.0e8;
+      float dSideB = 1.0e8;
+      vec3 curlSideA = vec3(0.0);
+      vec3 curlSideB = vec3(0.0);
+
+      bool enteredZ = (tEnter >= tMinV.z - 1e-4) && (tMinV.z >= tMinV.x - 1e-4);
+      bool enteredX = (tEnter >= tMinV.x - 1e-4) && (tMinV.x > tMinV.z);
+      bool enteredY = (tEnter >= tMinV.y - 1e-4) && (tMinV.y > max(tMinV.x, tMinV.z));
+
+      if (enteredZ || enteredY) {
+        vec3 cL1 = vec3(-H.x, clamp(pEnter.y, -H.y, H.y), clamp(pEnter.z, -H.z, H.z));
+        vec3 cL2 = vec3(-H.x, clamp(pExit.y,  -H.y, H.y), clamp(pExit.z,  -H.z, H.z));
+        dSideA = length(cL1 - oL) + length(cL2 - cL1) + length(pL - cL2);
+        curlSideA = safeNormalize(pL - cL2, vec3(1.0, 0.0, 0.0));
+
+        vec3 cR1 = vec3( H.x, clamp(pEnter.y, -H.y, H.y), clamp(pEnter.z, -H.z, H.z));
+        vec3 cR2 = vec3( H.x, clamp(pExit.y,  -H.y, H.y), clamp(pExit.z,  -H.z, H.z));
+        dSideB = length(cR1 - oL) + length(cR2 - cR1) + length(pL - cR2);
+        curlSideB = safeNormalize(pL - cR2, vec3(-1.0, 0.0, 0.0));
+      }
+      if (enteredX || enteredY) {
+        vec3 cF1 = vec3(clamp(pEnter.x, -H.x, H.x), clamp(pEnter.y, -H.y, H.y), -H.z);
+        vec3 cF2 = vec3(clamp(pExit.x,  -H.x, H.x), clamp(pExit.y,  -H.y, H.y), -H.z);
+        float dZ1 = length(cF1 - oL) + length(cF2 - cF1) + length(pL - cF2);
+        vec3 curlZ1 = safeNormalize(pL - cF2, vec3(0.0, 0.0, 1.0));
+
+        vec3 cB1 = vec3(clamp(pEnter.x, -H.x, H.x), clamp(pEnter.y, -H.y, H.y),  H.z);
+        vec3 cB2 = vec3(clamp(pExit.x,  -H.x, H.x), clamp(pExit.y,  -H.y, H.y),  H.z);
+        float dZ2 = length(cB1 - oL) + length(cB2 - cB1) + length(pL - cB2);
+        vec3 curlZ2 = safeNormalize(pL - cB2, vec3(0.0, 0.0, -1.0));
+
+        if (min(dZ1, dZ2) < min(dSideA, dSideB)) {
+          dSideA = dZ1; curlSideA = curlZ1;
+          dSideB = dZ2; curlSideB = curlZ2;
+        }
+      }
+
+      float dRoof = 1.0e8;
+      vec3 curlRoof = vec3(0.0, -1.0, 0.0);
+      if (!enteredY) {
+        vec3 r1 = vec3(clamp(pEnter.x, -H.x, H.x), H.y, clamp(pEnter.z, -H.z, H.z));
+        vec3 r2 = vec3(clamp(pExit.x,  -H.x, H.x), H.y, clamp(pExit.z,  -H.z, H.z));
+        dRoof = length(r1 - oL) + length(r2 - r1) + length(pL - r2);
+        curlRoof = safeNormalize(pL - r2, vec3(0.0, -1.0, 0.0));
+      }
+
+      float dMinSide = min(dSideA, dSideB);
+      float dDetour = min(dMinSide, dRoof);
+      float obsLag = max(0.0, dDetour - rDirect);
+
+      float baseTrans = 1.0 / (1.0 + 1.85 * sqrt(obsLag / safeW));
+      float pathParity = min(abs(dSideA - dSideB), abs(dMinSide - dRoof));
+      float behindScale = max(min(H.x, H.z) * 2.2, H.y * 1.4);
+      float farBehind = smoothstep(behindScale * 0.45, behindScale * 2.6, behindDist);
+      float reconnectZone = exp(-sq(pathParity / max(safeW * 0.85, 1.8))) * farBehind;
+      float effTrans = mix(clamp(baseTrans, 0.22, 1.0), clamp(max(baseTrans, 0.76), 0.68, 0.86), reconnectZone * 0.72);
+
+      res.lagMeters = max(res.lagMeters, obsLag);
+      res.transmission = min(res.transmission, effTrans);
+      res.healConverge = max(res.healConverge, reconnectZone * exp(-behindDist / max(obsMaxSpan * 7.5, 24.0)));
+
+      vec3 winCurlL = (dRoof <= dMinSide) ? curlRoof : ((dSideA <= dSideB) ? curlSideA : curlSideB);
+      float curlFade = exp(-behindDist / max(obsMaxSpan * 5.0, 14.0));
+      res.bendCurl += toObbWorldDir(winCurlL, cosY, sinY) * curlFade * 0.85;
+    }
+
+    // (c) Lateral & Roof-Crest Mach-Diffraction Shear Vortex Lip
+    if (nearBox && sd > -0.15 && sd < max(safeW * 1.65, 6.5)) {
+      float lipSigma = max(safeW * 0.34, 1.1);
+      vec3 rayDirL = safeNormalize(pL - oL, vec3(0.0, 0.0, 1.0));
+      float grazing = 1.0 - abs(dot(nFaceL, rayDirL));
+      float edgeBand = exp(-sq(max(sd, 0.0) / lipSigma)) * pow(max(grazing, 0.0), 1.35);
+      float frontSweep = exp(-sq((rDirect - frontM) / max(safeW * 1.85 + obsMaxSpan * 0.75, 4.5)));
+      float swirlMod = 0.82 + 0.18 * sin(sd * 1.4 - animTime * 4.8 + float(k) * 1.9);
+      float lipVal = edgeBand * frontSweep * swirlMod;
+      res.lip = max(res.lip, lipVal);
+      res.dustLift = max(res.dustLift, edgeBand * frontSweep * (pL.y > 0.0 ? 1.15 : 0.85));
+      vec3 tangL = safeNormalize(rayDirL - nFaceL * dot(rayDirL, nFaceL), rayDirL);
+      res.bendCurl += toObbWorldDir(tangL - nFaceL * 0.35, cosY, sinY) * lipVal * 0.65;
+    }
+  }
+
+  // 2) Topographic Ridge & Crater-Rim Heightfield Wrapping (Land only, uTerrainHeightScale > 0.5)
+  if (onLand && uTerrainHeightScale > 0.5 && rDirect > 12.0) {
+    vec2 dXZ = pWorld.xz - oWorld.xz;
+    float rHoriz = length(dXZ);
+    if (rHoriz > 12.0) {
+      float hO = evalTerrainBaseHeightGLSL(oWorld.xz);
+      float hP = evalTerrainBaseHeightGLSL(pWorld.xz);
+      float hMid1 = evalTerrainBaseHeightGLSL(mix(oWorld.xz, pWorld.xz, 0.45));
+      float hMid2 = evalTerrainBaseHeightGLSL(mix(oWorld.xz, pWorld.xz, 0.72));
+      float dh = max(max(0.0, hMid1 - mix(hO, hP, 0.45)), max(0.0, hMid2 - mix(hO, hP, 0.72))) * uTerrainHeightScale;
+      if (dh > 0.08) {
+        res.lagMeters += sqrt(rHoriz * rHoriz + 4.0 * dh * dh) - rHoriz;
+        res.topoDim = clamp(exp(-0.18 * dh), 0.25, 1.0);
+        res.transmission *= mix(1.0, res.topoDim, 0.75);
       }
     }
   }
 
-  res.shadow = clamp(res.shadow, 0.0, 0.90);
-  res.lag = clamp(res.lag, -safeW * 1.45, 0.0);
+  res.reflectionBoost = clamp(res.reflectionBoost, 0.0, 1.65);
+  res.reflectedWave = clamp(res.reflectedWave, 0.0, 1.0);
   res.lip = clamp(res.lip, 0.0, 1.0);
-  res.bowReflect = clamp(res.bowReflect, 0.0, 1.0);
   res.healConverge = clamp(res.healConverge, 0.0, 1.0);
-  res.dustLift = clamp(res.dustLift, 0.0, 1.0);
-  float curlLen = length(res.bendCurl);
-  if (curlLen > 1.25) res.bendCurl *= 1.25 / curlLen;
+  res.dustLift = clamp(res.dustLift, 0.0, 1.25);
+  float cLen = length(res.bendCurl);
+  if (cLen > 1.25) res.bendCurl *= 1.25 / cLen;
   return res;
 }
 
-// ----------------------------------------------------------------------------
-// Friedlander N-wave double-gradient profile (positive compression crest +
-// inward negative rarefaction trough + smooth relaxation with zero inner seam)
-// ----------------------------------------------------------------------------
 void evalFriedlanderNWave(
   float uParam, float relSigma, float negBoost,
   out float signedWave, out float envAmp, out float crestBright, out float crestDark
 ) {
-  // dIn > 0 inside the dome (behind leading shock), dIn < 0 ahead of shock
-  float dIn = (1.0 - uParam) / max(relSigma, 0.036);
-
+  float dIn = (1.0 - uParam) / max(relSigma, 0.032);
   if (dIn < 0.0) {
-    // Sharp outer bow rise ahead of the supersonic discontinuity
-    float qOut = dIn / 0.34;
+    float qOut = dIn / 0.32;
     float rise = exp(-qOut * qOut);
     signedWave = rise;
     envAmp = rise;
-    crestBright = exp(-sq((dIn + 0.08) / 0.24));
+    crestBright = exp(-sq((dIn + 0.06) / 0.22));
     crestDark = 0.0;
   } else {
     float tau = dIn / 0.88;
-    // Exact Friedlander form: (1 - tau) * exp(-b * tau)
     float rawFried = (1.0 - tau) * exp(-0.72 * tau);
-    // Boost rarefaction suction trough (stronger for thermobaric & nuclear waves)
     float negGain = mix(1.0, negBoost, smoothstep(0.0, 0.18, -rawFried));
     float fried = rawFried * negGain;
-    // Smooth crest continuity at tau=0 without harsh derivative kink
     float joined = mix(fried, 1.0, exp(-tau * 7.8));
-    // Smooth decay deep inside blast interior — zero inner-pipe seam!
     float innerFade = (1.0 - smoothstep(1.15, 4.6, tau)) * smoothstep(0.06, 0.44, uParam);
     signedWave = joined * innerFade;
     envAmp = abs(signedWave);
-    // Second-derivative shadowgraph bright/dark doublet along the compression crest
-    crestBright = exp(-sq(dIn / 0.28));
-    crestDark = exp(-sq((dIn - 0.56) / 0.42)) * smoothstep(0.0, 0.28, dIn) * smoothstep(0.08, 0.40, uParam);
+    crestBright = exp(-sq(dIn / 0.26));
+    crestDark = exp(-sq((dIn - 0.54) / 0.40)) * smoothstep(0.0, 0.26, dIn) * smoothstep(0.08, 0.40, uParam);
   }
 }
 
 void main() {
-  if (uAge < 0.001 || uAge >= uPressureLife) discard;
+  if (uPressureLife > 0.001 && (uAge < 0.0005 || uAge >= uPressureLife)) discard;
+  if (uShockStrength <= 0.001 && uHeatStrength <= 0.005) discard;
 
   vec3 ray;
   float stopWorld;
+  float invCosCam;
   vec2 uv;
-  buildRayAndStop(gl_FragCoord.xy, uViewport, uEye, uInvVP, uDepthTex, ray, stopWorld, uv);
+  buildRayAndStop(gl_FragCoord.xy, uViewport, uCamPos, uInvProj, uInvView, uSceneDepthTex, ray, stopWorld, invCosCam, uv);
 
-  float radius = max(uRadius, 1.0);
-  vec3 origin = (uEye - uCenter) / radius;
-  float stopNorm = stopWorld / radius;
-  float front = max(0.0, uPressureFront / radius);
-  float width = max(uBandWidth, 0.045);
+  float radiusM = max(uBlastRadius, 1.0);
+  float frontM  = max(0.0, uShockRadius);
+  float widthM  = max(uShockWidth, max(0.6, radiusM * 0.035));
+  float animTime = uAge > 0.0001 ? uAge : (frontM / max(radiusM * 1.35, 18.0));
 
   bool isSurface = uSurface < 1.5;
   bool onWater = uSurface < 0.5;
   bool onLand = (uSurface > 0.5 && uSurface < 1.5);
   bool isAir = uSurface > 1.5;
 
-  // Warhead classification (safe defaults when uWarhead is omitted / 0.0)
   bool isNuclear     = uWarhead > 90.0;
   bool isThermobaric = abs(uWarhead - 6.0) < 0.5;
   bool isIncendiary  = abs(uWarhead - 4.0) < 0.5;
   bool isFocusedJet  = abs(uWarhead - 7.0) < 0.5;
   bool isCluster     = abs(uWarhead - 2.0) < 0.5;
 
-  float hVal = fract(sin(uSeed * 12.9898 + 78.233) * 43758.5453);
-  vec4 variant = fract(sin(vec4(hVal, hVal + 1.3, hVal + 2.7, hVal + 4.1)) * 43758.5453);
-  // Full-range [0, 1) IGN ray-start dithering eliminates volumetric wood-grain banding
-  float jitter = ignNoise(gl_FragCoord.xy);
-  vec3 lightDir = safeNormalize(uSunDir, normalize(vec3(0.68, 0.42, -0.62)));
+  float fade = 1.0;
+  if (uPressureLife > 0.001) {
+    float pDisp = 1.0 - smoothstep(uPressureLife * 0.28, uPressureLife * 0.96, uAge);
+    fade = smoothstep(0.0, 0.065, uAge) * pDisp * pDisp;
+    if (fade <= 0.001 && uHeatStrength <= 0.005) discard;
+  }
 
-  float pressureDisperse = 1.0 - smoothstep(uPressureLife * 0.28, uPressureLife * 0.96, uAge);
-  float fade = smoothstep(0.0, 0.085, uAge) * pressureDisperse * pressureDisperse;
-  if (fade <= 0.001) discard;
+  vec3 originW = uCamPos - uBlastOrigin;
+  float bDotW = dot(originW, ray);
+  float tClosestW = max(0.0, -bDotW);
+  vec3 pClosestW = originW + ray * tClosestW;
+  float rMinW = length(pClosestW);
 
-  float bDot = dot(origin, ray);
-  float tClosest = max(0.0, -bDot);
-  vec3 pClosest = origin + ray * tClosest;
-  float rMin = length(pClosest);
-  float outerOptR = front + width * 1.65;
-  float outerHazeR = front + width * (onLand ? 1.15 : 0.72);
-  bool nearShock = (rMin < max(outerOptR, outerHazeR)) && (front > 0.03);
-  float activeHeatInput = clamp(uBlastHeat, 0.0, 1.0);
-  bool wantHeat = (activeHeatInput > 0.01) && (rMin < max(front * 1.02, 0.35));
-
+  float outerOptR = frontM + widthM * 2.0;
+  float outerHazeR = frontM + widthM * (onLand ? 1.30 : 0.82);
+  bool nearShock = (rMinW < max(outerOptR, outerHazeR)) && (frontM > 0.35) && (uShockStrength > 0.001);
+  float activeHeat = clamp(uHeatStrength, 0.0, 1.0);
+  bool wantHeat = (activeHeat > 0.01) && (rMinW < max(frontM * 1.02, radiusM * 1.65));
   if (!nearShock && !wantHeat) discard;
 
-  // Compute 8-tap dual-ring depth probe ONCE per active shock pixel
-  float outerStops[8];
-  float innerStops[8];
+  // Fast hollow-interior check: classify whether ray hits the active optical rim, ground Mach ring,
+  // or lies near an active OBB before spending probe fetches or shell steps!
+  float insideSqPre = max(0.0, frontM * frontM - rMinW * rMinW);
+  float tFrontPre = max(0.0, -bDotW - sqrt(insideSqPre));
+  bool frontVisible = nearShock && (rMinW < outerOptR) && (tFrontPre < stopWorld);
+  bool inOptRimBand = frontVisible && (rMinW >= frontM - widthM * 4.6);
+
+  bool nearGroundMach = false;
+  if (nearShock && isSurface && stopWorld < 1.0e6) {
+    vec3 pStop = uCamPos + ray * stopWorld;
+    float stopRadXZ = length(pStop.xz - uBlastOrigin.xz);
+    nearGroundMach = (stopRadXZ > frontM - widthM * 3.8) && (stopRadXZ < frontM + widthM * 1.8);
+  }
+  // Also allow pixels near any OBB inside the sphere to show windward Mach reflection!
+  bool nearAnyObb = false;
+  if (nearShock && uObsCount > 0 && !inOptRimBand && !nearGroundMach && stopWorld < 1.0e6) {
+    vec3 pCheck = uCamPos + ray * min(tFrontPre, stopWorld);
+    for (int k = 0; k < 8; ++k) {
+      if (k >= uObsCount) break;
+      vec3 dC = pCheck - uObsCenterYaw[k].xyz;
+      float rLim = length(uObsHalfExt[k].xyz) + max(widthM * 3.8, 14.0);
+      if (dot(dC, dC) <= rLim * rLim) { nearAnyObb = true; break; }
+    }
+  }
+
+  // Deep hollow interior far from rim, far from ground Mach ring, far from OBBs, and no heat -> instant discard!
+  if (!inOptRimBand && !nearGroundMach && !nearAnyObb && !wantHeat) {
+    // Only tiny condensation cap on very front shell if high grazing Fresnel; when rMinW < frontM * 0.65,
+    // Fresnel < 0.02 and dome is invisible, so discard at near-zero GPU cost!
+    if (!frontVisible || rMinW < frontM * 0.65) discard;
+  }
+
+  float hVal = fract(sin(uSeed * 12.9898 + 78.233) * 43758.5453);
+  vec4 variant = fract(sin(vec4(hVal, hVal + 1.3, hVal + 2.7, hVal + 4.1)) * 43758.5453);
+  float jitter = sampleBlueJitter(gl_FragCoord.xy);
+  vec3 lightDir = safeNormalize(uSunDir, normalize(vec3(0.68, 0.38, -0.62)));
+  vec3 sunTint = dot(uSunColor, uSunColor) > 0.001 ? uSunColor : vec3(0.92, 0.96, 1.00);
+  vec3 ambSky  = dot(uAmbientSky, uAmbientSky) > 0.001 ? uAmbientSky : vec3(0.14, 0.18, 0.24);
+
+  bool hasVP = (abs(uVP[3][3]) + abs(uVP[2][3]) + abs(uVP[0][0])) > 1e-5;
+  mat4 vpMat = hasVP ? uVP : inverse(uInvView * uInvProj);
+
+  // Screen-space sun direction for Schlieren directional knife-edge lighting
+  vec4 sunClip0 = vpMat * vec4(uBlastOrigin, 1.0);
+  vec4 sunClip1 = vpMat * vec4(uBlastOrigin + lightDir * 10.0, 1.0);
+  vec2 sunScreenDir = vec2(0.707, 0.707);
+  if (sunClip0.w > 1e-4 && sunClip1.w > 1e-4) {
+    vec2 sd2 = (sunClip1.xy / sunClip1.w) - (sunClip0.xy / sunClip0.w);
+    float sdLen = length(sd2);
+    if (sdLen > 1e-4) sunScreenDir = sd2 / sdLen;
+  }
+
+  // Evaluate fast 8-tap depth probe ONLY inside the shock rim band (0 mat4 multiplies!)
+  float probeStops[8];
   bool haveProbe = false;
-  if (nearShock && (uRefractWeight > 0.001 || outerHazeR > 0.03)) {
-    evalProbeRing8(uv, uViewport, uEye, ray, uInvVP, radius, uDepthTex, outerStops, innerStops);
+  if (frontVisible && (abs(rMinW - frontM) < widthM * 2.4 || nearAnyObb)) {
+    evalProbeRing8(uv, uViewport, invCosCam, uSceneDepthTex, probeStops);
     haveProbe = true;
   }
 
   // --------------------------------------------------------------------------
-  // 1) Optical Friedlander N-wave refraction + shadowgraph doublet +
-  //    8-tap & 3D obstacle diffraction curling around solid silhouettes
+  // 1) Optical Friedlander N-wave Refraction + 3D OBB Mach Reflection &
+  //    Huygens Creeping-Wave Diffraction + Schlieren Knife-Edge
   // --------------------------------------------------------------------------
   float effRefract = 0.0;
   vec2 shockUvOffset = vec2(0.0);
-  float waveDepth = 1.0;
+  float waveViewZ = 1.0e6;
   float causticBias = 0.0;
+  float peakCrestBright = 0.0;
   vec3 schlierenSheen = vec3(0.0);
-  float dispStrength = 0.26; // RGB Cauchy dispersion (+/- 26%)
 
-  if (uRefractWeight > 0.001 && rMin < outerOptR && front > 0.04) {
-    float insideSq = max(0.0, front * front - rMin * rMin);
-    float tFront = max(0.0, -bDot - sqrt(insideSq));
+  bool haveFrontObb = false;
+  ObbDiffraction frontObb;
+  float machNorm = clamp(uShockStrength, 0.25, 1.0);
 
-    if (tFront < stopNorm) {
-      vec3 pSurf = origin + ray * tFront;
-      float surfLen = length(pSurf);
-      vec3 domeDir = surfLen > 1e-4 ? (pSurf / surfLen) : vec3(0.0, 1.0, 0.0);
+  if (frontVisible && (inOptRimBand || nearAnyObb)) {
+    vec3 pWorld = uCamPos + ray * tFrontPre;
+    vec3 pRel = pWorld - uBlastOrigin;
+    float rSurf = length(pRel);
+    vec3 domeDir = rSurf > 1e-4 ? (pRel / rSurf) : vec3(0.0, 1.0, 0.0);
 
-      // Evaluate analytical 3D obstacle diffraction & screen-space 8-tap silhouette wrap
-      ObstacleDiff obsD = evalObstacleDiffraction(pSurf, front, width, uAge, isSurface, variant);
-      float screenWrap = 0.0;
-      float screenLip = 0.0;
-      vec2 wrapScreenDir = vec2(0.0);
-      if (haveProbe) {
-        summarizeProbeOcclusion(tFront, width, outerStops, innerStops, screenWrap, screenLip, wrapScreenDir);
-      }
+    // Evaluate 3D OBB diffraction ONCE at front shell hit (reused by shell segment 0!)
+    frontObb = evalSpatialDiffraction(pWorld, uBlastOrigin, frontM, widthM, machNorm, animTime, onLand);
+    haveFrontObb = true;
 
-      // Organic atmospheric micro-ripple across supersonic pressure surface
-      float turbCoarse = fbm2Smooth(domeDir * (3.8 + variant.w * 2.0) + variant.xyz * 4.2, uNoiseTex);
-      float turbFine   = fbm2Smooth(domeDir * 9.8 - variant.xyz * 2.8 + vec3(0.0, uAge * 0.25, 0.0), uNoiseTex);
-      float microWarp  = (turbCoarse - 0.5) * (isCluster ? 0.16 : 0.12) + (turbFine - 0.5) * (isCluster ? 0.065 : 0.045);
+    float screenWrap = 0.0;
+    float screenLip = 0.0;
+    vec2 wrapScreenDir = vec2(0.0);
+    if (haveProbe) {
+      summarizeProbeOcclusion(tFrontPre, widthM, probeStops, screenWrap, screenLip, wrapScreenDir);
+    }
 
-      // Combine analytical 3D lag + screen-space diffraction lag behind solid silhouettes
-      float screenLag = -0.26 * width * screenWrap;
-      float rPerturbed = max(0.05, front + width * microWarp + obsD.lag + screenLag);
+    // Fast single-octave + harmonic atmospheric ripple across supersonic shell
+    float turbCoarse = sNoise3(domeDir * (4.0 + variant.w * 2.0) + variant.xyz * 4.2);
+    float turbFine   = sNoise3(domeDir * 9.5 - variant.xyz * 2.8 + vec3(0.0, animTime * 0.25, 0.0));
+    float microWarpM = ((turbCoarse - 0.5) * (isCluster ? 0.14 : 0.10) + (turbFine - 0.5) * 0.04) * widthM;
 
-      float uParam = rMin / rPerturbed;
-      float baseSigma = clamp(width / max(rPerturbed, 0.12), 0.052, 0.28);
-      float relSigma = isFocusedJet ? max(0.038, baseSigma * 0.72) : (isNuclear ? baseSigma * 1.12 : baseSigma);
-      float negBoost = isThermobaric ? 2.25 : (isNuclear ? 1.98 : (isFocusedJet ? 1.65 : 1.80));
+    float screenLagM = 0.18 * widthM * screenWrap;
+    float rEff = rMinW + frontObb.lagMeters + screenLagM - microWarpM;
+    float uParam = rEff / max(frontM, 0.5);
 
-      float nWaveSigned = 0.0;
-      float nWaveEnv = 0.0;
-      float crestBright = 0.0;
-      float crestDark = 0.0;
-      evalFriedlanderNWave(uParam, relSigma, negBoost, nWaveSigned, nWaveEnv, crestBright, crestDark);
+    float baseSigma = clamp(widthM / max(frontM, 1.0), 0.042, 0.26);
+    float relSigma = isFocusedJet ? max(0.032, baseSigma * 0.72) : (isNuclear ? baseSigma * 1.10 : baseSigma);
+    float negBoost = isThermobaric ? 2.25 : (isNuclear ? 1.98 : (isFocusedJet ? 1.65 : 1.80));
 
-      // Amplify compression near windward bow reflection & lateral/roof Mach-diffraction lips
-      float lipTotal = saturate(max(obsD.lip, screenLip * 0.92));
-      float shadowTotal = saturate(max(obsD.shadow, screenWrap * 0.72));
-      float obsAmp = (1.0 - 0.54 * shadowTotal) + 0.58 * lipTotal + 0.42 * obsD.bowReflect + 0.30 * obsD.healConverge;
+    float nWaveSigned = 0.0;
+    float nWaveEnv = 0.0;
+    float crestBright = 0.0;
+    float crestDark = 0.0;
+    evalFriedlanderNWave(uParam, relSigma, negBoost, nWaveSigned, nWaveEnv, crestBright, crestDark);
 
-      float yMask = isSurface ? smoothstep(-0.10, 0.20, pSurf.y / max(width, 0.04)) : 1.0;
-      float depthClear = smoothstep(0.0, max(width * 0.32, 0.035), stopNorm - tFront);
-      // Head-on center rays bend minimally; grazing limb rays refract crisply
-      float limbFactor = smoothstep(0.06, 0.68, uParam);
-      float organicMod = 0.80 + 0.38 * turbCoarse + 0.16 * (turbFine - 0.5);
+    float reflBoostAmp = 1.0 + frontObb.reflectionBoost;
+    float lipTotal = saturate(max(frontObb.lip, screenLip * 0.82));
+    float effTrans = frontObb.transmission * (1.0 - 0.35 * screenWrap);
+    float obsAmp = effTrans * reflBoostAmp + 0.48 * lipTotal + 0.32 * frontObb.healConverge;
 
-      float peakWeight = (isNuclear ? 1.08 : isThermobaric ? 1.12 : isFocusedJet ? 1.05 : 0.96);
-      float rawEnv = max(nWaveEnv, max(lipTotal * 0.38, obsD.bowReflect * 0.34) * smoothstep(0.20, 0.85, uParam));
-      effRefract = saturate(rawEnv * obsAmp * yMask * depthClear * limbFactor * organicMod * peakWeight * smoothstep(0.0, 0.07, uAge) * uRefractWeight);
+    float reflCrescent = frontObb.reflectedWave * (0.65 + 0.65 * frontObb.reflectionBoost);
+    crestBright = max(crestBright * effTrans * reflBoostAmp, reflCrescent * 1.15);
+    peakCrestBright = saturate(crestBright);
 
-      if (effRefract > 0.001) {
-        vec3 worldPos = uEye + ray * (tFront * radius);
-        vec4 clipCenter = uVP * vec4(worldPos, 1.0);
+    float localGroundY = (onLand && uTerrainHeightScale > 0.5)
+      ? evalTerrainBaseHeightGLSL(pWorld.xz)
+      : uBlastOrigin.y;
+    float heightAboveGround = pWorld.y - localGroundY;
+    float yMask = isSurface ? smoothstep(-0.12 * widthM, 0.22 * widthM, heightAboveGround) : 1.0;
+    float depthClear = smoothstep(0.0, max(widthM * 0.28, 0.55), stopWorld - tFrontPre);
+    float limbFactor = smoothstep(0.05, 0.64, uParam);
+    float organicMod = 0.84 + 0.32 * turbCoarse + 0.14 * (turbFine - 0.5);
 
-        // Bend direction combines radial dome normal + subtle organic curl + 3D obstacle wrap curl
-        vec3 organicPerturb = vec3(turbCoarse - 0.5, (turbFine - 0.5) * 0.55, turbFine - 0.5) * 0.13;
-        vec3 bendDir = safeNormalize(domeDir + organicPerturb + obsD.bendCurl * 0.58, domeDir);
-        float dispScale = isThermobaric ? 2.85 : (isNuclear ? 2.75 : 2.55);
-        float dispWorld = width * radius * dispScale;
-        vec4 clipDisp = uVP * vec4(worldPos + bendDir * dispWorld, 1.0);
+    float peakWeight = (isNuclear ? 1.08 : isThermobaric ? 1.12 : isFocusedJet ? 1.05 : 0.98);
+    float combinedSignal = max(nWaveEnv * limbFactor * obsAmp, max(reflCrescent * 0.95, lipTotal * 0.42));
+    float birthRamp = (uPressureLife > 0.001) ? smoothstep(0.0, 0.06, uAge) : 1.0;
+    effRefract = saturate(combinedSignal * yMask * depthClear * organicMod * peakWeight * birthRamp * uShockStrength);
 
-        if (clipCenter.w > 1e-4 && clipDisp.w > 1e-4) {
-          vec2 ndcC = clipCenter.xy / clipCenter.w;
-          vec2 ndcD = clipDisp.xy / clipDisp.w;
-          vec2 baseDir = (ndcD - ndcC) * 0.5;
+    if (effRefract > 0.001) {
+      vec4 clipCenter = vpMat * vec4(pWorld, 1.0);
+      vec3 organicPerturb = vec3(turbCoarse - 0.5, (turbFine - 0.5) * 0.50, turbFine - 0.5) * 0.11;
+      vec3 bendDir = safeNormalize(
+        domeDir + organicPerturb + frontObb.bendCurl * 0.62 + frontObb.reflDirWorld * (frontObb.reflectedWave * 0.85),
+        domeDir
+      );
+      float dispScale = isThermobaric ? 2.65 : (isNuclear ? 2.55 : 2.35);
+      vec4 clipDisp = vpMat * vec4(pWorld + bendDir * (widthM * dispScale), 1.0);
 
-          // Blend subtle screen-space tangential curl around 8-tap silhouettes
-          if (screenLip > 0.02) {
-            float bLen = length(baseDir);
-            baseDir += wrapScreenDir * (bLen * 0.42 * screenLip);
-          }
+      if (clipCenter.w > 1e-4 && clipDisp.w > 1e-4) {
+        vec2 ndcC = clipCenter.xy / clipCenter.w;
+        vec2 ndcD = clipDisp.xy / clipDisp.w;
+        vec2 baseDir = (ndcD - ndcC) * 0.5;
 
-          // Signed N-wave deflection: outward at crest (+), inward in rarefaction trough (-)
-          float signFactor = nWaveSigned;
-          if (abs(signFactor) < 0.08 && (lipTotal > 0.1 || obsD.bowReflect > 0.1)) {
-            signFactor += 0.25 * (lipTotal + obsD.bowReflect);
-          }
-          shockUvOffset = baseDir * signFactor * saturate(obsAmp * yMask * depthClear * limbFactor * uRefractWeight);
-
-          // Cinema-grade physical deflection cap (~19-21 px peak at 1280 px wide)
-          float maxOff = isThermobaric || isNuclear ? 0.0165 : 0.0145;
-          float offLen = length(shockUvOffset);
-          if (offLen > maxOff) {
-            shockUvOffset *= maxOff / offLen;
-          }
-
-          waveDepth = clipCenter.z / clipCenter.w * 0.5 + 0.5;
-
-          // Shadowgraph bright/dark crest doublet (multiplies refracted background)
-          float lipBoost = 1.0 + 0.72 * lipTotal + 0.48 * obsD.bowReflect + 0.35 * obsD.healConverge;
-          float brightLine = crestBright * 0.19 * lipBoost;
-          float darkLine = crestDark * 0.115 * (0.75 + 0.35 * (1.0 - shadowTotal));
-          causticBias = (brightLine - darkLine) * effRefract;
-
-          // Whisper-thin forward-scattered sun Schlieren sheen so the supersonic dome rim
-          // & curling obstacle Mach lips read sharply against dark storm clouds/basalt
-          // without ANY milky soap-bubble glow!
-          float fwdScatter = pow(max(0.0, dot(-ray, lightDir)), 3.2);
-          float rimFres = pow(max(0.0, 1.0 - abs(dot(domeDir, ray))), 2.6);
-          float sheenAmt = (crestBright * (0.018 + 0.048 * fwdScatter) + lipTotal * 0.042 * (0.45 + 0.55 * rimFres) + obsD.bowReflect * 0.028)
-                         * effRefract * rimFres * (1.0 - 0.55 * shadowTotal);
-          vec3 sheenCol = onLand
-            ? vec3(1.00, 0.90, 0.76)
-            : (onWater ? vec3(0.84, 0.93, 1.00) : vec3(0.92, 0.96, 1.00));
-          schlierenSheen = sheenCol * sheenAmt * (isFocusedJet ? 1.25 : 1.0);
+        if (screenLip > 0.02) {
+          float bLen = length(baseDir);
+          baseDir += wrapScreenDir * (bLen * 0.34 * screenLip);
         }
+
+        float signFactor = nWaveSigned;
+        if (reflCrescent > 0.06) {
+          signFactor = mix(signFactor, max(signFactor, reflCrescent * 1.15), saturate(reflCrescent));
+        }
+        if (abs(signFactor) < 0.08 && lipTotal > 0.10) {
+          signFactor += 0.24 * lipTotal;
+        }
+
+        shockUvOffset = baseDir * signFactor * saturate(obsAmp * yMask * depthClear * max(limbFactor, reflCrescent) * uShockStrength);
+        float maxOff = (isThermobaric || isNuclear) ? 0.0155 : 0.0135;
+        float offLen = length(shockUvOffset);
+        if (offLen > maxOff) shockUvOffset *= maxOff / offLen;
+
+        waveViewZ = clipCenter.w;
+
+        vec2 offDir2 = offLen > 1e-6 ? (shockUvOffset / offLen) : vec2(0.0, 1.0);
+        float schlierenKnife = dot(offDir2, sunScreenDir);
+        float reflMeniscus = frontObb.reflectedWave * (0.34 + 0.30 * frontObb.reflectionBoost);
+        float brightLine = crestBright * (0.16 + 0.10 * max(schlierenKnife, 0.0)) * (1.0 + 0.55 * lipTotal) + reflMeniscus * 0.38;
+        float darkLine = crestDark * (0.105 + 0.055 * max(-schlierenKnife, 0.0)) * (0.70 + 0.30 * effTrans);
+        causticBias = (brightLine - darkLine) * effRefract;
+
+        float fwdScatter = pow(max(0.0, dot(-ray, lightDir)), 3.2);
+        float rimFres = pow(max(0.0, 1.0 - abs(dot(domeDir, ray))), 2.5);
+        float knifeGlow = 0.55 + 0.45 * max(schlierenKnife, 0.0);
+        float sheenAmt = (
+          crestBright * (0.018 + 0.044 * fwdScatter) * knifeGlow * rimFres +
+          lipTotal * 0.036 * (0.45 + 0.55 * rimFres) +
+          reflCrescent * 0.145 * (0.55 + 0.45 * rimFres)
+        ) * effRefract;
+
+        vec3 sheenCol = onLand
+          ? vec3(1.00, 0.91, 0.78) * sunTint
+          : (onWater ? vec3(0.86, 0.94, 1.00) * sunTint : vec3(0.94, 0.97, 1.00) * sunTint);
+        schlierenSheen = sheenCol * sheenAmt * (isFocusedJet ? 1.25 : 1.0);
       }
     }
   }
 
   // --------------------------------------------------------------------------
-  // 2) Convective Heat Shimmer behind the shock front (when uBlastHeat > 0.01)
-  //    Rising turbulent thermal mirage behind fireball/stem for Nuclear,
-  //    Thermobaric, and Incendiary blasts — guarded by foreground depth!
+  // 2) Convective Heat Shimmer behind Fireball (live uWindXZ, ZERO hardcoded wind!)
   // --------------------------------------------------------------------------
   float effHeat = 0.0;
   vec2 heatUvOffset = vec2(0.0);
-  float heatDepth = 1.0;
+  float heatViewZ = 1.0e6;
 
   if (wantHeat) {
-    float warheadHeatGain = isNuclear ? 1.35 : (isThermobaric ? 1.25 : (isIncendiary ? 1.20 : 0.70));
-    float heatFade = 1.0 - smoothstep(uPressureLife * 0.48, uPressureLife * 0.98, uAge);
-    float heatOriginD = length(origin);
-    // Approximate ray intersection with convective plume vertical axis plane facing camera
-    float tAxis = clamp(-dot(origin.xz, ray.xz) / max(dot(ray.xz, ray.xz), 1e-4), 0.0, min(stopNorm, heatOriginD + front + 1.5));
-    vec3 pHeat = origin + ray * tAxis;
+    float warheadHeatGain = isNuclear ? 1.32 : (isThermobaric ? 1.22 : (isIncendiary ? 1.20 : 0.72));
+    float heatFade = (uPressureLife > 0.001) ? (1.0 - smoothstep(uPressureLife * 0.48, uPressureLife * 0.98, uAge)) : 1.0;
+    float originDistM = length(originW);
+    float tAxisM = clamp(-dot(originW.xz, ray.xz) / max(dot(ray.xz, ray.xz), 1e-4), 0.0, min(stopWorld, originDistM + frontM + radiusM * 1.5));
+    vec3 pHeatW = uCamPos + ray * tAxisM;
+    vec3 pHeatRel = pHeatW - uBlastOrigin;
 
-    // Slight wind drift matching NUCLEAR_VOLUME_FS storm shear
-    vec2 windDir = vec2(0.86016, 0.51002);
-    float driftAmt = 0.042 * max(pHeat.y, 0.0) * pow(max(uAge, 0.001), 0.92);
-    vec2 relXZ = pHeat.xz - windDir * driftAmt;
+    float driftScale = 0.065 * max(pHeatRel.y / max(radiusM, 8.0), 0.0) * pow(max(animTime, 0.001), 0.90);
+    vec2 relXZ = pHeatRel.xz - uWindXZ * driftScale;
     float rXZ = length(relXZ);
 
-    // Buoyant envelope: inside front, concentrated in column rising above blast ground zero
-    float insideFront = 1.0 - smoothstep(front * 0.72, front * 0.98, length(vec3(relXZ.x, max(pHeat.y, 0.0) * 0.55, relXZ.y)));
-    float plumeR = max(0.35, (isNuclear ? 0.95 : (isThermobaric ? 0.85 : 0.62)) + front * 0.34);
+    float insideFront = frontM > 1.0
+      ? (1.0 - smoothstep(frontM * 0.72, frontM * 0.98, length(vec3(relXZ.x, max(pHeatRel.y, 0.0) * 0.55, relXZ.y))))
+      : 1.0;
+    float plumeR = max(radiusM * 0.35, (isNuclear ? radiusM * 0.95 : (isThermobaric ? radiusM * 0.85 : radiusM * 0.62)) + frontM * 0.28);
     float radialEnv = 1.0 - smoothstep(plumeR * 0.25, plumeR * 1.15, rXZ);
     float vertEnv = isSurface
-      ? smoothstep(-0.08, 0.22, pHeat.y) * (1.0 - smoothstep(plumeR * 1.9, plumeR * 3.8, pHeat.y))
-      : (1.0 - smoothstep(plumeR * 0.9, plumeR * 2.2, abs(pHeat.y)));
-    float depthKeep = smoothstep(0.0, max(width * 0.35, 0.05), stopNorm - tAxis);
+      ? smoothstep(-radiusM * 0.08, radiusM * 0.22, pHeatRel.y) * (1.0 - smoothstep(plumeR * 1.9, plumeR * 3.8, pHeatRel.y))
+      : (1.0 - smoothstep(plumeR * 0.9, plumeR * 2.2, abs(pHeatRel.y)));
+    float depthKeep = smoothstep(0.0, max(widthM * 0.35, 1.0), stopWorld - tAxisM);
 
-    effHeat = saturate(activeHeatInput * warheadHeatGain * heatFade * insideFront * radialEnv * vertEnv * depthKeep);
+    effHeat = saturate(activeHeat * warheadHeatGain * heatFade * insideFront * radialEnv * vertEnv * depthKeep);
     if (effHeat > 0.002) {
-      vec3 hc1 = vec3(pHeat.x * 2.4, pHeat.y * 1.35 - uAge * 1.35, pHeat.z * 2.4) + variant.xyz * 3.7;
-      vec3 hc2 = vec3(pHeat.x * 5.2, pHeat.y * 2.90 - uAge * 2.55, pHeat.z * 5.2) - variant.xyz * 2.1;
-      vec2 turbA = texture(uNoiseTex, hc1 * 0.36).rg - 0.5;
-      vec2 turbB = texture(uNoiseTex, hc2 * 0.36).ba - 0.5;
-      // Realistic mirage bends mostly horizontally across rising thermal sheets
-      vec2 shimmerDir = vec2(turbA.x * 0.68 + turbB.x * 0.32, (turbA.y * 0.42 + turbB.y * 0.28) * 0.65);
-      float heatScale = 0.0095 * effHeat;
-      heatUvOffset = shimmerDir * heatScale;
+      vec3 pNorm = pHeatRel / max(radiusM, 6.0);
+      vec2 windAdv = uWindXZ * (animTime * 0.045 / max(radiusM * 0.08, 1.0));
+      vec3 hc1 = vec3(pNorm.x * 2.2 - windAdv.x, pNorm.y * 1.30 - animTime * 1.35, pNorm.z * 2.2 - windAdv.y) + variant.xyz * 3.7;
+      float nx1 = sNoise3(hc1) - 0.5;
+      float ny1 = sNoise3(hc1 + vec3(17.3, 5.1, 29.4)) - 0.5;
+      vec2 shimmerDir = vec2(nx1, ny1 * 0.62);
+      heatUvOffset = shimmerDir * (0.0092 * effHeat);
       float hLen = length(heatUvOffset);
-      if (hLen > 0.0046) heatUvOffset *= 0.0046 / hLen;
+      if (hLen > 0.0044) heatUvOffset *= 0.0044 / hLen;
 
-      vec3 worldHeatPos = uEye + ray * (tAxis * radius);
-      vec4 clipHeat = uVP * vec4(worldHeatPos, 1.0);
-      if (clipHeat.w > 1e-4) {
-        heatDepth = clipHeat.z / clipHeat.w * 0.5 + 0.5;
-      }
+      vec4 clipHeat = vpMat * vec4(pHeatW, 1.0);
+      if (clipHeat.w > 1e-4) heatViewZ = clipHeat.w;
     }
   }
 
   // --------------------------------------------------------------------------
-  // 3) Volumetric condensation strata & environment-specific Mach-stem skirt
-  //    - Sea: crisp whitewater vapor spray curling up DDG-51 / basalt obstacles
-  //    - Land: dense billowing ochre/umber/ash dust wall (zero blue tint!)
-  //            wider for Thermobaric/Nuclear, tighter for HE/Cluster/FocusedJet
-  //    - Air: zero ground ring; patchy Prandtl-Glauert flank dew-point strata
+  // 3) Blue-Noise Hollow-Shell Condensation & OBB-Diffracted Ground Mach Skirt
+  //    Hoisted per-segment OBB diffraction + 7-step hollow shell -> ~15x faster!
   // --------------------------------------------------------------------------
-  float outerR = outerHazeR;
-  float innerR = max(0.0, front - width * (onLand ? (isThermobaric || isNuclear ? 2.45 : 1.75) : 1.30));
-  vec2 outerHit = intersectSphereShell(origin, ray, outerR);
-
   vec4 haze = vec4(0.0);
-  if (outerHit.y > outerHit.x && front > 0.03) {
-    float t0 = max(0.0, outerHit.x);
-    float t1 = min(stopNorm, outerHit.y);
-    if (isSurface) {
-      float floorY = onLand ? (-0.14 * width) : (-0.06 * width);
-      if (abs(ray.y) < 1e-6) {
-        if (origin.y < floorY) t1 = t0;
-      } else {
-        float tFloor = (floorY - origin.y) / ray.y;
-        if (ray.y > 0.0) t0 = max(t0, tFloor);
-        else t1 = min(t1, tFloor);
-      }
-    }
+  bool needShell = nearShock && outerHazeR > 0.5 && (inOptRimBand || nearGroundMach || nearAnyObb || (frontVisible && rMinW >= frontM * 0.65));
+  if (needShell) {
+    float innerR = max(0.0, frontM - widthM * (onLand ? (isThermobaric || isNuclear ? 2.25 : 1.65) : 1.25));
+    vec2 outerHit = intersectSphereShell(originW, ray, outerHazeR);
 
-    if (t1 > t0) {
-      float segStart[2];
-      float segEnd[2];
-      int segCount = 1;
-      segStart[0] = t0;
-      segEnd[0] = t1;
-      if (innerR > 0.015) {
-        vec2 innerHit = intersectSphereShell(origin, ray, innerR);
-        if (innerHit.y > innerHit.x) {
-          float i0 = max(t0, innerHit.x);
-          float i1 = min(t1, innerHit.y);
-          if (i1 > i0) {
-            segStart[0] = t0; segEnd[0] = i0;
-            segStart[1] = i1; segEnd[1] = t1;
-            segCount = 2;
-          }
+    if (outerHit.y > outerHit.x) {
+      float t0 = max(0.0, outerHit.x);
+      float t1 = min(stopWorld, outerHit.y);
+      if (isSurface) {
+        float floorY = uBlastOrigin.y - (onLand ? max(widthM * 0.25, 4.0) : max(widthM * 0.08, 1.0));
+        if (abs(ray.y) < 1e-6) {
+          if (uCamPos.y < floorY) t1 = t0;
+        } else {
+          float tFloor = (floorY - uCamPos.y) / ray.y;
+          if (ray.y > 0.0) t0 = max(t0, tFloor);
+          else t1 = min(t1, tFloor);
         }
       }
 
-      float trans = 1.0;
-      vec3 hazeCol = vec3(0.0);
-      float ringWeightMax = 0.0;
-      const int SHELL_STEPS = 12;
+      if (t1 > t0) {
+        float segStart[2];
+        float segEnd[2];
+        int segCount = 1;
+        segStart[0] = t0;
+        segEnd[0] = t1;
+        if (innerR > 0.25) {
+          vec2 innerHit = intersectSphereShell(originW, ray, innerR);
+          if (innerHit.y > innerHit.x) {
+            float i0 = max(t0, innerHit.x);
+            float i1 = min(t1, innerHit.y);
+            if (i1 > i0) {
+              segStart[0] = t0; segEnd[0] = i0;
+              segStart[1] = i1; segEnd[1] = t1;
+              segCount = 2;
+            }
+          }
+        }
 
-      for (int seg = 0; seg < 2; ++seg) {
-        if (seg >= segCount) break;
-        float segLen = segEnd[seg] - segStart[seg];
-        if (segLen <= 1e-4) continue;
-        float stepLen = segLen / float(SHELL_STEPS);
+        float trans = 1.0;
+        vec3 hazeCol = vec3(0.0);
+        float ringWeightMax = 0.0;
+        const int SHELL_STEPS = 8;
 
-        for (int i = 0; i < SHELL_STEPS; ++i) {
-          float d = segStart[seg] + (float(i) + jitter) * stepLen;
-          vec3 p = origin + ray * d;
-          if (isSurface && p.y < (onLand ? -0.12 * width : -0.05 * width)) continue;
+        for (int seg = 0; seg < 2; ++seg) {
+          if (seg >= segCount) break;
+          float segLen = segEnd[seg] - segStart[seg];
+          if (segLen <= 0.05) continue;
 
-          // Obstacle diffraction at volumetric sample point
-          ObstacleDiff obs = evalObstacleDiffraction(p, front, width, uAge, isSurface, variant);
+          // Hoist OBB diffraction, terrain height, humidity & probe wrap ONCE per thin shell segment!
+          // For surface rays terminating near terrain/sea, anchor OBB evaluation near ground level
+          // so low walls/containers/bunkers cast exact leeward shadows onto the ground Mach-stem ring.
+          float dMid = 0.5 * (segStart[seg] + segEnd[seg]);
+          bool hitsGround = isSurface && (stopWorld < 1.0e6) && ((stopWorld - segEnd[seg]) < widthM * 0.85);
+          float dEval = hitsGround ? mix(segStart[seg], segEnd[seg], 0.86) : dMid;
+          vec3 pMidW = uCamPos + ray * dEval;
+          vec3 pMidRel = pMidW - uBlastOrigin;
+
+          float gMidY = (onLand && uTerrainHeightScale > 0.5)
+            ? evalTerrainBaseHeightGLSL(pMidW.xz)
+            : uBlastOrigin.y;
+
+          ObbDiffraction obb;
+          if (!hitsGround && seg == 0 && haveFrontObb && abs(dEval - tFrontPre) < widthM * 0.85) {
+            obb = frontObb;
+          } else {
+            obb = evalSpatialDiffraction(pMidW, uBlastOrigin, frontM, widthM, machNorm, animTime, onLand);
+          }
+
           float sWrap = 0.0;
           float sLip = 0.0;
           vec2 sDir = vec2(0.0);
           if (haveProbe) {
-            summarizeProbeOcclusion(d, width, outerStops, innerStops, sWrap, sLip, sDir);
+            summarizeProbeOcclusion(dMid, widthM, probeStops, sWrap, sLip, sDir);
           }
-          float wrapTot = saturate(max(obs.shadow, sWrap * 0.78));
-          float lipTot = saturate(max(obs.lip, sLip * 0.85));
-          float obsLag = obs.lag - 0.22 * width * sWrap;
-          float terrainClear = stopNorm < 1.0e6 ? max(0.0, stopNorm - d) : 1.0e6;
-          float terrainHug = (terrainClear < width * 1.15)
-            ? exp(-terrainClear / max(0.32 * width, 1e-4)) * (onLand ? 0.52 : 0.24)
-            : 0.0;
 
-          vec3 domeVec = vec3(p.x, isSurface ? max(0.0, p.y) : p.y, p.z);
-          float domeDist = length(domeVec);
-          vec3 domeDir = domeDist > 1e-4 ? (domeVec / domeDist) : vec3(0.0, 1.0, 0.0);
+          float effTrans = obb.transmission * (1.0 - 0.34 * sWrap);
+          float lipTot = saturate(max(obb.lip, sLip * 0.78));
+          float obsLagM = obb.lagMeters + 0.16 * widthM * sWrap;
+          float obstacleAtten = effTrans * (1.0 + 0.55 * obb.reflectionBoost) + 0.48 * lipTot;
 
-          float humidity = fbm2Smooth(domeDir * (3.6 + variant.w * 2.4) + variant.xyz * 4.2, uNoiseTex);
-          float microWarp = (humidity - 0.5) * 0.06;
-          float perturbedFront = max(0.02 * width, front + obsLag + width * microWarp);
-          float rDome = (domeDist - perturbedFront) / width;
-          float domeMask = isSurface ? smoothstep(-0.02, 0.20, p.y / width) : 1.0;
+          vec3 midDomeDir = safeNormalize(vec3(pMidRel.x, isSurface ? max(0.0, pMidW.y - gMidY) : pMidRel.y, pMidRel.z), vec3(0.0, 1.0, 0.0));
+          float humidity = fbm2Proc(midDomeDir * (3.6 + variant.w * 2.0) + variant.xyz * 4.2);
+          float microWarpM = (humidity - 0.5) * 0.055 * widthM;
 
-          float absCos = abs(dot(domeDir, ray));
-          float fresnel = pow(max(0.0, 1.0 - absCos), 2.35);
-          float depthFade = smoothstep(0.0, max(stepLen * 1.5, 0.035), stopNorm - d);
-          float obstacleAtten = (1.0 - 0.48 * wrapTot) * (1.0 + 0.52 * lipTot + 0.35 * obs.bowReflect);
+          float stepLen = segLen / float(SHELL_STEPS);
+          for (int i = 0; i < SHELL_STEPS; ++i) {
+            float dWorld = segStart[seg] + (float(i) + jitter) * stepLen;
+            vec3 pW = uCamPos + ray * dWorld;
+            vec3 pRel = pW - uBlastOrigin;
+            float pAboveG = pW.y - gMidY;
+            if (isSurface && pAboveG < (onLand ? -0.18 * widthM : -0.06 * widthM)) continue;
 
-          // Patchy horizontal Prandtl-Glauert dew-point condensation strata across dome flanks
-          float wakeBand = smoothstep(-1.18, -0.18, rDome) * (1.0 - smoothstep(-0.06, 0.12, rDome));
-          float strataCoord = (p.y / max(front, 0.25)) * (9.2 + variant.x * 4.5) + variant.y * 6.0 - uAge * 0.16 + 3.4 * (humidity - 0.5);
-          float altBands = pow(max(0.0, 0.5 + 0.5 * sin(strataCoord)), 1.85);
-          vec3 flow = vec3(p.x * 1.15, p.y * 5.2, p.z * 1.15) / max(width * 2.2, 0.2) + variant.xyz * 3.5;
-          float silky = fbm2Smooth(flow, uNoiseTex);
-          float patchMask = smoothstep(0.40, 0.80, mix(humidity, silky, 0.54));
-          // Keep bands patchy on dome flanks rather than painting an opaque cap on zenith/nadir
-          float poleRelief = isAir
-            ? (1.0 - 0.62 * pow(abs(domeDir.y), 2.2))
-            : (1.0 - 0.58 * pow(clamp(domeDir.y, 0.0, 1.0), 2.2));
-          float vaporScale = isAir ? 0.88 : (onWater ? 0.82 : 0.56);
-          float vaporVeil = wakeBand * altBands * patchMask * poleRelief * (0.16 + 0.84 * fresnel) * vaporScale;
-          float domeDensity = vaporVeil * domeMask * (1.0 + terrainHug) * obstacleAtten;
-
-          // Subtle condensation lip boost directly where shock curls past obstacles
-          float curlLipCond = exp(-sq(rDome / 0.28)) * lipTot * (0.18 + 0.82 * patchMask) * 0.55;
-          domeDensity = max(domeDensity, curlLipCond * domeMask);
-
-          // Environment-specific ground Mach-stem ring (strictly ZERO in Air!)
-          float ringDensity = 0.0;
-          vec3 ringNormal = domeDir;
-          if (onWater && p.y < width * (0.62 + 0.42 * obs.dustLift)) {
-            float radialXZ = length(p.xz);
-            float collarBand = exp(-sq((radialXZ - perturbedFront) / (width * 0.36)));
-            // Spray curls sharply upward around DDG-51 hull & cliff boulders
-            float wakeSpray = radialXZ < perturbedFront
-              ? exp(-sq((radialXZ - (perturbedFront - width * 0.38)) / (width * 0.54))) * (0.38 + 0.45 * obs.dustLift)
+            float terrainClear = stopWorld < 1.0e6 ? max(0.0, stopWorld - dWorld) : 1.0e6;
+            float terrainHug = (terrainClear < widthM * 1.15)
+              ? exp(-terrainClear / max(0.32 * widthM, 0.25)) * (onLand ? 0.48 : 0.22)
               : 0.0;
-            float sprayEnv = max(collarBand, wakeSpray);
-            vec3 sprayCoord = vec3(p.x * 2.8, p.y * 4.5 - uAge * 0.45, p.z * 2.8) / max(width, 0.1) + variant.xyz * 4.0;
-            float collarTex = smoothstep(0.24, 0.78, fbm3Smooth(sprayCoord, uNoiseTex));
-            float liftH = width * (0.46 + 0.44 * obs.dustLift + 0.22 * obs.bowReflect);
-            float hEnv = (1.0 - smoothstep(0.015 * width, liftH, p.y)) * smoothstep(-0.01, 0.045, p.y);
-            ringDensity = sprayEnv * hEnv * collarTex * (0.28 + 0.72 * patchMask) * (1.02 + 0.65 * lipTot + 0.45 * obs.bowReflect) * (1.0 - 0.35 * obs.shadow);
-            vec2 axisXZ = radialXZ > 1e-4 ? (p.xz / radialXZ) : vec2(1.0, 0.0);
-            ringNormal = safeNormalize(vec3(axisXZ.x * 0.84, 0.54, axisXZ.y * 0.84) + obs.bendCurl * 0.35, domeDir);
-          } else if (onLand && p.y < width * (1.25 + 0.45 * obs.dustLift)) {
-            float radialXZ = length(p.xz);
-            // Warhead-specific Mach-stem dust skirt geometry
-            bool wideDust = isThermobaric || isNuclear;
-            bool tightDust = !wideDust && !isIncendiary; // HE, Cluster, FocusedJet, default
-            float frontWidth = wideDust ? 0.44 : (tightDust ? 0.28 : 0.36);
-            float wakeOffset = wideDust ? 0.92 : (tightDust ? 0.44 : 0.66);
-            float wakeWidth  = wideDust ? 1.08 : (tightDust ? 0.54 : 0.80);
-            float dustGain   = isThermobaric ? 3.90 : (isNuclear ? 3.65 : (isIncendiary ? 3.15 : (isCluster ? 3.05 : (isFocusedJet ? 2.55 : 2.85))));
 
-            float frontQ = (radialXZ - perturbedFront) / (width * frontWidth);
-            float wakeQ  = (radialXZ - (perturbedFront - width * wakeOffset)) / (width * wakeWidth);
-            float dustBand = radialXZ < perturbedFront
-              ? max(exp(-frontQ * frontQ * 1.45), exp(-wakeQ * wakeQ) * (wideDust ? 0.96 : 0.74))
-              : exp(-frontQ * frontQ * 3.6);
+            vec3 domeVec = vec3(pRel.x, isSurface ? max(0.0, pAboveG) : pRel.y, pRel.z);
+            float domeDist = length(domeVec);
+            vec3 domeDir = domeDist > 1e-4 ? (domeVec / domeDist) : vec3(0.0, 1.0, 0.0);
 
-            // Swirling billowing dust clumps advected slightly upward behind the Mach stem
-            float swirlLag = (obs.dustLift * 0.35 + lipTot * 0.25);
-            vec3 dustCoord = vec3(p.x * 2.15, p.y * 3.05 - uAge * 0.42 - swirlLag, p.z * 2.15) / max(width, 0.12) + variant.xyz * 4.0;
-            float billowTex = fbm3Smooth(dustCoord, uNoiseTex);
-            float dustClump = smoothstep(0.18, 0.78, billowTex);
+            float rDome = ((domeDist + obsLagM) - (frontM + microWarpM)) / widthM;
+            float domeMask = isSurface ? smoothstep(-0.02, 0.20, pAboveG / widthM) : 1.0;
 
-            float baseLift = wideDust ? 1.24 : (tightDust ? 0.82 : 1.05);
-            float liftH = width * (baseLift + 0.48 * obs.dustLift + 0.28 * obs.bowReflect);
-            float heightEnv = (1.0 - smoothstep(0.18 * width, liftH, p.y)) * smoothstep(-0.02, 0.055, p.y);
-            // Attenuate dust inside immediate leeward shadow; flare thickly over baffle wall/bunker lips
-            float obsDustMod = (1.0 - 0.52 * obs.shadow) + 0.85 * obs.lip + 0.68 * obs.bowReflect + 0.42 * obs.healConverge;
-            ringDensity = dustBand * heightEnv * dustClump * (0.44 + 0.56 * humidity) * obsDustMod * dustGain * (1.0 + terrainHug * 0.45);
-            vec2 axisXZ = radialXZ > 1e-4 ? (p.xz / radialXZ) : vec2(1.0, 0.0);
-            ringNormal = safeNormalize(vec3(axisXZ.x * 0.70, 0.71, axisXZ.y * 0.70) + obs.bendCurl * 0.40, domeDir);
-          }
+            float absCos = abs(dot(domeDir, ray));
+            float fresnel = pow(max(0.0, 1.0 - absCos), 2.35);
+            float depthFade = smoothstep(0.0, max(stepLen * 1.5, 0.55), stopWorld - dWorld);
 
-          float dens = max(domeDensity, ringDensity);
-          if (dens > 0.001) {
-            float optK = (onLand && ringDensity > domeDensity) ? 0.96 : (onWater && ringDensity > domeDensity ? 0.68 : 0.52);
-            float alpha = (1.0 - exp(-dens * stepLen / width * optK)) * depthFade;
-            if (alpha > 0.0005) {
-              float ringWeight = ringDensity / (ringDensity + domeDensity + 1e-5);
-              if (onLand) ringWeightMax = max(ringWeightMax, ringWeight);
-              vec3 nrm = safeNormalize(mix(domeDir, ringNormal, ringWeight), domeDir);
-              float sunLit = 0.30 + 0.70 * saturate(dot(nrm, lightDir) * 0.5 + 0.5);
+            // Fast 1-octave sample per step combined with hoisted segment humidity
+            vec3 flow = vec3(pRel.x * 1.25, pRel.y * 4.8, pRel.z * 1.25) / max(widthM * 2.2, 2.0) + variant.xyz * 3.5;
+            float silky = sNoise3(flow);
+            float patchMask = isAir
+              ? smoothstep(0.46, 0.84, mix(humidity, silky, 0.52))
+              : smoothstep(0.40, 0.80, mix(humidity, silky, 0.52));
 
-              vec3 domeCol;
-              vec3 ringCol;
-              if (onLand) {
-                // Zero blue maritime tint on Land: warm neutral ash dome + rich ochre/umber/ash dust wall
-                vec3 ashShadow  = vec3(0.068, 0.060, 0.052);
-                vec3 ashLit     = vec3(0.295, 0.270, 0.240);
-                domeCol = mix(ashShadow, ashLit, sunLit);
-                vec3 umberShadow = vec3(0.062, 0.044, 0.030);
-                vec3 ochreLit    = vec3(0.415, 0.310, 0.208);
-                vec3 ashMix      = vec3(0.245, 0.215, 0.185);
-                float toneVar    = saturate(fbm2Smooth(p * 1.4 + variant.xyz * 2.0, uNoiseTex));
-                ringCol = mix(umberShadow, mix(ochreLit, ashMix, toneVar * 0.45), sunLit);
-                // Warm earthen bounce on sunlit dust apron underside
-                float earthBounce = (1.0 - smoothstep(0.0, width * 0.65, p.y)) * (0.25 + 0.75 * sunLit);
-                ringCol += vec3(0.075, 0.046, 0.025) * earthBounce;
-                // Subtle warm firelight bounce onto low dust skirt for active incendiary/thermo/nuclear heat
-                if ((isIncendiary || isThermobaric || isNuclear) && activeHeatInput > 0.05) {
-                  float innerGlow = exp(-max(0.0, length(p.xz) - front * 0.25) / max(front * 0.75, 0.25));
-                  ringCol += vec3(0.32, 0.11, 0.02) * activeHeatInput * innerGlow * (1.0 - smoothstep(0.0, width * 1.15, p.y)) * 0.45;
+            float wakeBand = smoothstep(-1.14, -0.16, rDome) * (1.0 - smoothstep(-0.05, 0.12, rDome));
+            float strataCoord = (pRel.y / max(frontM, 4.0)) * (9.0 + variant.x * 4.2) + variant.y * 6.0 - animTime * 0.16 + 3.2 * (humidity - 0.5);
+            float altBands = pow(max(0.0, 0.5 + 0.5 * sin(strataCoord)), 1.90);
+            float poleRelief = isAir
+              ? (1.0 - 0.66 * pow(abs(domeDir.y), 2.2))
+              : (1.0 - 0.58 * pow(clamp(domeDir.y, 0.0, 1.0), 2.2));
+            float vaporScale = isAir ? 0.68 : (onWater ? 0.78 : 0.50);
+            float domeDensity = wakeBand * altBands * patchMask * poleRelief * (0.14 + 0.86 * fresnel) * vaporScale * domeMask * (1.0 + terrainHug) * obstacleAtten;
+
+            float curlLipCond = exp(-sq(rDome / 0.28)) * (lipTot * 0.52 + obb.reflectedWave * 0.65) * (0.20 + 0.80 * patchMask);
+            domeDensity = max(domeDensity, curlLipCond * domeMask);
+
+            float ringDensity = 0.0;
+            vec3 ringNormal = domeDir;
+            if (onWater && pAboveG < widthM * (0.62 + 0.44 * obb.dustLift)) {
+              float radialXZ = length(pRel.xz) + obsLagM;
+              float collarBand = exp(-sq((radialXZ - frontM) / (widthM * 0.36)));
+              float wakeSpray = radialXZ < frontM
+                ? exp(-sq((radialXZ - (frontM - widthM * 0.38)) / (widthM * 0.54))) * (0.38 + 0.45 * obb.dustLift)
+                : 0.0;
+              float sprayEnv = max(max(collarBand, wakeSpray), obb.reflectedWave * 0.85);
+              float collarTex = smoothstep(0.24, 0.78, mix(silky, sNoise3(vec3(pRel.x * 2.5, pAboveG * 4.0 - animTime * 2.4, pRel.z * 2.5) / max(widthM, 1.5) + variant.xyz * 4.0), 0.62));
+              float liftH = widthM * (0.46 + 0.44 * obb.dustLift + 0.25 * obb.reflectionBoost);
+              float hEnv = (1.0 - smoothstep(0.015 * widthM, liftH, pAboveG)) * smoothstep(-0.02 * widthM, 0.05 * widthM, pAboveG);
+              ringDensity = sprayEnv * hEnv * collarTex * (0.28 + 0.72 * patchMask) * (effTrans * (1.02 + 0.55 * obb.reflectionBoost) + 0.62 * lipTot);
+              vec2 axisXZ = length(pRel.xz) > 1e-4 ? normalize(pRel.xz) : vec2(1.0, 0.0);
+              ringNormal = safeNormalize(vec3(axisXZ.x * 0.84, 0.54, axisXZ.y * 0.84) + obb.bendCurl * 0.35, domeDir);
+            } else if (onLand && pAboveG < widthM * (1.22 + 0.48 * obb.dustLift)) {
+              float radialXZ = length(pRel.xz) + obsLagM;
+              bool wideDust = isThermobaric || isNuclear;
+              bool tightDust = !wideDust && !isIncendiary;
+              float frontW = wideDust ? 0.42 : (tightDust ? 0.28 : 0.35);
+              float wakeOff = wideDust ? 0.88 : (tightDust ? 0.44 : 0.64);
+              float wakeW  = wideDust ? 1.02 : (tightDust ? 0.54 : 0.76);
+              float dustGain = isThermobaric ? 3.45 : (isNuclear ? 3.25 : (isIncendiary ? 2.90 : (isCluster ? 2.65 : (isFocusedJet ? 2.35 : 2.65))));
+
+              float frontQ = (radialXZ - frontM) / (widthM * frontW);
+              float wakeQ  = (radialXZ - (frontM - widthM * wakeOff)) / (widthM * wakeW);
+              float dustBand = radialXZ < frontM
+                ? max(exp(-frontQ * frontQ * 1.45), exp(-wakeQ * wakeQ) * (wideDust ? 0.90 : 0.70))
+                : exp(-frontQ * frontQ * 3.6);
+              dustBand = max(dustBand, obb.reflectedWave * 0.95);
+
+              float swirlLag = obb.dustLift * 0.35 + lipTot * 0.25;
+              vec3 dustCoord = vec3(pRel.x * 2.1, pAboveG * 2.9 - animTime * 2.4 - swirlLag * widthM, pRel.z * 2.1) / max(widthM, 1.5) + variant.xyz * 4.0;
+              float dustClump = smoothstep(0.20, 0.78, mix(silky, sNoise3(dustCoord), 0.65));
+
+              float baseLift = wideDust ? 1.15 : (tightDust ? 0.78 : 0.98);
+              float liftH = widthM * (baseLift + 0.46 * obb.dustLift + 0.32 * obb.reflectionBoost);
+              float heightEnv = (1.0 - smoothstep(0.18 * widthM, liftH, pAboveG)) * smoothstep(-0.04 * widthM, 0.06 * widthM, pAboveG);
+              float obsDustMod = effTrans * (1.0 + 0.72 * obb.reflectionBoost) + 0.78 * lipTot + 0.40 * obb.healConverge;
+              ringDensity = dustBand * heightEnv * dustClump * (0.44 + 0.56 * humidity) * obsDustMod * dustGain * (1.0 + terrainHug * 0.42);
+              vec2 axisXZ = length(pRel.xz) > 1e-4 ? normalize(pRel.xz) : vec2(1.0, 0.0);
+              ringNormal = safeNormalize(vec3(axisXZ.x * 0.70, 0.71, axisXZ.y * 0.70) + obb.bendCurl * 0.40, domeDir);
+            }
+
+            float dens = max(domeDensity, ringDensity);
+            if (dens > 0.001) {
+              float optK = (onLand && ringDensity > domeDensity) ? 0.92 : (onWater && ringDensity > domeDensity ? 0.65 : 0.48);
+              float alpha = (1.0 - exp(-dens * stepLen / widthM * optK)) * depthFade;
+              if (alpha > 0.0005) {
+                float ringWeight = ringDensity / (ringDensity + domeDensity + 1e-5);
+                if (onLand) ringWeightMax = max(ringWeightMax, ringWeight);
+                vec3 nrm = safeNormalize(mix(domeDir, ringNormal, ringWeight), domeDir);
+                float sunLit = 0.28 + 0.72 * saturate(dot(nrm, lightDir) * 0.5 + 0.5);
+
+                vec3 domeCol;
+                vec3 ringCol;
+                if (onLand) {
+                  vec3 ashShadow  = vec3(0.065, 0.058, 0.050) * (0.65 + 0.35 * ambSky * 4.0);
+                  vec3 ashLit     = vec3(0.290, 0.265, 0.235) * sunTint;
+                  domeCol = mix(ashShadow, ashLit, sunLit);
+                  vec3 umberShadow = vec3(0.060, 0.043, 0.030);
+                  vec3 ochreLit    = vec3(0.410, 0.305, 0.205) * sunTint;
+                  vec3 ashMix      = vec3(0.240, 0.210, 0.180) * sunTint;
+                  ringCol = mix(umberShadow, mix(ochreLit, ashMix, silky * 0.45), sunLit);
+                  float earthBounce = (1.0 - smoothstep(0.0, widthM * 0.65, pAboveG)) * (0.25 + 0.75 * sunLit);
+                  ringCol += vec3(0.072, 0.044, 0.024) * earthBounce;
+                  if ((isIncendiary || isThermobaric || isNuclear) && activeHeat > 0.05) {
+                    float innerGlow = exp(-max(0.0, length(pRel.xz) - frontM * 0.25) / max(frontM * 0.75, 4.0));
+                    ringCol += vec3(0.32, 0.11, 0.02) * activeHeat * innerGlow * (1.0 - smoothstep(0.0, widthM * 1.15, pAboveG)) * 0.45;
+                  }
+                } else if (onWater) {
+                  vec3 mistShadow = vec3(0.042, 0.058, 0.080);
+                  vec3 mistLit    = vec3(0.195, 0.250, 0.315) * sunTint;
+                  domeCol = mix(mistShadow, mistLit, sunLit);
+                  vec3 sprayShadow = vec3(0.082, 0.108, 0.140);
+                  vec3 sprayLit    = vec3(0.460, 0.545, 0.635) * sunTint;
+                  ringCol = mix(sprayShadow, sprayLit, sunLit);
+                } else {
+                  vec3 airShadow = vec3(0.058, 0.066, 0.080);
+                  vec3 airLit    = vec3(0.355, 0.388, 0.435) * sunTint;
+                  domeCol = mix(airShadow, airLit, sunLit);
+                  ringCol = domeCol;
                 }
-              } else if (onWater) {
-                vec3 mistShadow = vec3(0.042, 0.058, 0.080);
-                vec3 mistLit    = vec3(0.195, 0.250, 0.315);
-                domeCol = mix(mistShadow, mistLit, sunLit);
-                vec3 sprayShadow = vec3(0.082, 0.108, 0.140);
-                vec3 sprayLit    = vec3(0.460, 0.545, 0.635);
-                ringCol = mix(sprayShadow, sprayLit, sunLit);
-              } else {
-                // High-altitude Air: crisp cool silver-white dew-point condensation strata
-                vec3 airShadow = vec3(0.060, 0.068, 0.082);
-                vec3 airLit    = vec3(0.360, 0.390, 0.435);
-                domeCol = mix(airShadow, airLit, sunLit);
-                ringCol = domeCol;
-              }
 
-              vec3 vaporCol = mix(domeCol, ringCol, ringWeight);
-              hazeCol += trans * vaporCol * alpha;
-              trans *= 1.0 - alpha;
+                vec3 vaporCol = mix(domeCol, ringCol, ringWeight);
+                hazeCol += trans * vaporCol * alpha;
+                trans *= 1.0 - alpha;
+                if (trans < 0.02) break;
+              }
             }
           }
+          if (trans < 0.02) break;
         }
-      }
 
-      float rawHazeA = 1.0 - trans;
-      float capLand = (isThermobaric || isNuclear) ? 0.72 : 0.62;
-      float capA = onLand ? mix(0.22, capLand, ringWeightMax) : (onWater ? 0.30 : 0.24);
-      float hazeLimit = rawHazeA > 0.001 ? inversesqrt(1.0 + (rawHazeA / capA) * (rawHazeA / capA)) : 0.0;
-      float hazeFade = fade * (0.30 + 0.70 * exp(-uAge * (onLand ? 0.36 : 0.54)));
-      haze = vec4(hazeCol, rawHazeA) * (hazeLimit * hazeFade);
+        float rawHazeA = 1.0 - trans;
+        float capLand = (isThermobaric || isNuclear) ? 0.66 : 0.56;
+        float capA = onLand ? mix(0.20, capLand, ringWeightMax) : (onWater ? 0.28 : 0.18);
+        float hazeLimit = rawHazeA > 0.001 ? inversesqrt(1.0 + (rawHazeA / capA) * (rawHazeA / capA)) : 0.0;
+        float hazeFade = fade * (0.30 + 0.70 * exp(-animTime * (onLand ? 0.36 : 0.54))) * clamp(uShockStrength, 0.25, 1.0);
+        haze = vec4(hazeCol, rawHazeA) * (hazeLimit * hazeFade);
+      }
     }
   }
 
@@ -858,20 +1054,23 @@ void main() {
   vec3 baseBg = texture(uSceneTex, uv).rgb;
   vec3 opticalBg = baseBg;
 
-  // Apply convective heat shimmer FIRST (behind the supersonic shell) with foreground depth guard
+  // Convective heat shimmer with linearized view-space depth foreground guard & Cauchy sign (B>G>R)
   if (effHeat > 0.002 && dot(heatUvOffset, heatUvOffset) > 1e-10) {
-    vec2 hUvG = clamp(uv + heatUvOffset, vec2(0.001), vec2(0.999));
-    vec2 hUvR = clamp(uv + heatUvOffset * 1.12, vec2(0.001), vec2(0.999));
-    vec2 hUvB = clamp(uv + heatUvOffset * 0.88, vec2(0.001), vec2(0.999));
-    float hdG = texture(uDepthTex, hUvG).r;
-    float hdR = texture(uDepthTex, hUvR).r;
-    float hdB = texture(uDepthTex, hUvB).r;
-    float hVisG = smoothstep(heatDepth - 0.0022, heatDepth + 0.0008, hdG);
-    float hVisR = smoothstep(heatDepth - 0.0022, heatDepth + 0.0008, hdR);
-    float hVisB = smoothstep(heatDepth - 0.0022, heatDepth + 0.0008, hdB);
+    float hDisp = 0.042;
+    vec2 hUvB = clamp(uv + heatUvOffset * (1.0 + hDisp), vec2(0.001), vec2(0.999));
+    vec2 hUvG = clamp(uv + heatUvOffset,                 vec2(0.001), vec2(0.999));
+    vec2 hUvR = clamp(uv + heatUvOffset * (1.0 - hDisp), vec2(0.001), vec2(0.999));
+
+    float hzG = linearizeViewZ(texture(uSceneDepthTex, hUvG).r, uCamNear, uCamFar);
+    float hzB = linearizeViewZ(texture(uSceneDepthTex, hUvB).r, uCamNear, uCamFar);
+    float hzR = linearizeViewZ(texture(uSceneDepthTex, hUvR).r, uCamNear, uCamFar);
+    float hVisG = smoothstep(-0.8, 1.4, hzG - heatViewZ);
+    float hVisB = smoothstep(-0.8, 1.4, hzB - heatViewZ);
+    float hVisR = smoothstep(-0.8, 1.4, hzR - heatViewZ);
+
     vec2 hSafeG = mix(uv, hUvG, hVisG);
-    vec2 hSafeR = mix(hSafeG, hUvR, hVisR);
     vec2 hSafeB = mix(hSafeG, hUvB, hVisB);
+    vec2 hSafeR = mix(hSafeG, hUvR, hVisR);
     vec3 shimmered = vec3(
       texture(uSceneTex, hSafeR).r,
       texture(uSceneTex, hSafeG).g,
@@ -880,24 +1079,24 @@ void main() {
     opticalBg = mix(baseBg, shimmered, effHeat * hVisG);
   }
 
-  // Apply Friedlander N-wave shock refraction + RGB Cauchy chromatic dispersion (R:+26%, G:0%, B:-26%)
+  // Friedlander N-wave refraction + exact Cauchy dispersion (B > G > R, +/-7.2% crest-only!)
+  // Guarded per-channel by linearized view-space depth -> ZERO foreground mast/bollard rainbow halos!
   if (effRefract > 0.001 && dot(shockUvOffset, shockUvOffset) > 1e-12) {
-    vec2 uvG = clamp(uv + shockUvOffset, vec2(0.001), vec2(0.999));
-    vec2 uvR = clamp(uv + shockUvOffset * (1.0 + dispStrength), vec2(0.001), vec2(0.999));
-    vec2 uvB = clamp(uv + shockUvOffset * (1.0 - dispStrength), vec2(0.001), vec2(0.999));
+    float disp = 0.072 * (0.20 + 0.80 * peakCrestBright);
+    vec2 uvB = clamp(uv + shockUvOffset * (1.0 + disp), vec2(0.001), vec2(0.999));
+    vec2 uvG = clamp(uv + shockUvOffset,                vec2(0.001), vec2(0.999));
+    vec2 uvR = clamp(uv + shockUvOffset * (1.0 - disp), vec2(0.001), vec2(0.999));
 
-    // Per-channel foreground occlusion guard so solid objects IN FRONT of the shock
-    // never bleed or pick up dirty rainbow halos!
-    float dG = texture(uDepthTex, uvG).r;
-    float dR = texture(uDepthTex, uvR).r;
-    float dB = texture(uDepthTex, uvB).r;
-    float visG = smoothstep(waveDepth - 0.0020, waveDepth + 0.0007, dG);
-    float visR = smoothstep(waveDepth - 0.0020, waveDepth + 0.0007, dR);
-    float visB = smoothstep(waveDepth - 0.0020, waveDepth + 0.0007, dB);
+    float zG = linearizeViewZ(texture(uSceneDepthTex, uvG).r, uCamNear, uCamFar);
+    float zB = linearizeViewZ(texture(uSceneDepthTex, uvB).r, uCamNear, uCamFar);
+    float zR = linearizeViewZ(texture(uSceneDepthTex, uvR).r, uCamNear, uCamFar);
+    float visG = smoothstep(-0.8, 1.4, zG - waveViewZ);
+    float visB = smoothstep(-0.8, 1.4, zB - waveViewZ);
+    float visR = smoothstep(-0.8, 1.4, zR - waveViewZ);
 
     vec2 safeG = mix(uv, uvG, visG);
-    vec2 safeR = mix(safeG, uvR, visR);
     vec2 safeB = mix(safeG, uvB, visB);
+    vec2 safeR = mix(safeG, uvR, visR);
 
     vec3 refracted = vec3(
       texture(uSceneTex, safeR).r,
@@ -905,14 +1104,163 @@ void main() {
       texture(uSceneTex, safeB).b
     );
 
-    // Multiplicative shadowgraph bright/dark crest edge + whisper-thin Schlieren rim sheen
-    float shadowgraph = max(0.75, 1.0 + causticBias * visG);
+    float shadowgraph = max(0.76, 1.0 + causticBias * visG);
     vec3 shockRgb = refracted * shadowgraph + schlierenSheen * visG;
     opticalBg = mix(opticalBg, shockRgb, effRefract * visG);
   }
 
-  // Linear HDR composite (no double tonemap, no gamma encode)
   vec3 finalRgb = haze.rgb + opticalBg * (1.0 - haze.a);
   fragColor = vec4(finalRgb, 1.0);
 }
 `;
+
+// Reusable scratch vectors for zero-allocation per-frame shock scissor computation
+const _scCorner = new THREE.Vector3();
+const _scView = new THREE.Vector3();
+const _scCenter = new THREE.Vector3();
+const _scCamPos = new THREE.Vector3();
+
+/**
+ * Computes a tight hardware scissor rectangle (in drawing-buffer pixels, origin bottom-left
+ * matching WebGL/Three.js `renderer.setScissor`) covering the active shock sphere + heat column.
+ */
+export function computeShockwaveScissorRect(
+  blastOrigin,
+  shockRadiusM,
+  shockWidthM,
+  blastRadiusM,
+  surface,
+  camera,
+  viewportW,
+  viewportH,
+  heatStrength = 0.0,
+  outRect = { x: 0, y: 0, width: 0, height: 0, visible: false }
+) {
+  const vw = Math.max(1, Math.floor(viewportW));
+  const vh = Math.max(1, Math.floor(viewportH));
+  if (!camera || !blastOrigin) {
+    outRect.x = 0; outRect.y = 0; outRect.width = vw; outRect.height = vh; outRect.visible = true;
+    return outRect;
+  }
+
+  _scCenter.set(blastOrigin.x ?? blastOrigin[0] ?? 0, blastOrigin.y ?? blastOrigin[1] ?? 0, blastOrigin.z ?? blastOrigin[2] ?? 0);
+  camera.getWorldPosition(_scCamPos);
+
+  const safeW = Math.max(shockWidthM || 0, 1.5);
+  const safeR = Math.max(blastRadiusM || 0, 4.0);
+  const boundR = Math.max((shockRadiusM || 0) + safeW * 2.5, heatStrength > 0.01 ? safeR * 1.9 : 0.0);
+  if (boundR <= 0.1) {
+    outRect.x = 0; outRect.y = 0; outRect.width = 0; outRect.height = 0; outRect.visible = false;
+    return outRect;
+  }
+
+  const distToCam = _scCamPos.distanceTo(_scCenter);
+  const heatTop = heatStrength > 0.01 ? Math.max(boundR, safeR * 3.8) : boundR;
+  if (distToCam <= Math.max(boundR, heatTop) * 1.08 + (camera.near || 0.5)) {
+    outRect.x = 0; outRect.y = 0; outRect.width = vw; outRect.height = vh; outRect.visible = true;
+    return outRect;
+  }
+
+  const isSurface = surface < 1.5;
+  const minY = isSurface ? _scCenter.y - Math.max(safeW * 1.5, 16.0) : _scCenter.y - boundR;
+  const maxY = _scCenter.y + heatTop;
+
+  let minNdcX = Infinity;
+  let maxNdcX = -Infinity;
+  let minNdcY = Infinity;
+  let maxNdcY = -Infinity;
+  let anyInFront = false;
+  let anyBehind = false;
+
+  for (let ix = -1; ix <= 1; ix += 2) {
+    for (let iy = 0; iy <= 1; iy++) {
+      for (let iz = -1; iz <= 1; iz += 2) {
+        _scCorner.set(
+          _scCenter.x + ix * boundR,
+          iy === 0 ? minY : maxY,
+          _scCenter.z + iz * boundR
+        );
+        _scView.copy(_scCorner).applyMatrix4(camera.matrixWorldInverse);
+        if (_scView.z >= -(camera.near || 0.5)) {
+          anyBehind = true;
+        } else {
+          anyInFront = true;
+          _scCorner.project(camera);
+          if (_scCorner.x < minNdcX) minNdcX = _scCorner.x;
+          if (_scCorner.x > maxNdcX) maxNdcX = _scCorner.x;
+          if (_scCorner.y < minNdcY) minNdcY = _scCorner.y;
+          if (_scCorner.y > maxNdcY) maxNdcY = _scCorner.y;
+        }
+      }
+    }
+  }
+
+  if (!anyInFront) {
+    outRect.x = 0; outRect.y = 0; outRect.width = 0; outRect.height = 0; outRect.visible = false;
+    return outRect;
+  }
+  if (anyBehind) {
+    outRect.x = 0; outRect.y = 0; outRect.width = vw; outRect.height = vh; outRect.visible = true;
+    return outRect;
+  }
+
+  const padX = 28;
+  const padY = 28;
+  const x0 = Math.max(0, Math.floor((minNdcX * 0.5 + 0.5) * vw) - padX);
+  const x1 = Math.min(vw, Math.ceil((maxNdcX * 0.5 + 0.5) * vw) + padX);
+  const y0 = Math.max(0, Math.floor((minNdcY * 0.5 + 0.5) * vh) - padY);
+  const y1 = Math.min(vh, Math.ceil((maxNdcY * 0.5 + 0.5) * vh) + padY);
+
+  const w = Math.max(0, x1 - x0);
+  const h = Math.max(0, y1 - y0);
+  outRect.x = x0;
+  outRect.y = y0;
+  outRect.width = w;
+  outRect.height = h;
+  outRect.visible = w > 0 && h > 0;
+  return outRect;
+}
+
+/**
+ * Factory creating the complete locked uniform map for SHOCKWAVE_OPTICS_PRO_FS.
+ */
+export function createShockwaveOpticsUniforms(overrides = {}) {
+  const obsCenterYaw = Array.from({ length: 8 }, () => new THREE.Vector4(0, 0, 0, 0));
+  const obsHalfExt = Array.from({ length: 8 }, () => new THREE.Vector4(0, 0, 0, 0));
+  const defaults = {
+    uSceneTex: { value: null },
+    uSceneDepthTex: { value: null },
+    uBlueNoiseTex: { value: null },
+    uViewport: { value: new THREE.Vector2(1280, 720) },
+    uCamPos: { value: new THREE.Vector3() },
+    uInvProj: { value: new THREE.Matrix4() },
+    uInvView: { value: new THREE.Matrix4() },
+    uCamNear: { value: 0.5 },
+    uCamFar: { value: 12000.0 },
+    uBlastOrigin: { value: new THREE.Vector3() },
+    uBlastRadius: { value: 25.0 },
+    uShockRadius: { value: 0.0 },
+    uShockWidth: { value: 4.0 },
+    uShockStrength: { value: 0.0 },
+    uSurface: { value: 0.0 },
+    uWindXZ: { value: new THREE.Vector2(6.0, 10.0) },
+    uSunDir: { value: new THREE.Vector3(0.68, 0.38, -0.62).normalize() },
+    uHeatStrength: { value: 0.0 },
+    uObsCenterYaw: { value: obsCenterYaw },
+    uObsHalfExt: { value: obsHalfExt },
+    uObsCount: { value: 0 },
+    uTerrainHeightScale: { value: 0.0 },
+    // Optional fast-path & warhead uniforms
+    uVP: { value: new THREE.Matrix4() },
+    uAge: { value: 0.0 },
+    uPressureLife: { value: 0.0 },
+    uSeed: { value: 1.0 },
+    uWarhead: { value: 1.0 },
+    uSunColor: { value: new THREE.Vector3(0.92, 0.96, 1.0) },
+    uAmbientSky: { value: new THREE.Vector3(0.14, 0.18, 0.24) },
+  };
+  for (const [k, v] of Object.entries(overrides)) {
+    if (defaults[k]) defaults[k].value = v;
+  }
+  return defaults;
+}

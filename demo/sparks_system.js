@@ -1,7 +1,12 @@
-// GPU-instanced HDR sparks, molten slag, shrapnel & terrain/obstacle ricochet system.
-// 1 draw call per burst, screen-space velocity-aligned SDF capsules, exact linear-drag
-// ballistics with up to 2 analytical terrain/crater/obstacle bounces, live wind drift,
-// and blackbody HDR cooling calibrated for selective bloom (threshold 2.25..5.20).
+// GPU-instanced HDR sparks, molten slag, shrapnel & unified 3D OBB ricochet system.
+// - 1 draw call per burst, screen-space velocity-aligned tapered SDF capsule needles
+// - Exact linear-drag ballistics with up to 2 analytical terrain/crater/3D-OBB ricochets
+// - Unified 3D OBB schema (`center/halfExtents/yaw/restitution` + `min/max` + `minX..maxZ` fallback)
+//   so sparks genuinely ricochet off DDG-51 hull & superstructure AND Land baffle wall/containers/bunker!
+// - Nuclear Midair ember buoyancy & anvil-torus scaling (`Math.max(1.0, blastRadius / 65.0)`)
+// - Pooled ShaderMaterials + zero-churn `warmUp()` (0 GL_INVALID_VALUE warnings)
+// - Crisp Pass 3c hardware-depth soft occlusion against `sceneRT.depthTexture`
+// - Zero unseeded `Math.random()`
 
 import * as THREE from 'three';
 import {
@@ -12,12 +17,11 @@ import {
   createSeededRng,
   evaluateTerrainBaseHeight,
   evaluateTerrainBaseNormal,
-} from './explosion_math.js?v=19';
+} from './explosion_math.js?v=21';
 
 const MAX_BURSTS_DEFAULT = 12;
 const NO_BOUNCE_PAD = 10.0;
 
-// Minimal unit quad positions in [-1, 1] x [-1, 1]
 const QUAD_POSITIONS = new Float32Array([
   -1, -1, 0,
    1, -1, 0,
@@ -26,14 +30,56 @@ const QUAD_POSITIONS = new Float32Array([
 ]);
 const QUAD_INDICES = new Uint16Array([0, 1, 2, 2, 1, 3]);
 
+// 1x1 fallback texture so uSceneDepthTex is always bound to a valid sampler2D even during boot warmUp
+let _fallbackDepthTex = null;
+function getFallbackDepthTexture() {
+  if (!_fallbackDepthTex) {
+    const data = new Uint8Array([255, 255, 255, 255]);
+    _fallbackDepthTex = new THREE.DataTexture(data, 1, 1, THREE.RGBAFormat);
+    _fallbackDepthTex.minFilter = THREE.NearestFilter;
+    _fallbackDepthTex.magFilter = THREE.NearestFilter;
+    _fallbackDepthTex.needsUpdate = true;
+  }
+  return _fallbackDepthTex;
+}
+
+/**
+ * Helper constructing exact 2-OBB DDG-51 hull + superstructure descriptors in canonical
+ * `{ center, halfExtents, yaw, restitution }` schema unified with Land OBBs.
+ */
+export function buildShipHullObbs(shipPos, headingRad = 0.62) {
+  const sx = shipPos?.x ?? shipPos?.[0] ?? 0;
+  const sy = shipPos?.y ?? shipPos?.[1] ?? 0;
+  const sz = shipPos?.z ?? shipPos?.[2] ?? 0;
+  const hd = Number.isFinite(headingRad) ? headingRad : 0.62;
+  const fx = Math.sin(hd);
+  const fz = Math.cos(hd);
+  return [
+    {
+      center: [sx, sy + 2.5, sz],
+      halfExtents: [6.2, 4.2, 41.0],
+      yaw: hd,
+      restitution: 0.68,
+      kind: 2,
+    },
+    {
+      center: [sx + fx * 4.0, sy + 9.5, sz + fz * 4.0],
+      halfExtents: [4.8, 5.2, 16.0],
+      yaw: hd,
+      restitution: 0.74,
+      kind: 2,
+    },
+  ];
+}
+
 // Kind encodings packed in aStyle.z:
 //   0.0 = FocusedJet electric cyan-white plasma lance spark
 //   0.5 = FocusedJet molten copper-gold slag shard
 //   1.0 = Incendiary weeping magnesium / thermite drop
-//   2.0 = HE steel / gold fragmentation spark
+//   2.0 = HE / Thermobaric casing steel-gold fragmentation spark
 //   2.5 = Cluster submunition spark
 //   3.0 = Thermobaric turbulent rising ember
-//   3.5 = Nuclear convective stem ember
+//   3.5 = Nuclear convective stem / anvil ember
 export const SPARKS_VS = /* glsl */ `
 precision highp float;
 
@@ -105,7 +151,7 @@ vec3 evalEmberSwirl(float t, float kind, float swirlAmp, float seed, vec3 p0) {
   float s2 = sin(t * freq * 2.13 - phase * 0.7);
   vec3 turb = vec3(s1 + 0.35 * s2, 0.14 * sin(t * freq * 1.4 + phase * 2.1), c1 - 0.35 * s2) * (swirlAmp * ramp);
 
-  // Nuclear convective toroidal pull: wide ring gently pinches inward into the rising stem
+  // Nuclear convective toroidal pull: wide ring pinches inward into the rising stem & anvil torus
   if (kind > 3.25) {
     vec2 rel = p0.xz - uBurstOrigin.xz;
     float r = length(rel);
@@ -114,7 +160,7 @@ vec3 evalEmberSwirl(float t, float kind, float swirlAmp, float seed, vec3 p0) {
       vec2 tangDir = vec2(-radialDir.y, radialDir.x);
       float pinch = 1.0 - exp(-t * 0.42);
       float swirlDir = (fract(seed * 19.7) > 0.5) ? 1.0 : -1.0;
-      float inward = -r * 0.44 * pinch * ramp;
+      float inward = -r * 0.42 * pinch * ramp;
       float vortex = (0.35 + 0.45 * swirlAmp) * t * swirlDir * ramp;
       turb.xz += radialDir * inward + tangDir * vortex;
     }
@@ -181,29 +227,26 @@ void main() {
   float ageNorm = clamp(t / life, 0.0, 1.0);
   float segStart = (t >= tB2) ? tB2 : ((t >= tB1) ? tB1 : 0.0);
 
-  // Per-warhead motion-blur exposure window (seconds) — long sleek 1000 fps filament streaks
   float exposureDt;
   if (kind < 0.75) {
-    exposureDt = mix(0.036, 0.082, fract(seed * 13.7)); // FocusedJet supersonic needles
+    exposureDt = mix(0.036, 0.082, fract(seed * 13.7));
   } else if (kind < 1.5) {
-    exposureDt = mix(0.055, 0.115, fract(seed * 11.3)); // Incendiary weeping magnesium filaments
+    exposureDt = mix(0.055, 0.115, fract(seed * 11.3));
   } else if (kind < 2.75) {
-    exposureDt = mix(0.034, 0.072, fract(seed * 17.9)); // HE / Cluster crisp steel frag streaks
+    exposureDt = mix(0.034, 0.072, fract(seed * 17.9));
   } else {
-    exposureDt = mix(0.016, 0.034, fract(seed * 23.1)); // Thermobaric / Nuclear tight glowing cinders
+    exposureDt = mix(0.016, 0.034, fract(seed * 23.1));
   }
 
   float tTail = max(segStart, t - exposureDt);
   vec3 posHead = evalSparkPos(t, tB1, tB2, life, drag, gravEff, windScale, swirlAmp, kind, seed);
   vec3 posTail = evalSparkPos(tTail, tB1, tB2, life, drag, gravEff, windScale, swirlAmp, kind, seed);
 
-  // First millisecond after birth or ricochet: synthesize tangent tail from velocity
   if (t - tTail < 0.0008) {
     vec3 vNow = evalSparkVel(t, tB1, tB2, life, drag, gravEff, windScale);
     posTail = posHead - vNow * min(exposureDt, 0.016);
   }
 
-  // Clip segment in view space against near plane to prevent fly-by inversions
   vec4 vH = viewMatrix * vec4(posHead, 1.0);
   vec4 vT = viewMatrix * vec4(posTail, 1.0);
   const float NEAR_Z = -0.25;
@@ -250,28 +293,23 @@ void main() {
   vec2 axis = rawLenPx > 0.001 ? (segPx / rawLenPx) : vec2(0.0, 1.0);
   vec2 side = vec2(-axis.y, axis.x);
 
-  // Clamp near-camera fly-by streak length to 28% of viewport height
   float maxStreakPx = vp.y * 0.28;
   float segLenPx = min(rawLenPx, maxStreakPx);
   float tClipFrac = rawLenPx > 0.001 ? (segLenPx / rawLenPx) : 0.0;
 
-  // Impact flash burst right at each ground / obstacle ricochet
   float flash1 = (t >= tB1 && tB1 < life) ? exp(-(t - tB1) / 0.050) : 0.0;
   float flash2 = (t >= tB2 && tB2 < life) ? exp(-(t - tB2) / 0.044) : 0.0;
   float bounceFlash = clamp(flash1 + flash2 * 0.85, 0.0, 1.25);
 
-  // Blackbody cooling curve & brightness envelope
   float coolExp = (kind < 0.75) ? 1.85 : (kind < 1.5) ? 1.05 : (kind < 2.75) ? 2.15 : 0.85;
   float temp = clamp(pow(max(1.0 - ageNorm, 0.0), coolExp) + bounceFlash * 0.26, 0.0, 1.15);
 
-  // Fade in rapidly at birth, fade out cleanly well before life expires / water quench
   float remaining = max(life - t, 0.0);
   float remFrac = clamp(remaining / life, 0.0, 1.0);
   float birthFade = smoothstep(0.0, 0.012, t);
   float endFade = smoothstep(0.0, 0.25, remFrac);
   float quenchFade = (tB1 >= life && life < 2.2) ? (1.0 - smoothstep(life - 0.045, life, t)) : 1.0;
 
-  // Razor-sharp filament width: >= 1.24 px floor at distance, tight max cap close to camera
   bool isEmber = (kind > 2.75);
   bool isIncendiary = (kind > 0.75 && kind < 1.5);
   float dprScale = clamp(uDpr, 1.0, 2.5);
@@ -283,11 +321,9 @@ void main() {
   coreRadiusPx *= mix(0.62, 1.0, clamp(0.35 + temp * 0.65, 0.0, 1.0));
   coreRadiusPx *= mix(0.50, 1.0, endFade);
 
-  // Generous padding (>= 6.5x narrow outer halo) guarantees zero clipped billboard edges
   float haloR = coreRadiusPx * (isEmber ? 0.54 : 0.60);
   float padPx = max(haloR * 6.5, coreRadiusPx * 5.2) + 4.0 * dprScale;
 
-  // Map quad coords: x in [-padPx, +padPx], y in [-padPx, segLenPx + padPx]
   float uAlong = mix(-padPx, segLenPx + padPx, position.y * 0.5 + 0.5);
   float uAcross = position.x * padPx;
 
@@ -299,7 +335,6 @@ void main() {
   vec2 ptPx = headPx - axis * (segLenPx - uAlong) + side * uAcross;
   gl_Position = vec4((ptPx / (vp * 0.5)) * clipW, clipZ, clipW);
 
-  // Window-space clip depth [0..1] + perspective-scaled soft occlusion band (capped at 0.0004/0.0008)
   vClipDepth = clamp((gl_Position.z / max(gl_Position.w, 1e-5)) * 0.5 + 0.5, 0.0, 1.0);
   float dzPerM = (projectionMatrix[2][3] < -0.5)
     ? (-0.5 * projectionMatrix[3][2] / max(clipW * clipW, 0.25))
@@ -325,8 +360,8 @@ precision highp float;
 
 in vec2 vLocalCoord;
 in vec2 vLocalQuad;
-in vec4 vCapsule;   // segLenPx, coreRadiusPx, padPx, ageNorm
-in vec4 vColorMeta; // temp, intensity, kind, seed
+in vec4 vCapsule;
+in vec4 vColorMeta;
 in float vBounceFlash;
 in float vAlpha;
 in float vClipDepth;
@@ -342,7 +377,6 @@ uniform float uUseSceneDepth;
 vec3 sparkBlackbody(float temp, float kind, float seed) {
   float t = clamp(temp, 0.0, 1.0);
   if (kind < 0.75) {
-    // FocusedJet: electric cyan-white plasma lance (kind ~0.0) + copper-gold slag (kind ~0.5)
     bool isElectric = (kind < 0.25);
     vec3 cCold = vec3(0.68, 0.065, 0.012);
     vec3 cMid  = vec3(1.00, 0.42, 0.055);
@@ -354,7 +388,6 @@ vec3 sparkBlackbody(float temp, float kind, float seed) {
     return col;
   }
   if (kind < 1.5) {
-    // Incendiary: dazzling yellow-white magnesium -> molten gold -> glowing thermite red
     vec3 cCold = vec3(0.52, 0.035, 0.008);
     vec3 cMid  = vec3(0.98, 0.24, 0.025);
     vec3 cWarm = vec3(1.00, 0.74, 0.22);
@@ -365,7 +398,6 @@ vec3 sparkBlackbody(float temp, float kind, float seed) {
     return col;
   }
   if (kind < 2.75) {
-    // HE / Cluster: crisp white-gold steel fragmentation cooling to forge orange -> cherry iron
     bool isCluster = (kind > 2.25);
     vec3 cCold = vec3(0.56, 0.06, 0.012);
     vec3 cMid  = vec3(1.00, 0.38, 0.05);
@@ -376,7 +408,6 @@ vec3 sparkBlackbody(float temp, float kind, float seed) {
     col = mix(col, cHot, smoothstep(0.66, 1.0, t));
     return col;
   }
-  // Thermobaric / Nuclear: rich turbulent amber -> smoldering crimson-red embers
   float sparkFleck = step(0.84, fract(seed * 29.7));
   vec3 cCold = vec3(0.38, 0.032, 0.005);
   vec3 cMid  = vec3(0.96, 0.25, 0.022);
@@ -389,17 +420,17 @@ vec3 sparkBlackbody(float temp, float kind, float seed) {
 }
 
 void main() {
-  if (vAlpha <= 0.002) discard;
+  if (vAlpha <= 0.0001) discard;
 
-  // Exact Pass 3c hardware-depth soft occlusion against sceneRT.depthTexture (bunkers, ridges, DDG-51 hull)
-  // while foreground sparks blaze unimpeded over Pass 3 volumetric smoke.
+  // Crisp Pass 3c hardware-depth occlusion against sceneRT.depthTexture (baffle wall, bunker,
+  // ISO containers, basalt cliffs, DDG-51 hull) while blazing unimpeded over Pass 3 smoke.
   float depthVis = 1.0;
   if (uUseSceneDepth > 0.5) {
     float sceneD = texture(uSceneDepthTex, gl_FragCoord.xy / max(uViewport, vec2(1.0))).r;
     if (sceneD < 0.99999) {
       depthVis = smoothstep(vClipDepth - vDepthSoft.x, vClipDepth + vDepthSoft.y, sceneD);
     }
-    if (depthVis <= 0.002) discard;
+    if (depthVis <= 0.0001) discard;
   }
 
   float segLen = vCapsule.x;
@@ -411,52 +442,39 @@ void main() {
   float seed = vColorMeta.w;
   bool isEmber = (kind > 2.75);
 
-  // Hard mathematical edge window guaranteeing 0.000 at every quad border without clipping long streak heads
   float sideFade = 1.0 - smoothstep(0.66, 0.94, abs(vLocalQuad.x));
   float endDistPx = min(vLocalCoord.x + padPx, (segLen + padPx) - vLocalCoord.x);
   float endFade = smoothstep(padPx * 0.04, padPx * 0.34, endDistPx);
   float edgeFade = sideFade * endFade;
-  if (edgeFade <= 0.001) discard;
+  if (edgeFade <= 0.0001) discard;
 
-  // Normalized position along streak: 0 = tail, 1 = blinding rounded head
   float s = segLen > 0.01 ? clamp(vLocalCoord.x / segLen, 0.0, 1.0) : 1.0;
-
-  // Tapered SDF capsule radius: razor-sharp needle head -> slender incandescent tail
-  float taper = (segLen > 1.5) ? mix(0.18, 1.0, pow(s, 0.72)) : 1.0;
+  float taper = (segLen > 1.5) ? mix(0.18, 1.0, pow(max(s, 0.0), 0.72)) : 1.0;
   float localR = coreR * taper;
 
   float qx = clamp(vLocalCoord.x, 0.0, segLen);
   float d = length(vec2(vLocalCoord.x - qx, vLocalCoord.y));
   float dHead = length(vec2(vLocalCoord.x - segLen, vLocalCoord.y));
 
-  // Razor-sharp needle core + delicate tight exponential halo (zero puffy cotton glow!)
   float coreMask = 1.0 - smoothstep(localR * 0.08, localR * 0.72, d);
   float innerGlow = exp(-(d * d) / max(localR * localR * 0.85, 0.22)) * 0.42;
   float haloR = coreR * (isEmber ? 0.54 : 0.60);
   float outerHalo = exp(-d / max(haloR, 0.45)) * (isEmber ? 0.14 : 0.17);
-
-  // Tight crisp pinhole glint at rounded spark head
   float headTip = exp(-(dHead * dHead) / max(coreR * coreR * 0.68, 0.22)) * (0.42 + 0.48 * vBounceFlash);
 
-  // Sleek filament tail fade & incandescent plasma flicker
-  float tailEnv = (segLen > 1.5) ? (pow(s, 1.85) * smoothstep(0.0, 0.12, s)) : 1.0;
+  float tailEnv = (segLen > 1.5) ? (pow(max(s, 0.0), 1.85) * smoothstep(0.0, 0.12, s)) : 1.0;
   float flickerFreq = (kind > 0.75 && kind < 1.5) ? 46.0 : isEmber ? 9.5 : 31.0;
   float flicker = 0.78 + 0.22 * sin(uAge * flickerFreq + seed * 51.3 - vLocalCoord.x * 0.38)
                               * cos(uAge * (flickerFreq * 0.63) + seed * 19.7);
   if (isEmber) {
-    // Embers breathe organically as they tumble through turbulent smoke
     float pulse = 0.62 + 0.38 * sin(uAge * 7.2 + seed * 37.9);
     flicker = mix(flicker, pulse * (0.85 + 0.25 * sin(uAge * 21.0 + seed * 11.4)), 0.65);
   }
 
-  // Mild energy conservation so extreme long streaks keep crisp bright heads without blowing out
   float streakDim = mix(1.0, 0.68, smoothstep(14.0, 145.0, segLen));
-
-  // Cool color slightly along the tail relative to the hotter tip
-  float localTemp = clamp(temp * mix(0.46, 1.0, pow(s, 0.58)) + headTip * 0.22, 0.0, 1.0);
+  float localTemp = clamp(temp * mix(0.46, 1.0, pow(max(s, 0.0), 0.58)) + headTip * 0.22, 0.0, 1.0);
   vec3 col = sparkBlackbody(localTemp, kind, seed);
 
-  // Push only the tiny needle core slightly white-hot for delicate selective bloom
   float whiteHot = clamp(coreMask * temp * (0.35 + 0.65 * s + vBounceFlash * 0.4), 0.0, 1.0);
   col = mix(col, vec3(1.0, 0.99, 0.95), whiteHot * 0.44);
 
@@ -464,16 +482,15 @@ void main() {
   shape += headTip * 0.68;
 
   float alpha = clamp(shape * vAlpha * flicker * edgeFade * depthVis, 0.0, 1.0);
-  if (alpha <= 0.004) discard;
+  if (alpha <= 0.0001) discard;
 
-  // Linear HDR output peaked strictly inside the needle core (3.0..6.5) with THREE.AdditiveBlending
   vec3 hdr = col * intensity * (0.46 + 0.64 * coreMask + headTip * 0.42) * edgeFade;
   fragColor = vec4(hdr, alpha);
 }
 `;
 
 // ============================================================================
-// Physics & Geometry Helpers
+// Physics & Unified 3D OBB Collision Helpers
 // ============================================================================
 function normalizeTypeId(typeId) {
   if (typeof typeId === 'number') {
@@ -574,13 +591,26 @@ function sampleSurfaceNormal(x, z, surface, craterField) {
   return evaluateTerrainBaseNormal(x, z);
 }
 
-function normalizeObstacles(rawObstacles) {
+/**
+ * Normalizes obstacles from ALL valid schemas so DDG-51 hull & Land OBBs can never silently drop:
+ * 1) Unified 3D OBB: `{ center, halfExtents, yaw|rotationY, restitution }`
+ * 2) Vec3 bounds: `{ min, max, yaw|rotationY, restitution }`
+ * 3) Flat AABB fallback: `{ minX, maxX, minY, maxY, minZ, maxZ, yaw|rotationY, restitution }`
+ */
+export function normalizeObstacles(rawObstacles) {
   if (!Array.isArray(rawObstacles) || rawObstacles.length === 0) return [];
   const out = [];
   for (const obs of rawObstacles) {
     if (!obs) continue;
     let cx, cy, cz, hx, hy, hz;
-    if (obs.min && obs.max) {
+    if (obs.center && obs.halfExtents) {
+      const c = readVec3(obs.center);
+      const h = readVec3(obs.halfExtents);
+      cx = c.x; cy = c.y; cz = c.z;
+      hx = Math.max(0.05, Math.abs(h.x));
+      hy = Math.max(0.05, Math.abs(h.y));
+      hz = Math.max(0.05, Math.abs(h.z));
+    } else if (obs.min && obs.max) {
       const mn = readVec3(obs.min);
       const mx = readVec3(obs.max);
       cx = 0.5 * (mn.x + mx.x);
@@ -589,13 +619,17 @@ function normalizeObstacles(rawObstacles) {
       hx = Math.max(0.05, 0.5 * Math.abs(mx.x - mn.x));
       hy = Math.max(0.05, 0.5 * Math.abs(mx.y - mn.y));
       hz = Math.max(0.05, 0.5 * Math.abs(mx.z - mn.z));
-    } else if (obs.center && obs.halfExtents) {
-      const c = readVec3(obs.center);
-      const h = readVec3(obs.halfExtents);
-      cx = c.x; cy = c.y; cz = c.z;
-      hx = Math.max(0.05, Math.abs(h.x));
-      hy = Math.max(0.05, Math.abs(h.y));
-      hz = Math.max(0.05, Math.abs(h.z));
+    } else if (
+      Number.isFinite(obs.minX) && Number.isFinite(obs.maxX) &&
+      Number.isFinite(obs.minY) && Number.isFinite(obs.maxY) &&
+      Number.isFinite(obs.minZ) && Number.isFinite(obs.maxZ)
+    ) {
+      cx = 0.5 * (obs.minX + obs.maxX);
+      cy = 0.5 * (obs.minY + obs.maxY);
+      cz = 0.5 * (obs.minZ + obs.maxZ);
+      hx = Math.max(0.05, 0.5 * Math.abs(obs.maxX - obs.minX));
+      hy = Math.max(0.05, 0.5 * Math.abs(obs.maxY - obs.minY));
+      hz = Math.max(0.05, 0.5 * Math.abs(obs.maxZ - obs.minZ));
     } else {
       continue;
     }
@@ -604,13 +638,13 @@ function normalizeObstacles(rawObstacles) {
       cx, cy, cz, hx, hy, hz,
       cosY: Math.cos(yaw),
       sinY: Math.sin(yaw),
-      restitution: Number.isFinite(obs.restitution) ? obs.restitution : 1.0,
+      restitution: Number.isFinite(obs.restitution) ? obs.restitution : 0.72,
     });
   }
   return out;
 }
 
-// Exact slab segment intersection against an oriented box (Y-axis yaw)
+// Exact slab segment intersection against an oriented 3D box (Y-axis yaw)
 function intersectSegmentObstacles(p0, p1, obstacles) {
   if (obstacles.length === 0) return null;
   let best = null;
@@ -620,7 +654,6 @@ function intersectSegmentObstacles(p0, p1, obstacles) {
 
   for (let i = 0; i < obstacles.length; i++) {
     const o = obstacles[i];
-    // Transform into box local space (inverse Y rotation: [cosY, -sinY; sinY, cosY])
     const r0x = p0.x - o.cx;
     const r0z = p0.z - o.cz;
     const l0x = r0x * o.cosY - r0z * o.sinY;
@@ -636,7 +669,6 @@ function intersectSegmentObstacles(p0, p1, obstacles) {
     let hitAxis = -1;
     let hitSign = 1;
 
-    // X slab
     if (Math.abs(ldx) < 1e-6) {
       if (l0x < -o.hx || l0x > o.hx) continue;
     } else {
@@ -650,7 +682,6 @@ function intersectSegmentObstacles(p0, p1, obstacles) {
       if (tMin > tMax) continue;
     }
 
-    // Y slab
     if (Math.abs(ldy) < 1e-6) {
       if (l0y < -o.hy || l0y > o.hy) continue;
     } else {
@@ -664,7 +695,6 @@ function intersectSegmentObstacles(p0, p1, obstacles) {
       if (tMin > tMax) continue;
     }
 
-    // Z slab
     if (Math.abs(ldz) < 1e-6) {
       if (l0z < -o.hz || l0z > o.hz) continue;
     } else {
@@ -678,13 +708,11 @@ function intersectSegmentObstacles(p0, p1, obstacles) {
       if (tMin > tMax) continue;
     }
 
-    // Ignore origin already starting strictly inside box
     if (hitAxis < 0 || tMin <= 0.0001) continue;
     if (!best || tMin < best.alpha) {
       const lnx = hitAxis === 0 ? hitSign : 0;
       const lny = hitAxis === 1 ? hitSign : 0;
       const lnz = hitAxis === 2 ? hitSign : 0;
-      // Rotate local normal back to world space (+yaw)
       const wnx = lnx * o.cosY + lnz * o.sinY;
       const wny = lny;
       const wnz = -lnx * o.sinY + lnz * o.cosY;
@@ -736,7 +764,6 @@ function reflectSparkVelocity(vx, vy, vz, nx, ny, nz, restitution, scatterFrac, 
   out.z = rvz;
 }
 
-// Trace a single ballistic segment until life ends, water quenches, or solid terrain/obstacle hit
 function traceSegmentCollision(p0, v0, maxT, drag, gravEff, wx, wz, windScale, surface, craterField, obstacles) {
   const speed = Math.hypot(v0.x, v0.y, v0.z);
   const maxSteps = 220;
@@ -766,7 +793,6 @@ function traceSegmentCollision(p0, v0, maxT, drag, gravEff, wx, wz, windScale, s
     } else if (canBounceTerrain) {
       const hCurr = sampleSurfaceHeight(curr.x, curr.z, surface, craterField);
       if (curr.y <= hCurr) {
-        // Binary refine terrain crossing to sub-centimeter accuracy
         let lo = tPrev;
         let hi = tCurr;
         for (let iter = 0; iter < 5; iter++) {
@@ -831,13 +857,11 @@ function buildOrthonormalBasis(dir) {
   const zx = ax / al, zy = ay / al, zz = az / al;
   const refX = Math.abs(zy) < 0.9 ? 0 : 1;
   const refY = Math.abs(zy) < 0.9 ? 1 : 0;
-  // u = normalize(ref × z)
   let ux = refY * zz;
   let uy = -refX * zz;
   let uz = refX * zy - refY * zx;
   const ul = Math.hypot(ux, uy, uz) || 1;
   ux /= ul; uy /= ul; uz /= ul;
-  // v = z × u
   const vx = zy * uz - zz * uy;
   const vy = zz * ux - zx * uz;
   const vz = zx * uy - zy * ux;
@@ -848,13 +872,14 @@ function buildSparkProfile(typeId) {
   switch (typeId) {
     case 'focused':
       return {
-        primaryCount: 190,
-        precursorCount: 36,
-        maxSecondary: 36,
-        speedRange: [34, 128],
-        dragRange: [0.24, 0.48],
+        primaryCount: 204,
+        precursorCount: 38,
+        casingCount: 0,
+        maxSecondary: 40,
+        speedRange: [34, 132],
+        dragRange: [0.22, 0.46],
         gravRange: [-21.5, -14.5],
-        lifeRange: [0.85, 2.25],
+        lifeRange: [0.85, 2.35],
         sizeRange: [0.055, 0.125],
         heatRange: [3.8, 6.4],
         windRange: [0.05, 0.16],
@@ -865,11 +890,12 @@ function buildSparkProfile(typeId) {
       };
     case 'incendiary':
       return {
-        primaryCount: 156,
+        primaryCount: 164,
         precursorCount: 0,
-        maxSecondary: 40,
-        speedRange: [18, 66],
-        dragRange: [0.20, 0.42],
+        casingCount: 0,
+        maxSecondary: 42,
+        speedRange: [20, 72],
+        dragRange: [0.18, 0.40],
         gravRange: [-19.5, -12.5],
         lifeRange: [1.85, 4.65],
         sizeRange: [0.070, 0.155],
@@ -882,46 +908,49 @@ function buildSparkProfile(typeId) {
       };
     case 'cluster':
       return {
-        primaryCount: 102,
+        primaryCount: 112,
         precursorCount: 0,
-        maxSecondary: 20,
-        speedRange: [24, 92],
-        dragRange: [0.42, 0.85],
+        casingCount: 0,
+        maxSecondary: 24,
+        speedRange: [26, 98],
+        dragRange: [0.36, 0.78],
         gravRange: [-22.0, -15.5],
-        lifeRange: [0.52, 1.72],
+        lifeRange: [0.56, 1.82],
         sizeRange: [0.048, 0.105],
         heatRange: [3.0, 5.6],
         windRange: [0.14, 0.34],
-        restRange: [0.36, 0.56],
+        restRange: [0.38, 0.58],
         scatterFrac: 0.24,
         maxBounces: 2,
         swirlRange: [0.0, 0.0],
       };
     case 'thermobaric':
       return {
-        primaryCount: 156,
+        primaryCount: 146,
         precursorCount: 0,
-        maxSecondary: 0,
+        casingCount: 44, // Fast hot casing fragments on initial fuel-air detonation (ricochet off hulls/walls!)
+        maxSecondary: 24,
         speedRange: [6.0, 22.0],
         dragRange: [0.55, 1.05],
-        gravRange: [4.8, 10.2], // Continuous thermal updraft buoyancy (never stalls)
+        gravRange: [4.8, 10.2],
         lifeRange: [2.4, 6.4],
         sizeRange: [0.068, 0.160],
         heatRange: [2.2, 4.6],
         windRange: [0.90, 1.45],
-        restRange: [0.22, 0.38],
-        scatterFrac: 0.28,
-        maxBounces: 1,
+        restRange: [0.34, 0.54],
+        scatterFrac: 0.26,
+        maxBounces: 2,
         swirlRange: [1.4, 3.6],
       };
     case 'nuclear':
       return {
-        primaryCount: 216,
+        primaryCount: 224,
         precursorCount: 0,
+        casingCount: 0,
         maxSecondary: 0,
         speedRange: [8.0, 34.0],
         dragRange: [0.50, 0.98],
-        gravRange: [7.5, 16.5], // Strong convective mushroom stem buoyancy
+        gravRange: [7.5, 16.5],
         lifeRange: [3.2, 8.2],
         sizeRange: [0.110, 0.255],
         heatRange: [2.4, 5.4],
@@ -934,17 +963,18 @@ function buildSparkProfile(typeId) {
     case 'he':
     default:
       return {
-        primaryCount: 124,
+        primaryCount: 152,
         precursorCount: 0,
-        maxSecondary: 26,
-        speedRange: [26, 106],
-        dragRange: [0.38, 0.78],
-        gravRange: [-22.0, -15.0],
-        lifeRange: [0.56, 1.96],
+        casingCount: 0,
+        maxSecondary: 34,
+        speedRange: [28, 114],
+        dragRange: [0.30, 0.68],
+        gravRange: [-22.0, -14.5],
+        lifeRange: [0.62, 2.15],
         sizeRange: [0.052, 0.115],
         heatRange: [3.2, 5.8],
         windRange: [0.12, 0.32],
-        restRange: [0.36, 0.56],
+        restRange: [0.38, 0.58],
         scatterFrac: 0.24,
         maxBounces: 2,
         swirlRange: [0.0, 0.0],
@@ -956,7 +986,31 @@ function lerpRange(rng, pair) {
   return pair[0] + (pair[1] - pair[0]) * rng();
 }
 
-function createBurstMesh(records, origin, spawnWindXZ, sceneDepthTex = null) {
+function createSparkMaterial(sceneDepthTex = null) {
+  const hasDepthTex = !!sceneDepthTex;
+  return new THREE.ShaderMaterial({
+    glslVersion: THREE.GLSL3,
+    vertexShader: SPARKS_VS,
+    fragmentShader: SPARKS_FS,
+    transparent: true,
+    depthTest: !hasDepthTex,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+    uniforms: {
+      uAge: { value: 0.0 },
+      uWindXZ: { value: new THREE.Vector2(0, 0) },
+      uSpawnWindXZ: { value: new THREE.Vector2(0, 0) },
+      uViewport: { value: new THREE.Vector2(1280, 720) },
+      uDpr: { value: 1.0 },
+      uBurstOrigin: { value: new THREE.Vector3(0, 0, 0) },
+      uSceneDepthTex: { value: sceneDepthTex || getFallbackDepthTexture() },
+      uUseSceneDepth: { value: hasDepthTex ? 1.0 : 0.0 },
+    },
+  });
+}
+
+function createBurstGeometry(records) {
   const count = records.length;
   const aOrigin = new Float32Array(count * 3);
   const aVel = new Float32Array(count * 3);
@@ -1000,36 +1054,11 @@ function createBurstMesh(records, origin, spawnWindXZ, sceneDepthTex = null) {
   geo.setAttribute('aStyle', new THREE.InstancedBufferAttribute(aStyle, 4));
   geo.instanceCount = count;
 
-  const hasDepthTex = !!sceneDepthTex;
-  const mat = new THREE.ShaderMaterial({
-    glslVersion: THREE.GLSL3,
-    vertexShader: SPARKS_VS,
-    fragmentShader: SPARKS_FS,
-    transparent: true,
-    depthTest: !hasDepthTex,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    side: THREE.DoubleSide,
-    uniforms: {
-      uAge: { value: 0.0 },
-      uWindXZ: { value: new THREE.Vector2(spawnWindXZ[0], spawnWindXZ[1]) },
-      uSpawnWindXZ: { value: new THREE.Vector2(spawnWindXZ[0], spawnWindXZ[1]) },
-      uViewport: { value: new THREE.Vector2(1280, 720) },
-      uDpr: { value: 1.0 },
-      uBurstOrigin: { value: new THREE.Vector3(origin.x, origin.y, origin.z) },
-      uSceneDepthTex: { value: sceneDepthTex || null },
-      uUseSceneDepth: { value: hasDepthTex ? 1.0 : 0.0 },
-    },
-  });
-
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.frustumCulled = false;
-  mesh.renderOrder = 6;
-  return { mesh, geo, mat, maxLife, count };
+  return { geo, maxLife, count };
 }
 
 // ============================================================================
-// SparkSystem
+// SparkSystem (Pooled Zero-Warning Material Lifecycle + OBB Bounce Metrics)
 // ============================================================================
 export class SparkSystem {
   constructor(scene, sharedUniforms = null, getWindXZ = null) {
@@ -1038,10 +1067,39 @@ export class SparkSystem {
     this.getWindXZ = typeof getWindXZ === 'function' ? getWindXZ : () => [0, 0];
     this.maxBursts = MAX_BURSTS_DEFAULT;
     this._bursts = [];
+    this._matPool = [];
     this._tmpVp4 = new THREE.Vector4();
     this._tmpVp2 = new THREE.Vector2();
     this._sceneDepthTex = null;
     this._warmedUp = false;
+    this._lastBounceCount = 0;
+    this._lastObstacleBounceCount = 0;
+    this._totalObstacleBounceCount = 0;
+  }
+
+  _acquireMaterial(origin, spawnWindXZ) {
+    let mat = this._matPool.pop();
+    if (!mat) {
+      mat = createSparkMaterial(this._sceneDepthTex);
+    }
+    const hasDepth = !!this._sceneDepthTex;
+    mat.depthTest = !hasDepth;
+    mat.uniforms.uAge.value = 0.0;
+    mat.uniforms.uWindXZ.value.set(spawnWindXZ[0], spawnWindXZ[1]);
+    mat.uniforms.uSpawnWindXZ.value.set(spawnWindXZ[0], spawnWindXZ[1]);
+    mat.uniforms.uBurstOrigin.value.set(origin.x, origin.y, origin.z);
+    mat.uniforms.uSceneDepthTex.value = this._sceneDepthTex || getFallbackDepthTexture();
+    mat.uniforms.uUseSceneDepth.value = hasDepth ? 1.0 : 0.0;
+    return mat;
+  }
+
+  _releaseMaterial(mat) {
+    if (!mat) return;
+    if (this._matPool.length < this.maxBursts + 2) {
+      this._matPool.push(mat);
+    } else {
+      mat.dispose();
+    }
   }
 
   setSceneDepthTexture(depthTex) {
@@ -1049,10 +1107,17 @@ export class SparkSystem {
     this._sceneDepthTex = tex;
     const useDepth = tex ? 1.0 : 0.0;
     const useHwDepthTest = !tex;
+    const boundTex = tex || getFallbackDepthTexture();
     for (let i = 0; i < this._bursts.length; i++) {
       const mat = this._bursts[i].mat;
       if (!mat || !mat.uniforms) continue;
-      mat.uniforms.uSceneDepthTex.value = tex;
+      mat.uniforms.uSceneDepthTex.value = boundTex;
+      mat.uniforms.uUseSceneDepth.value = useDepth;
+      mat.depthTest = useHwDepthTest;
+    }
+    for (let i = 0; i < this._matPool.length; i++) {
+      const mat = this._matPool[i];
+      mat.uniforms.uSceneDepthTex.value = boundTex;
       mat.uniforms.uUseSceneDepth.value = useDepth;
       mat.depthTest = useHwDepthTest;
     }
@@ -1081,7 +1146,10 @@ export class SparkSystem {
     };
   }
 
-  _traceSparkRecord(p0, v0, delay, life, drag, gravEff, windScale, swirlAmp, size, heat, kind, seed, restitution, scatterFrac, maxBounces, surface, craterField, obstacles, windXZ, rng) {
+  _traceSparkRecord(
+    p0, v0, delay, life, drag, gravEff, windScale, swirlAmp, size, heat, kind, seed,
+    restitution, scatterFrac, maxBounces, surface, craterField, obstacles, windXZ, rng
+  ) {
     let tB1 = life + NO_BOUNCE_PAD;
     let tB2 = life + NO_BOUNCE_PAD;
     let b1x = p0.x, b1y = p0.y, b1z = p0.z;
@@ -1090,19 +1158,19 @@ export class SparkSystem {
     let b2vx = 0, b2vy = 0, b2vz = 0;
     let effLife = life;
     let firstHit = null;
+    let bounceCount = 0;
+    let obstacleBounceCount = 0;
     const velTmp = { x: 0, y: 0, z: 0 };
     const reflTmp = { x: 0, y: 0, z: 0 };
 
     const wx = windXZ[0];
     const wz = windXZ[1];
 
-    // Skip bounce tracing for strongly buoyant rising embers unless they start moving downward
-    const checkBounces = (swirlAmp <= 0.001) || (v0.y < -1.0) || surface === SurfaceKind.Sea;
+    const checkBounces = (swirlAmp <= 0.001) || (v0.y < -1.0) || surface === SurfaceKind.Sea || obstacles.length > 0;
     if (checkBounces) {
       const hit1 = traceSegmentCollision(p0, v0, effLife, drag, gravEff, wx, wz, windScale, surface, craterField, obstacles);
       if (hit1) {
         if (hit1.kind === 'sea' || maxBounces < 1) {
-          // Quench cleanly at waterline or clamp on non-bouncing surface
           effLife = Math.max(0.05, hit1.t);
         } else {
           tB1 = hit1.t;
@@ -1110,7 +1178,15 @@ export class SparkSystem {
           evalVelJS(v0.x, v0.y, v0.z, hit1.t, drag, gravEff, wx, wz, windScale, velTmp);
           reflectSparkVelocity(velTmp.x, velTmp.y, velTmp.z, hit1.nx, hit1.ny, hit1.nz, restitution * hit1.restMul, scatterFrac, rng, reflTmp);
           b1vx = reflTmp.x; b1vy = reflTmp.y; b1vz = reflTmp.z;
-          firstHit = { t: hit1.t, x: b1x, y: b1y, z: b1z, nx: hit1.nx, ny: hit1.ny, nz: hit1.nz, vx: b1vx, vy: b1vy, vz: b1vz, inSpeed: Math.hypot(velTmp.x, velTmp.y, velTmp.z) };
+          bounceCount++;
+          if (hit1.kind === 'obstacle') obstacleBounceCount++;
+          firstHit = {
+            kind: hit1.kind,
+            t: hit1.t, x: b1x, y: b1y, z: b1z,
+            nx: hit1.nx, ny: hit1.ny, nz: hit1.nz,
+            vx: b1vx, vy: b1vy, vz: b1vz,
+            inSpeed: Math.hypot(velTmp.x, velTmp.y, velTmp.z),
+          };
 
           const rem1 = effLife - tB1;
           if (rem1 > 0.04) {
@@ -1126,11 +1202,15 @@ export class SparkSystem {
                 evalVelJS(v1.x, v1.y, v1.z, hit2.t, drag, gravEff, wx, wz, windScale, velTmp);
                 reflectSparkVelocity(velTmp.x, velTmp.y, velTmp.z, hit2.nx, hit2.ny, hit2.nz, restitution * hit2.restMul * 0.88, scatterFrac * 1.15, rng, reflTmp);
                 b2vx = reflTmp.x; b2vy = reflTmp.y; b2vz = reflTmp.z;
+                bounceCount++;
+                if (hit2.kind === 'obstacle') obstacleBounceCount++;
 
-                // Clamp cleanly on 3rd ground hit so sparks never sink below terrain
                 const rem2 = effLife - tB2;
                 if (rem2 > 0.04) {
-                  const hit3 = traceSegmentCollision({ x: b2x, y: b2y, z: b2z }, { x: b2vx, y: b2vy, z: b2vz }, rem2, drag, gravEff, wx, wz, windScale, surface, craterField, obstacles);
+                  const hit3 = traceSegmentCollision(
+                    { x: b2x, y: b2y, z: b2z }, { x: b2vx, y: b2vy, z: b2vz },
+                    rem2, drag, gravEff, wx, wz, windScale, surface, craterField, obstacles
+                  );
                   if (hit3) {
                     effLife = Math.max(tB2 + 0.03, tB2 + hit3.t);
                   }
@@ -1153,6 +1233,8 @@ export class SparkSystem {
         size, heat, kind, seed,
       },
       firstHit,
+      bounceCount,
+      obstacleBounceCount,
     };
   }
 
@@ -1172,6 +1254,8 @@ export class SparkSystem {
     const profile = buildSparkProfile(normType);
     const blastRadius = Number.isFinite(radius) && radius > 0 ? radius : spec.defaultRadiusM;
     const scaleFactor = Math.max(0.55, Math.min(2.2, Math.cbrt(blastRadius / Math.max(1, spec.defaultRadiusM))));
+    // Nuclear Midair ember buoyancy & anvil-radius scaling (MASTER-ABSOLUTE-SPEC.md §4.3)
+    const nucBuoyancyScale = normType === 'nuclear' ? Math.max(1.0, blastRadius / 65.0) : 1.0;
 
     const pIn = readVec3(point, [0, surface === SurfaceKind.Air ? 24 : 0, 0]);
     if (surface === SurfaceKind.Land) {
@@ -1186,10 +1270,6 @@ export class SparkSystem {
     const windXZ = readWind(this.getWindXZ);
     const normObstacles = normalizeObstacles(obstacles);
 
-    // FocusedJet directional kinematics:
-    // incomingDir points FORWARD/DOWN into the target (+inc).
-    // - Air: fire supersonic penetrator sparks FORWARD along +inc (zero backward sky beam!).
-    // - Land/Sea: slam into surface and ricochet forward/upward along reflect(inc, up) + crater-lip slag spray.
     const rawIn = incomingDir ? readVec3(incomingDir, [0.44, -0.79, 0.43]) : { x: 0.44, y: -0.79, z: 0.43 };
     const rawInLen = Math.hypot(rawIn.x, rawIn.y, rawIn.z) || 1;
     const inc = { x: rawIn.x / rawInLen, y: rawIn.y / rawInLen, z: rawIn.z / rawInLen };
@@ -1215,7 +1295,6 @@ export class SparkSystem {
     const incHx = incHorizLen > 1e-4 ? inc.x / incHorizLen : 0;
     const incHz = incHorizLen > 1e-4 ? inc.z / incHorizLen : 0;
 
-    // Cluster submunition offset nodes so salvo bursts visibly pop from multiple micro-centers
     const clusterNodes = [];
     if (normType === 'cluster') {
       const nodeCount = 5;
@@ -1234,13 +1313,16 @@ export class SparkSystem {
     const secondaryCandidates = [];
     const isAir = surface === SurfaceKind.Air;
     const isSea = surface === SurfaceKind.Sea;
+    let burstBounces = 0;
+    let burstObsBounces = 0;
 
-    const totalPrimary = profile.primaryCount;
+    const totalPrimary = profile.primaryCount + (profile.casingCount || 0);
     for (let i = 0; i < totalPrimary; i++) {
       const isPrecursor = (normType === 'focused') && (i < profile.precursorCount);
+      const isThermoCasing = (normType === 'thermobaric') && (i >= profile.primaryCount);
       let ox = pIn.x, oy = pIn.y, oz = pIn.z;
       let delay = 0;
-      let speed = lerpRange(rng, profile.speedRange) * scaleFactor;
+      let speed = lerpRange(rng, isThermoCasing ? [32, 118] : profile.speedRange) * scaleFactor;
       let dx = 0, dy = 1, dz = 0;
       let kind = 2.0;
 
@@ -1251,12 +1333,10 @@ export class SparkSystem {
           kind = rng() < 0.55 ? 0.0 : 0.5;
         } else {
           delay = TANDEM_DELAY + rng() * 0.055;
-          kind = rng() < 0.42 ? 0.0 : 0.5; // Electric cyan-white lance + copper-gold slag
+          kind = rng() < 0.42 ? 0.0 : 0.5;
         }
         const az = rng() * Math.PI * 2;
         if (isAir) {
-          // Airburst shaped charge: ~70% tight supersonic stream FORWARD along +inc,
-          // ~30% crisp radial entry-breach ring in the impact plane (ZERO backward sky beam!).
           if (rng() < 0.70) {
             const cone = isPrecursor
               ? (0.06 + Math.pow(rng(), 1.35) * 0.24)
@@ -1282,17 +1362,35 @@ export class SparkSystem {
             dz = rz + inc.z * axialTilt;
             speed *= 0.40 + rng() * 0.34;
             const spreadR = (isPrecursor ? 0.45 : 1.05) * Math.sqrt(rng());
-            ox += rx * spreadR;
-            oy += ry * spreadR;
-            oz += rz * spreadR;
+            ox += rx * spreadR; oy += ry * spreadR; oz += rz * spreadR;
           }
         } else {
-          // Land / Sea: forward jet slams into deck/pad and ricochets forward & upward along
-          // reflect(inc, up) (~58%) + low radial crater-lip slag spray cone (~42%) bouncing off walls/pad!
-          if (rng() < 0.58) {
-            const cone = isPrecursor
-              ? (0.18 + Math.pow(rng(), 1.15) * 0.44)
-              : (0.10 + Math.pow(rng(), 1.25) * 0.52);
+          if (isPrecursor) {
+            // Standoff air-detonation precursor sparks burst radially & forward from 18-24m standoff nose!
+            const renderR = blastRadius * 1.69;
+            const standoffM = Math.max(18.0, Math.min(24.0, 16.0 + 0.148 * renderR));
+            ox = pIn.x - inc.x * standoffM;
+            oy = pIn.y - inc.y * standoffM;
+            oz = pIn.z - inc.z * standoffM;
+            if (rng() < 0.45) {
+              const cone = 0.04 + Math.pow(rng(), 1.3) * 0.22;
+              const sc = Math.sin(cone);
+              const cc = Math.cos(cone);
+              dx = fwdBasis.zx * cc + (fwdBasis.ux * Math.cos(az) + fwdBasis.vx * Math.sin(az)) * sc;
+              dy = fwdBasis.zy * cc + (fwdBasis.uy * Math.cos(az) + fwdBasis.vy * Math.sin(az)) * sc;
+              dz = fwdBasis.zz * cc + (fwdBasis.uz * Math.cos(az) + fwdBasis.vz * Math.sin(az)) * sc;
+              speed *= 1.15;
+            } else {
+              const rx = fwdBasis.ux * Math.cos(az) + fwdBasis.vx * Math.sin(az);
+              const ry = fwdBasis.uy * Math.cos(az) + fwdBasis.vy * Math.sin(az);
+              const rz = fwdBasis.uz * Math.cos(az) + fwdBasis.vz * Math.sin(az);
+              dx = rx + inc.x * (-0.1 + rng() * 0.35);
+              dy = ry + inc.y * (-0.1 + rng() * 0.35);
+              dz = rz + inc.z * (-0.1 + rng() * 0.35);
+              speed *= 0.45 + rng() * 0.35;
+            }
+          } else if (rng() < 0.58) {
+            const cone = 0.10 + Math.pow(rng(), 1.25) * 0.52;
             const sc = Math.sin(cone);
             const cc = Math.cos(cone);
             dx = reflBasis.zx * cc + (reflBasis.ux * Math.cos(az) + reflBasis.vx * Math.sin(az)) * sc;
@@ -1300,18 +1398,21 @@ export class SparkSystem {
             dz = reflBasis.zz * cc + (reflBasis.uz * Math.cos(az) + reflBasis.vz * Math.sin(az)) * sc;
             if (dy < 0.06) dy = 0.06 + rng() * 0.14;
             speed *= 0.94 + 0.36 * (1.0 - cone / 0.62);
+            const spreadR = 1.25 * Math.sqrt(rng());
+            ox += Math.cos(az) * spreadR;
+            oz += Math.sin(az) * spreadR;
           } else {
-            const elev = (isSea ? 0.12 : 0.04) + Math.pow(rng(), 0.92) * 0.56;
+            const elev = (isSea ? 0.10 : 0.04) + Math.pow(rng(), 0.92) * 0.52;
             const ce = Math.cos(elev);
             const fwdBias = (0.16 + 0.24 * rng()) * incHorizLen;
             dx = Math.cos(az) * ce + incHx * fwdBias;
             dy = Math.sin(elev);
             dz = Math.sin(az) * ce + incHz * fwdBias;
-            speed *= 0.52 + rng() * 0.42;
+            speed *= 0.55 + rng() * 0.44;
+            const spreadR = 1.25 * Math.sqrt(rng());
+            ox += Math.cos(az) * spreadR;
+            oz += Math.sin(az) * spreadR;
           }
-          const spreadR = (isPrecursor ? 0.45 : 1.25) * Math.sqrt(rng());
-          ox += Math.cos(az) * spreadR;
-          oz += Math.sin(az) * spreadR;
         }
       } else if (normType === 'incendiary') {
         kind = 1.0;
@@ -1325,8 +1426,7 @@ export class SparkSystem {
           const h = Math.sqrt(Math.max(0, 1 - u * u));
           dx = Math.cos(az) * h; dy = u; dz = Math.sin(az) * h;
         } else {
-          // Graceful sweeping fountain arcs so magnesium drops bounce hard off pad/terrain
-          const elev = 0.28 + Math.pow(rng(), 0.85) * 0.96;
+          const elev = rng() < 0.32 ? (0.12 + rng() * 0.28) : (0.28 + Math.pow(rng(), 0.85) * 0.92);
           const ce = Math.cos(elev);
           dx = Math.cos(az) * ce; dy = Math.sin(elev); dz = Math.sin(az) * ce;
         }
@@ -1341,10 +1441,22 @@ export class SparkSystem {
           const h = Math.sqrt(Math.max(0, 1 - u * u));
           dx = Math.cos(az) * h; dy = u; dz = Math.sin(az) * h;
         } else {
-          const elev = (isSea ? 0.14 : 0.06) + Math.pow(rng(), 0.92) * 1.15;
+          const elev = (isSea ? 0.10 : 0.06) + Math.pow(rng(), 0.92) * 1.12;
           const ce = Math.cos(elev);
           dx = Math.cos(az) * ce; dy = Math.sin(elev); dz = Math.sin(az) * ce;
         }
+      } else if (isThermoCasing) {
+        // Fast hot fuel-air casing fragments radiating outward along grazing arcs -> hull/wall ricochets!
+        kind = 2.0;
+        delay = 0.02 + rng() * 0.08;
+        const az = rng() * Math.PI * 2;
+        const spreadR = Math.min(blastRadius * 0.24, 6.0) * Math.sqrt(rng());
+        ox += Math.cos(az) * spreadR;
+        oz += Math.sin(az) * spreadR;
+        oy += isAir ? (rng() - 0.5) * 3.0 : (0.8 + rng() * 2.2);
+        const elev = isAir ? ((rng() - 0.5) * 1.4) : (0.06 + rng() * 0.36);
+        const ce = Math.cos(elev);
+        dx = Math.cos(az) * ce; dy = Math.sin(elev); dz = Math.sin(az) * ce;
       } else if (normType === 'thermobaric') {
         kind = 3.0;
         delay = 0.06 + rng() * 0.65;
@@ -1366,19 +1478,33 @@ export class SparkSystem {
         kind = 3.5;
         delay = 0.04 + rng() * 0.92;
         const az = rng() * Math.PI * 2;
-        // Dramatic wide ring swept inward & upward into the convective mushroom stem
-        const ringR = Math.min(blastRadius * 0.48, 86.0) * (0.28 + 0.72 * Math.pow(rng(), 0.55));
-        ox += Math.cos(az) * ringR;
-        oz += Math.sin(az) * ringR;
-        oy += isAir ? (rng() - 0.4) * Math.min(blastRadius * 0.25, 30.0) : (0.8 + rng() * 18.0);
-        const outFrac = 0.25 + rng() * 0.55;
-        const upFrac = 0.65 + rng() * 0.75;
-        const dl = Math.hypot(outFrac, upFrac) || 1;
-        dx = (Math.cos(az) * outFrac) / dl;
-        dy = upFrac / dl;
-        dz = (Math.sin(az) * outFrac) / dl;
+        speed *= nucBuoyancyScale;
+        if (isAir) {
+          // Align Nuclear Midair embers directly into the rising fireball/anvil torus!
+          const ringR = Math.min(blastRadius * 0.56, 132.0) * (0.24 + 0.76 * Math.pow(rng(), 0.55));
+          ox += Math.cos(az) * ringR;
+          oz += Math.sin(az) * ringR;
+          oy += blastRadius * (0.12 + rng() * 0.44);
+          const outFrac = 0.34 + rng() * 0.52;
+          const upFrac = 0.62 + rng() * 0.78;
+          const dl = Math.hypot(outFrac, upFrac) || 1;
+          dx = (Math.cos(az) * outFrac) / dl;
+          dy = upFrac / dl;
+          dz = (Math.sin(az) * outFrac) / dl;
+        } else {
+          const ringR = Math.min(blastRadius * 0.48, 86.0) * (0.28 + 0.72 * Math.pow(rng(), 0.55));
+          ox += Math.cos(az) * ringR;
+          oz += Math.sin(az) * ringR;
+          oy += 0.8 + rng() * 18.0;
+          const outFrac = 0.25 + rng() * 0.55;
+          const upFrac = 0.65 + rng() * 0.75;
+          const dl = Math.hypot(outFrac, upFrac) || 1;
+          dx = (Math.cos(az) * outFrac) / dl;
+          dy = upFrac / dl;
+          dz = (Math.sin(az) * outFrac) / dl;
+        }
       } else {
-        // HE unitary blast
+        // HE unitary blast: rich grazing fragment band + steep arcs for authentic hull & wall ricochets
         kind = 2.0;
         delay = rng() * 0.06;
         const az = rng() * Math.PI * 2;
@@ -1390,10 +1516,9 @@ export class SparkSystem {
           const h = Math.sqrt(Math.max(0, 1 - u * u));
           dx = Math.cos(az) * h; dy = u; dz = Math.sin(az) * h;
         } else {
-          // Mix fast grazing ground skimmers (guaranteed ricochets!) + steep fragmentation arcs
-          const elev = rng() < 0.36
-            ? ((isSea ? 0.10 : 0.04) + rng() * 0.34)
-            : (0.26 + Math.pow(rng(), 0.85) * 1.05);
+          const elev = rng() < 0.44
+            ? ((isSea ? 0.08 : 0.04) + rng() * 0.32)
+            : (0.26 + Math.pow(rng(), 0.85) * 1.02);
           const ce = Math.cos(elev);
           dx = Math.cos(az) * ce; dy = Math.sin(elev); dz = Math.sin(az) * ce;
         }
@@ -1407,13 +1532,13 @@ export class SparkSystem {
 
       const dLen = Math.hypot(dx, dy, dz) || 1;
       const v0 = { x: (dx / dLen) * speed, y: (dy / dLen) * speed, z: (dz / dLen) * speed };
-      const drag = lerpRange(rng, profile.dragRange);
-      const gravEff = lerpRange(rng, profile.gravRange);
-      const life = lerpRange(rng, profile.lifeRange) * (isPrecursor ? 0.62 : 1.0);
-      const size = lerpRange(rng, profile.sizeRange) * scaleFactor * (isPrecursor ? 0.78 : 1.0);
-      const heat = lerpRange(rng, profile.heatRange);
-      const windScale = lerpRange(rng, profile.windRange);
-      const swirlAmp = lerpRange(rng, profile.swirlRange) * scaleFactor;
+      const drag = lerpRange(rng, isThermoCasing ? [0.28, 0.56] : profile.dragRange);
+      const gravEff = lerpRange(rng, isThermoCasing ? [-19.5, -13.5] : profile.gravRange) * (isThermoCasing ? 1.0 : nucBuoyancyScale);
+      const life = lerpRange(rng, isThermoCasing ? [0.75, 2.05] : profile.lifeRange) * (isPrecursor ? 0.62 : 1.0);
+      const size = lerpRange(rng, isThermoCasing ? [0.055, 0.115] : profile.sizeRange) * scaleFactor * (isPrecursor ? 0.78 : 1.0);
+      const heat = lerpRange(rng, isThermoCasing ? [3.4, 5.8] : profile.heatRange);
+      const windScale = lerpRange(rng, isThermoCasing ? [0.12, 0.28] : profile.windRange);
+      const swirlAmp = (isThermoCasing ? 0.0 : lerpRange(rng, profile.swirlRange) * scaleFactor * nucBuoyancyScale);
       const restitution = lerpRange(rng, profile.restRange);
       const sparkSeed = rng() * 100.0 + i * 0.0173;
 
@@ -1432,7 +1557,7 @@ export class SparkSystem {
         sparkSeed,
         restitution,
         profile.scatterFrac,
-        profile.maxBounces,
+        isThermoCasing ? 2 : profile.maxBounces,
         surface,
         craterField,
         normObstacles,
@@ -1440,6 +1565,8 @@ export class SparkSystem {
         rng
       );
       records.push(traced.record);
+      burstBounces += traced.bounceCount;
+      burstObsBounces += traced.obstacleBounceCount;
 
       if (traced.firstHit && profile.maxSecondary > 0 && secondaryCandidates.length < profile.maxSecondary) {
         secondaryCandidates.push({ hit: traced.firstHit, delay, kind, heat, size, drag, gravEff, windScale });
@@ -1485,29 +1612,48 @@ export class SparkSystem {
         rng
       );
       records.push(subTraced.record);
+      burstBounces += subTraced.bounceCount;
+      burstObsBounces += subTraced.obstacleBounceCount;
     }
 
-    // Evict oldest burst cleanly before exceeding cap
+    this._lastBounceCount = burstBounces;
+    this._lastObstacleBounceCount = burstObsBounces;
+    this._totalObstacleBounceCount += burstObsBounces;
+
     while (this._bursts.length >= this.maxBursts) {
       const oldest = this._bursts.shift();
-      this._disposeBurst(oldest);
+      this._retireBurst(oldest);
     }
 
-    const created = createBurstMesh(records, pIn, windXZ, this._sceneDepthTex);
-    this._bindViewportHook(created.mesh, created.mat);
-    this.scene.add(created.mesh);
+    const built = createBurstGeometry(records);
+    const mat = this._acquireMaterial(pIn, windXZ);
+    const mesh = new THREE.Mesh(built.geo, mat);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 6;
+    this._bindViewportHook(mesh, mat);
+    this.scene.add(mesh);
+
     const burst = {
       typeId: normType,
       surface,
       age: 0.0,
-      maxLife: created.maxLife,
-      count: created.count,
-      mesh: created.mesh,
-      geo: created.geo,
-      mat: created.mat,
+      maxLife: built.maxLife,
+      count: built.count,
+      bounceCount: burstBounces,
+      obstacleBounceCount: burstObsBounces,
+      mesh,
+      geo: built.geo,
+      mat,
     };
     this._bursts.push(burst);
-    return { count: burst.count, typeId: normType, surface, maxLife: burst.maxLife };
+    return {
+      count: burst.count,
+      typeId: normType,
+      surface,
+      maxLife: burst.maxLife,
+      bounceCount: burstBounces,
+      obstacleBounceCount: burstObsBounces,
+    };
   }
 
   advance(dt) {
@@ -1517,7 +1663,7 @@ export class SparkSystem {
       const b = this._bursts[i];
       b.age += dt;
       if (b.age >= b.maxLife) {
-        this._disposeBurst(b);
+        this._retireBurst(b);
         this._bursts.splice(i, 1);
         continue;
       }
@@ -1526,18 +1672,22 @@ export class SparkSystem {
     }
   }
 
-  _disposeBurst(b) {
+  _retireBurst(b) {
     if (!b) return;
     if (this.scene && b.mesh) this.scene.remove(b.mesh);
     if (b.geo) b.geo.dispose();
-    if (b.mat) b.mat.dispose();
+    // Recycle pooled ShaderMaterial instead of disposing -> 0 GL_INVALID_VALUE warnings!
+    this._releaseMaterial(b.mat);
   }
 
   clear() {
     for (let i = 0; i < this._bursts.length; i++) {
-      this._disposeBurst(this._bursts[i]);
+      this._retireBurst(this._bursts[i]);
     }
     this._bursts.length = 0;
+    this._lastBounceCount = 0;
+    this._lastObstacleBounceCount = 0;
+    this._totalObstacleBounceCount = 0;
   }
 
   activeCount() {
@@ -1550,10 +1700,26 @@ export class SparkSystem {
     return n;
   }
 
+  getLastBounceCount() {
+    return this._lastBounceCount;
+  }
+
+  getLastObstacleBounceCount() {
+    return this._lastObstacleBounceCount;
+  }
+
+  getTotalObstacleBounceCount() {
+    return this._totalObstacleBounceCount;
+  }
+
   getMeshes() {
     return this._bursts.map((b) => b.mesh);
   }
 
+  /**
+   * Compiles the exact live ShaderMaterial variant once and retains it in the material pool
+   * (zero mid-frame compile hitches and zero GL_INVALID_VALUE glGetProgramiv disposal warnings!).
+   */
   warmUp(renderer, camera) {
     if (this._warmedUp || !renderer || !camera || typeof renderer.compile !== 'function') return;
     const dummyRec = [{
@@ -1564,20 +1730,27 @@ export class SparkSystem {
       drag: 0.5, gravEff: -24, windScale: 0.1, swirlAmp: 0,
       size: 0.2, heat: 4.0, kind: 2.0, seed: 1.0,
     }];
-    const dummy = createBurstMesh(dummyRec, { x: 0, y: 0, z: 0 }, [0, 0], null);
+    const built = createBurstGeometry(dummyRec);
+    const mat = this._acquireMaterial({ x: 0, y: 0, z: 0 }, [0, 0]);
+    const mesh = new THREE.Mesh(built.geo, mat);
+    mesh.frustumCulled = false;
     const tempScene = new THREE.Scene();
-    tempScene.add(dummy.mesh);
+    tempScene.add(mesh);
     try {
       renderer.compile(tempScene, camera);
       this._warmedUp = true;
     } finally {
-      tempScene.remove(dummy.mesh);
-      dummy.geo.dispose();
-      dummy.mat.dispose();
+      tempScene.remove(mesh);
+      built.geo.dispose();
+      // Keep compiled material warm in pool instead of destroying active WebGL program!
+      this._releaseMaterial(mat);
     }
   }
 
   dispose() {
     this.clear();
+    while (this._matPool.length > 0) {
+      this._matPool.pop().dispose();
+    }
   }
 }
