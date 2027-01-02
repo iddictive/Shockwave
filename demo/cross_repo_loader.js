@@ -96,8 +96,8 @@ function importWithTimeout(url, timeoutMs) {
  * Never throws unhandled rejections; returns `{ linked: false, mode: 'offline-fallback', ... }`
  * cleanly when offline or unavailable.
  */
-export async function loadApogeeBridge({ version = '26', timeoutMs = 2600 } = {}) {
-  const safeVersion = encodeURIComponent(String(version || '26'));
+export async function loadApogeeBridge({ version = '27', timeoutMs = 2600 } = {}) {
+  const safeVersion = encodeURIComponent(String(version || '27'));
   const candidates = [];
   const seenUrls = new Set();
 

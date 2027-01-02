@@ -68,7 +68,7 @@ import {
 import {
   SparkSystem,
   buildShipHullObbs,
-} from './sparks_system.js?v=21';
+} from './sparks_system.js?v=22';
 import { createIncendiarySystem } from './incendiary_streamers.js?v=21';
 import {
   BOULDER_PRO_FS,
@@ -90,7 +90,7 @@ import {
 } from './ocean_gpu.js?v=21';
 import { createBasaltCliffEnvironment } from './sea_environment.js?v=21';
 import { createInboundWarheadPool } from './inbound_warhead.js?v=21';
-import { loadApogeeBridge } from './cross_repo_loader.js?v=21';
+import { loadApogeeBridge } from './cross_repo_loader.js?v=22';
 import { createDestructiblesSystem } from './destructibles.js?v=21';
 import { createCameraDirector } from './camera_director.js?v=21';
 import {
@@ -5287,7 +5287,7 @@ const shockwaveApi = {
 // Async Cross-Repo Bridge Init & Boot Sequence (Pre-WarmUp, Zero Stall!)
 // ============================================================================
 async function initCrossRepoApogeeBridge() {
-  const res = await loadApogeeBridge({ version: '26', timeoutMs: 2600 });
+  const res = await loadApogeeBridge({ version: '27', timeoutMs: 2600 });
   if (res && res.linked && res.bridge && typeof res.bridge.createApogeeInboundStrikePool === 'function') {
     apogeeBridge = res.bridge;
     apogeeInboundPool = apogeeBridge.createApogeeInboundStrikePool(renderer, noise3DTex, {

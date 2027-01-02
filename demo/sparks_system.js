@@ -1240,6 +1240,9 @@ export class SparkSystem {
 
   spawnBurst({
     point,
+    pos,
+    position,
+    origin,
     surface = SurfaceKind.Land,
     typeId = 'he',
     radius,
@@ -1257,7 +1260,7 @@ export class SparkSystem {
     // Nuclear Midair ember buoyancy & anvil-radius scaling (MASTER-ABSOLUTE-SPEC.md §4.3)
     const nucBuoyancyScale = normType === 'nuclear' ? Math.max(1.0, blastRadius / 65.0) : 1.0;
 
-    const pIn = readVec3(point, [0, surface === SurfaceKind.Air ? 24 : 0, 0]);
+    const pIn = readVec3(point ?? pos ?? position ?? origin, [0, surface === SurfaceKind.Air ? 24 : 0, 0]);
     if (surface === SurfaceKind.Land) {
       const groundH = sampleSurfaceHeight(pIn.x, pIn.z, surface, craterField);
       if (pIn.y < groundH + 0.22) pIn.y = groundH + 0.22;

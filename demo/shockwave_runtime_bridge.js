@@ -61,7 +61,7 @@ import {
 import {
   SparkSystem,
   normalizeObstacles,
-} from './sparks_system.js?v=21';
+} from './sparks_system.js?v=22';
 
 export const SHOCKWAVE_BRIDGE_VERSION = '21.1';
 export const SHOCKWAVE_BRIDGE_REPO = 'iddictive/Shockwave';
@@ -1130,7 +1130,7 @@ export function createShockwaveImpactEngine(renderer, noise3D, opts = {}) {
     if (sparkSystem && blastOpts.spawnSparks !== false) {
       sparkSystem.spawnBurst({
         typeId,
-        pos: b.center,
+        point: b.center,
         incomingDir: b.incoming,
         radius: baseRadius,
         surface,
