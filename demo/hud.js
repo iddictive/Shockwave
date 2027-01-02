@@ -11,9 +11,11 @@ import {
   smoothstep,
   tandemMain,
   tandemPrecursor,
-} from './explosion_math.js?v=21';
+} from './explosion_math.js?v=23';
 
 const CAM_ORDER = ['overview', 'follow', 'wave'];
+const LIGHTING_ORDER = ['day', 'dusk', 'night'];
+const OPTICS_ORDER = ['optical', 'flir', 'schlieren'];
 const CAM_LABELS = Object.freeze({
   overview: 'Overview',
   follow: 'Plume',
@@ -92,8 +94,11 @@ const SHORTCUT_COLUMNS = Object.freeze([
       ],
     },
     {
-      title: 'Interface',
+      title: 'Interface & optics',
       items: [
+        { desc: 'Toggle sound', keys: ['M'] },
+        { desc: 'Optics (Optical/FLIR/Schlieren)', keys: ['I'] },
+        { desc: 'Lighting (Day/Dusk/Night)', keys: ['N'] },
         { desc: 'Hide or restore HUD', keys: ['H'] },
         { desc: 'Parameters', keys: ['P'] },
         { desc: 'C++20 snippet', keys: ['K'] },
@@ -123,10 +128,10 @@ const SHORT_ROLES = Object.freeze({
   nuclear: '15 kt mushroom + 14 m sea wave',
 });
 
-const WAVE_CHART_W = 184;
-const WAVE_CHART_H = 52;
-const ENV_CHART_W = 168;
-const ENV_CHART_H = 52;
+const WAVE_CHART_W = 185;
+const WAVE_CHART_H = 48;
+const ENV_CHART_W = 185;
+const ENV_CHART_H = 48;
 
 const PAUSE_ICON_SVG =
   '<svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
@@ -136,6 +141,18 @@ const PAUSE_ICON_SVG =
 const PLAY_ICON_SVG =
   '<svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
   '<path d="M5.25 3.75L12.25 8L5.25 12.25V3.75Z" fill="currentColor" />' +
+  '</svg>';
+
+const AUDIO_OFF_SVG =
+  '<svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+  '<path d="M2.75 6.25H5.25L8.75 3.25V12.75L5.25 9.75H2.75V6.25Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />' +
+  '<path d="M11 6L14 10M14 6L11 10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />' +
+  '</svg>';
+
+const AUDIO_ON_SVG =
+  '<svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">' +
+  '<path d="M2.75 6.25H5.25L8.75 3.25V12.75L5.25 9.75H2.75V6.25Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />' +
+  '<path d="M11 5.6C11.9 6.25 12.4 7.08 12.4 8C12.4 8.92 11.9 9.75 11 10.4M12.75 3.9C14.1 4.95 14.85 6.38 14.85 8C14.85 9.62 14.1 11.05 12.75 12.1" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />' +
   '</svg>';
 
 /**
@@ -654,9 +671,14 @@ export function createShockwaveHud(api) {
     linksPortalMenu: document.getElementById('links-portal-menu') || document.getElementById('links-menu'),
     portalRoot: document.getElementById('portal-root'),
     speedPill: document.querySelector('.speed-pill'),
-    surfBtns: [...document.querySelectorAll('.surf-btn:not(.weather-btn)')],
+    surfBtns: [...document.querySelectorAll('.surf-btn[data-surf]')],
     weatherBtns: [...document.querySelectorAll('.weather-btn')],
+    lightingBtns: [...document.querySelectorAll('.lighting-btn')],
+    opticsBtns: [...document.querySelectorAll('.optics-btn')],
+    salvoBtns: [...document.querySelectorAll('.salvo-btn')],
     camBtns: [...document.querySelectorAll('[data-cam]')],
+    audioToggleBtn: document.getElementById('audio-toggle-btn'),
+    sensorStrip: document.getElementById('sensor-strip'),
     btnReplay: document.getElementById('btn-replay'),
     btnMobileCam: document.getElementById('btn-mobile-cam'),
     mobileCamIcon: document.getElementById('mobile-cam-icon'),
@@ -715,8 +737,11 @@ export function createShockwaveHud(api) {
     specFlame: document.getElementById('spec-flame'),
     specWspeedLabel: document.getElementById('spec-wspeed-label'),
     specWspeed: document.getElementById('spec-wspeed'),
+    hudPhaseDot: document.getElementById('hud-phase-dot'),
     hudPhase: document.getElementById('hud-phase'),
     hudTime: document.getElementById('hud-time'),
+    hudTimeCur: document.getElementById('hud-time-cur'),
+    hudTimeMax: document.getElementById('hud-time-max'),
     hudWfrontLabel: document.getElementById('hud-wfront-label'),
     hudWfront: document.getElementById('hud-wfront'),
     hudHeightLabel: document.getElementById('hud-height-label'),
@@ -1335,6 +1360,34 @@ export function createShockwaveHud(api) {
       b.setAttribute('aria-pressed', active ? 'true' : 'false');
     }
 
+    for (const b of dom.lightingBtns) {
+      const active = b.dataset.lighting === state.lightingMood;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+
+    for (const b of dom.opticsBtns) {
+      const active = b.dataset.optics === state.opticsMode;
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+
+    for (const b of dom.salvoBtns) {
+      const active = Number(b.dataset.salvo) === Number(state.salvoCount || 1);
+      b.classList.toggle('active', active);
+      b.setAttribute('aria-pressed', active ? 'true' : 'false');
+    }
+
+    if (dom.audioToggleBtn) {
+      const soundOn = Boolean(typeof api.isAudioEnabled === 'function' ? api.isAudioEnabled() : state.audioEnabled);
+      dom.audioToggleBtn.innerHTML = soundOn ? AUDIO_ON_SVG : AUDIO_OFF_SVG;
+      dom.audioToggleBtn.classList.toggle('active', soundOn);
+      dom.audioToggleBtn.setAttribute('aria-pressed', soundOn ? 'true' : 'false');
+      const label = soundOn ? 'Mute sound' : 'Enable sound';
+      dom.audioToggleBtn.setAttribute('aria-label', label);
+      dom.audioToggleBtn.title = soundOn ? 'Sound: On (M)' : 'Sound: Off (M)';
+    }
+
     for (const b of dom.camBtns) {
       const camId = b.dataset.cam;
       const active = camId === state.camMode;
@@ -1457,11 +1510,11 @@ export function createShockwaveHud(api) {
     const age = Number.isFinite(snap.age) ? snap.age : 0;
     const isNuc = typeId === 'nuclear';
 
-    // --- Chart 1: Wave / Crater / Friedlander Overpressure Δp(r) (184×52 CSS × DPR) ---
+    // --- Chart 1: Wave / Crater / Friedlander Overpressure Δp(r) (flush 1fr × 48px × DPR) ---
     {
-      const ctx = sizeRetinaCanvas(dom.chartWave, WAVE_CHART_W, WAVE_CHART_H);
-      const W = WAVE_CHART_W;
-      const H = WAVE_CHART_H;
+      const W = dom.chartWave.clientWidth > 0 ? Math.round(dom.chartWave.clientWidth) : WAVE_CHART_W;
+      const H = dom.chartWave.clientHeight > 0 ? Math.round(dom.chartWave.clientHeight) : WAVE_CHART_H;
+      const ctx = sizeRetinaCanvas(dom.chartWave, W, H);
       ctx.clearRect(0, 0, W, H);
 
       if (surface === SurfaceKind.Land) {
@@ -1631,17 +1684,17 @@ export function createShockwaveHud(api) {
       }
     }
 
-    // --- Chart 2: Thermal & Shock Envelope (168×52 CSS × DPR) ---
+    // --- Chart 2: Thermal & Shock Envelope (flush 1fr × 48px × DPR) ---
     {
-      const ctx = sizeRetinaCanvas(dom.chartEnv, ENV_CHART_W, ENV_CHART_H);
-      const W = ENV_CHART_W;
-      const H = ENV_CHART_H;
+      const W = dom.chartEnv.clientWidth > 0 ? Math.round(dom.chartEnv.clientWidth) : ENV_CHART_W;
+      const H = dom.chartEnv.clientHeight > 0 ? Math.round(dom.chartEnv.clientHeight) : ENV_CHART_H;
+      const ctx = sizeRetinaCanvas(dom.chartEnv, W, H);
       ctx.clearRect(0, 0, W, H);
 
       const T = Math.max(0.1, snap.lifetimeSec ?? spec.lifetimeSec ?? 12.0);
       const N = 64;
-      const baseY = H - 6;
-      const spanY = H - 15;
+      const baseY = H - 5;
+      const spanY = H - 12;
 
       // Quiet baseline
       ctx.strokeStyle = 'rgba(255,255,255,0.12)';
@@ -1717,7 +1770,9 @@ export function createShockwaveHud(api) {
 
       if (dom.chartEnvMax) {
         dom.chartEnvMax.textContent = isNuc
-          ? `Shock ${Math.round(shockRadiusM)} m`
+          ? (shockRadiusM >= 1000
+              ? `Shock ${(shockRadiusM / 1000).toFixed(1)} km`
+              : `Shock ${Math.round(shockRadiusM)} m`)
           : `${spec.flameEndSec.toFixed(2)} s burn`;
       }
     }
@@ -1752,10 +1807,25 @@ export function createShockwaveHud(api) {
     }
 
     if (dom.hudPhase) dom.hudPhase.textContent = phase;
-    if (dom.hudTime) dom.hudTime.textContent = `${age.toFixed(2)}/${lifetimeSec.toFixed(2)} s`;
+    if (dom.hudPhaseDot) {
+      let phaseTone = 'idle';
+      if (phase === 'Inbound') phaseTone = 'inbound';
+      else if (phase === 'Buoyant ascent') phaseTone = 'buoyant';
+      else if (phase === 'Dissipating') phaseTone = 'dissipating';
+      else if (active && phase !== 'Idle') phaseTone = 'active';
+      if (dom.hudPhaseDot.dataset.phase !== phaseTone) {
+        dom.hudPhaseDot.dataset.phase = phaseTone;
+      }
+    }
+    if (dom.hudTimeCur && dom.hudTimeMax) {
+      dom.hudTimeCur.textContent = age.toFixed(2);
+      dom.hudTimeMax.textContent = lifetimeSec.toFixed(2);
+    } else if (dom.hudTime) {
+      dom.hudTime.textContent = `${age.toFixed(2)} / ${lifetimeSec.toFixed(2)} s`;
+    }
 
     let metricLabel = 'Wave front';
-    let heightLabel = 'Peak/cavity';
+    let heightLabel = 'Peak';
     let frontValText = '0.0 m';
     let heightValText = '0.00 m';
     let mobUnit = 'Wave';
@@ -1763,12 +1833,12 @@ export function createShockwaveHud(api) {
 
     if (surface === SurfaceKind.Land) {
       metricLabel = 'Crater radius';
-      heightLabel = 'Depth/craters';
       const crRadius = Number.isFinite(snap.craterRadiusM) ? snap.craterRadiusM : 0;
       const crDepth = Number.isFinite(snap.craterDepthM) ? snap.craterDepthM : 0;
       const crCount = Number.isFinite(snap.craterCount) ? snap.craterCount : 0;
+      heightLabel = crCount > 1 ? `Depth (${crCount})` : 'Crater depth';
       frontValText = `${crRadius.toFixed(1)} m`;
-      heightValText = `${crDepth.toFixed(1)} m (${crCount})`;
+      heightValText = `${crDepth.toFixed(1)} m`;
       mobUnit = 'Crater';
       mobFrontNum = crRadius;
     } else if (surface === SurfaceKind.Air) {
@@ -1802,6 +1872,28 @@ export function createShockwaveHud(api) {
         ? ['Tap to strike', `${age.toFixed(1)} s`]
         : lastMobTokens
     );
+
+    if (dom.sensorStrip) {
+      const sensors = surface === SurfaceKind.Land && Array.isArray(snap.sensors) ? snap.sensors : null;
+      const anyTriggered = Boolean(sensors && sensors.some((s) => s && s.triggered));
+      if (anyTriggered) {
+        dom.sensorStrip.hidden = false;
+        let html = '';
+        for (let i = 0; i < sensors.length; i++) {
+          const s = sensors[i];
+          if (!s) continue;
+          const kpaStr = s.triggered && Number.isFinite(s.peakKpa) ? `${Math.round(s.peakKpa)} kPa` : '—';
+          const titleAttr = s.sheltered ? ' title="Sheltered behind blast baffle"' : '';
+          html += `<span class="sensor-chip${s.sheltered ? ' sheltered' : ''}"${titleAttr}><span class="sensor-chip-name">${s.label}</span><span class="sensor-chip-val">${kpaStr}</span></span>`;
+        }
+        if (dom.sensorStrip.dataset.lastHtml !== html) {
+          dom.sensorStrip.innerHTML = html;
+          dom.sensorStrip.dataset.lastHtml = html;
+        }
+      } else {
+        dom.sensorStrip.hidden = true;
+      }
+    }
 
     drawCharts({ ...snap, active, age, lifetimeSec, typeId, surface }, shockRadiusM);
   }
@@ -1904,6 +1996,28 @@ export function createShockwaveHud(api) {
       api.onSelectWeather?.(b.dataset.weather);
     });
   }
+
+  for (const b of dom.lightingBtns) {
+    on(b, 'click', () => {
+      api.onSelectLighting?.(b.dataset.lighting);
+    });
+  }
+
+  for (const b of dom.opticsBtns) {
+    on(b, 'click', () => {
+      api.onSelectOptics?.(b.dataset.optics);
+    });
+  }
+
+  for (const b of dom.salvoBtns) {
+    on(b, 'click', () => {
+      api.onSelectSalvo?.(Number(b.dataset.salvo));
+    });
+  }
+
+  on(dom.audioToggleBtn, 'click', () => {
+    api.onToggleAudio?.();
+  });
 
   for (const b of dom.camBtns) {
     on(b, 'click', () => {
@@ -2144,6 +2258,28 @@ export function createShockwaveHud(api) {
       if (state.paused) {
         e.preventDefault();
         api.onStepFrame?.();
+      }
+    } else if (code === 'KeyM') {
+      if (e.repeat) return;
+      e.preventDefault();
+      api.onToggleAudio?.();
+    } else if (code === 'KeyI') {
+      if (e.repeat) return;
+      e.preventDefault();
+      const idx = OPTICS_ORDER.indexOf(state.opticsMode);
+      const nextOptics = OPTICS_ORDER[(idx + 1) % OPTICS_ORDER.length];
+      api.onSelectOptics?.(nextOptics);
+      if (isHudHidden()) {
+        showToast(`Optics: ${nextOptics.toUpperCase()}`);
+      }
+    } else if (code === 'KeyN') {
+      if (e.repeat) return;
+      e.preventDefault();
+      const idx = LIGHTING_ORDER.indexOf(state.lightingMood);
+      const nextMood = LIGHTING_ORDER[(idx + 1) % LIGHTING_ORDER.length];
+      api.onSelectLighting?.(nextMood);
+      if (isHudHidden()) {
+        showToast(`Lighting: ${nextMood[0].toUpperCase()}${nextMood.slice(1)}`);
       }
     } else if (code === 'KeyH') {
       if (e.repeat) return;

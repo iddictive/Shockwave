@@ -35,7 +35,7 @@ import {
   surfacePlumePalette,
   tandemMain,
   tandemPrecursor,
-} from './explosion_math.js?v=21';
+} from './explosion_math.js?v=23';
 import {
   FULLSCREEN_BLIT_VS,
   HDR_COPY_FS,
@@ -43,33 +43,31 @@ import {
   KELVIN_WAKE_VS,
   RAIN_FIELD_FS,
   RAIN_FIELD_VS,
-  SKY_FS,
-  SKY_VS,
   SPLASH_CROWN_FS,
   SPLASH_CROWN_VS,
   VOLUME_PROXY_VS,
-} from './shaders.js?v=21';
+} from './shaders.js?v=23';
 import {
   buildBlueNoise64Texture,
   createHalfDepthPass,
   createPostBloomPipeline,
   createVolBilateralCompositeMaterial,
-} from './vfx_post.js?v=21';
+} from './vfx_post.js?v=23';
 import {
   IMPACT_VOLUME_PRO_FS,
   NUCLEAR_VOLUME_PRO_FS,
-} from './plume_physics_shaders.js?v=21';
-import { computeFocusedStandoffMeters, createFocusedLancePool } from './focused_lance.js?v=21';
+} from './plume_physics_shaders.js?v=23';
+import { computeFocusedStandoffMeters, createFocusedLancePool } from './focused_lance.js?v=23';
 import {
   SHOCKWAVE_OPTICS_PRO_FS,
   computeShockwaveScissorRect,
   createShockwaveOpticsUniforms,
-} from './shockwave_optics_shader.js?v=21';
+} from './shockwave_optics_shader.js?v=23';
 import {
   SparkSystem,
   buildShipHullObbs,
-} from './sparks_system.js?v=22';
-import { createIncendiarySystem } from './incendiary_streamers.js?v=21';
+} from './sparks_system.js?v=23';
+import { createIncendiarySystem } from './incendiary_streamers.js?v=23';
 import {
   BOULDER_PRO_FS,
   BOULDER_PRO_VS,
@@ -83,20 +81,23 @@ import {
   TERRAIN_PRO_VS,
   createCleavedDebrisGeometry,
   traceDebrisBounces,
-} from './terrain_ejecta_shaders.js?v=21';
+} from './terrain_ejecta_shaders.js?v=23';
 import {
   createGpuOceanSystem,
   createProceduralFoamTexture,
-} from './ocean_gpu.js?v=21';
-import { createBasaltCliffEnvironment } from './sea_environment.js?v=21';
-import { createInboundWarheadPool } from './inbound_warhead.js?v=21';
-import { loadApogeeBridge } from './cross_repo_loader.js?v=22';
-import { createDestructiblesSystem } from './destructibles.js?v=21';
-import { createCameraDirector } from './camera_director.js?v=21';
+} from './ocean_gpu.js?v=23';
+import { createBasaltCliffEnvironment } from './sea_environment.js?v=23';
+import { createInboundWarheadPool } from './inbound_warhead.js?v=23';
+import { loadApogeeBridge } from './cross_repo_loader.js?v=23';
+import { createDestructiblesSystem } from './destructibles.js?v=23';
+import { createCameraDirector } from './camera_director.js?v=23';
+import { createShockwaveAudioEngine } from './audio_engine.js?v=23';
+import { createSeaSplashSystem } from './sea_splash_system.js?v=23';
+import { createDynamicSkySystem } from './sky_clouds_lightning.js?v=23';
 import {
   computeShockRadiusM,
   createShockwaveHud,
-} from './hud.js?v=21';
+} from './hud.js?v=23';
 
 // ============================================================================
 // State, Presets & Deterministic Capture Mode (?capture=1)
@@ -118,6 +119,9 @@ const DEFAULT_PARAMS = {
   pitchDeg: 52,
   windSpeed: 12,
   weatherPreset: 'clear',
+  lightingMood: 'day',
+  opticsMode: 'optical',
+  salvoCount: 1,
   rainPct: 0,
   fogPct: 20,
   speed: 1.0,
@@ -540,7 +544,10 @@ const sharedSkyBlastUniforms = {
   uSunColor: { value: new THREE.Color(0.92, 0.96, 1.0) },
   uAmbientSky: { value: new THREE.Color(0.32, 0.40, 0.50) },
   uSkyHorizon: { value: new THREE.Color(0.072, 0.104, 0.146) },
+  uHorizonCol: { value: new THREE.Color(0.072, 0.104, 0.146) },
   uSkyZenith: { value: new THREE.Color(0.011, 0.018, 0.030) },
+  uNightFactor: { value: 0.0 },
+  uDuskFactor: { value: 0.0 },
   uCloudCover: { value: 0.55 },
   uStormFactor: { value: 0.0 },
   uWindXZ: { value: new THREE.Vector2(6.17, 10.30) },
@@ -555,42 +562,63 @@ const sharedSkyBlastUniforms = {
   uMarineAerosol: { value: 30e-6 },
 };
 
-const skyGeo = new THREE.SphereGeometry(3200, 48, 28);
-const skyMat = new THREE.ShaderMaterial({
-  glslVersion: THREE.GLSL3,
-  side: THREE.BackSide,
-  depthWrite: false,
-  uniforms: {
-    uTime: sharedSkyBlastUniforms.uTime,
-    uEye: sharedSkyBlastUniforms.uEye,
-    uSunDir: sharedSkyBlastUniforms.uSunDir,
-    uSunColor: sharedSkyBlastUniforms.uSunColor,
-    uSkyHorizon: sharedSkyBlastUniforms.uSkyHorizon,
-    uSkyZenith: sharedSkyBlastUniforms.uSkyZenith,
-    uCloudCover: sharedSkyBlastUniforms.uCloudCover,
-    uStormFactor: sharedSkyBlastUniforms.uStormFactor,
-    uWindXZ: sharedSkyBlastUniforms.uWindXZ,
-    uLightningFlash: sharedSkyBlastUniforms.uLightningFlash,
-    uBlastPos: sharedSkyBlastUniforms.uBlastPos,
-    uBlastColor: sharedSkyBlastUniforms.uBlastColor,
-    uBlastIntensity: sharedSkyBlastUniforms.uBlastIntensity,
-  },
-  vertexShader: SKY_VS,
-  fragmentShader: SKY_FS,
+// Procedural Speed-of-Sound Spatial Physics Audio Engine (defaults OFF; zero AudioContext until user opt-in!)
+const audioEngine = createShockwaveAudioEngine();
+const _audioCamRight = new THREE.Vector3(1, 0, 0);
+const _audioCamFwd = new THREE.Vector3(0, 0, -1);
+
+function syncAudioListenerPose() {
+  camera.updateMatrixWorld();
+  const me = camera.matrixWorld.elements;
+  _audioCamRight.set(me[0], me[1], me[2]).normalize();
+  _audioCamFwd.set(-me[8], -me[9], -me[10]).normalize();
+  audioEngine.setListener({
+    cameraPos: camera.position,
+    cameraRight: _audioCamRight,
+    cameraForward: _audioCamFwd,
+    cameraTarget: controls.target,
+  });
+}
+
+// Volumetric Raymarched Stratocumulus Cloud Deck + Day/Dusk/Night + Nuclear Punch-Hole + 3D Forked Lightning
+const skySystem = createDynamicSkySystem(noise3DTex);
+scene.add(skySystem.group);
+skySystem.setOnLightningStrike((ev) => {
+  if (!ev) return;
+  syncAudioListenerPose();
+  audioEngine.triggerThunderBolt({
+    pos: ev.pos,
+    distM: ev.distM,
+    delaySec: ev.delaySec,
+    intensity: ev.intensity ?? 1.0,
+    seed: ev.seed ?? 1,
+    cameraPos: camera.position,
+    cameraRight: _audioCamRight,
+  });
 });
-const skyDome = new THREE.Mesh(skyGeo, skyMat);
-scene.add(skyDome);
+
+// Baker-Shot Towering Liquid Sea Water Columns & Cascading Spray Curtains (Pass 1b soft-depth)
+const seaSplash = createSeaSplashSystem(noise3DTex, 6);
+softTransparentScene.add(seaSplash.group);
+const _seaSplashBlastLight = {
+  pos: new THREE.Vector3(),
+  color: new THREE.Color(1.0, 0.46, 0.08),
+  intensity: 0.0,
+};
 
 const atmoSunColorVec = new THREE.Vector3(0.92, 0.96, 1.0);
 const atmoAmbientSkyVec = new THREE.Vector3(0.32, 0.40, 0.50);
+const _punchCenterXZ = new THREE.Vector2(0, 0);
+let currentDuskFactor = 0.0;
+let currentNightFactor = 0.0;
 
-function updateAtmosphereLighting(timeSec) {
+function updateAtmosphereLighting(timeSec, dt = 0.0) {
   const [wx, wz] = weatherEngine.windXZ();
   const storm = clamp(weatherEngine.storm, 0.0, 1.0);
   const rainVal = weatherEngine.rain;
   const mistVal = weatherEngine.mist;
   const cov = clamp(weatherEngine.coverage, 0.2, 1.0);
-  const flash = weatherEngine.lightningFlash();
+  const weatherFlash = weatherEngine.lightningFlash();
   const isSea = state.surface === SurfaceKind.Sea;
   const humidity = clamp(0.46 + mistVal * 0.34 + rainVal * 0.30 + (isSea ? 0.16 : 0.0), 0.35, 0.98);
   const fogDensity = Math.max(
@@ -599,47 +627,94 @@ function updateAtmosphereLighting(timeSec) {
   );
   const aerosol = weatherEngine.aerosol();
 
+  // Compute Nuclear cloud punch-hole dynamically as mushroom cap & shockwave climb through stratocumulus deck
+  let punchRadiusM = 0.0;
+  let punchGlow = 0.0;
+  let punchBlast = null;
+  if (primaryBlast && !primaryBlast.expired && primaryBlast.typeId === 'nuclear') {
+    punchBlast = primaryBlast;
+  } else {
+    for (let i = activeBlasts.length - 1; i >= 0; i--) {
+      if (!activeBlasts[i].expired && activeBlasts[i].typeId === 'nuclear') {
+        punchBlast = activeBlasts[i];
+        break;
+      }
+    }
+  }
+  if (punchBlast) {
+    const openEnv =
+      smoothstep(0.32, 2.1, punchBlast.age) *
+      (1.0 - smoothstep(punchBlast.life * 0.72, punchBlast.life, punchBlast.age));
+    if (openEnv > 0.005) {
+      const growth = 0.55 + 0.52 * Math.min(punchBlast.age, 5.5);
+      punchRadiusM = openEnv * Math.max(190.0, punchBlast.renderRadius * 2.4 * growth);
+      punchGlow = openEnv * clamp(0.70 + sharedSkyBlastUniforms.uBlastIntensity.value * 0.42, 0.0, 1.45);
+      _punchCenterXZ.set(punchBlast.center.x, punchBlast.center.z);
+    }
+  }
+
+  skySystem.update(dt, timeSec, camera, {
+    lightingMood: state.lightingMood,
+    snapMood: externalCaptureMode || urlCaptureMode,
+    cloudCover: cov,
+    stormFactor: storm,
+    windXZ: [wx, wz],
+    lightningFlash: weatherFlash,
+    blastPos: sharedSkyBlastUniforms.uBlastPos.value,
+    blastColor: sharedSkyBlastUniforms.uBlastColor.value,
+    blastIntensity: sharedSkyBlastUniforms.uBlastIntensity.value,
+    punchCenterXZ: _punchCenterXZ,
+    punchRadiusM,
+    punchGlow,
+    autoLightning: storm > 0.45 && !state.paused && !externalCaptureMode,
+  });
+
+  const pal = skySystem.getMoodPalette(storm);
+  const boltLight = skySystem.getLightningLight();
+  const flash = Math.max(weatherFlash, boltLight.intensity);
+
+  // Smooth exponential mood factors for world shaders (instant in capture mode)
+  const targetDusk = state.lightingMood === 'dusk' ? 1.0 : 0.0;
+  const targetNight = state.lightingMood === 'night' ? 1.0 : 0.0;
+  const moodLerp = (externalCaptureMode || urlCaptureMode || dt <= 0) ? 1.0 : (1.0 - Math.exp(-dt * 6.5));
+  currentDuskFactor += (targetDusk - currentDuskFactor) * moodLerp;
+  currentNightFactor += (targetNight - currentNightFactor) * moodLerp;
+
   sharedSkyBlastUniforms.uTime.value = timeSec;
   sharedSkyBlastUniforms.uEye.value.copy(camera.position);
   sharedSkyBlastUniforms.uWindXZ.value.set(wx, wz);
   sharedSkyBlastUniforms.uCloudCover.value = cov;
   sharedSkyBlastUniforms.uStormFactor.value = storm;
-  sharedSkyBlastUniforms.uLightningFlash.value = flash;
+  sharedSkyBlastUniforms.uLightningFlash.value = clamp(flash, 0.0, 1.25);
   sharedSkyBlastUniforms.uHumidity.value = humidity;
   sharedSkyBlastUniforms.uFogDensity.value = fogDensity;
   sharedSkyBlastUniforms.uRainIntensity.value = state.showRain ? rainVal : 0.0;
   sharedSkyBlastUniforms.uMarineAerosol.value = aerosol;
+  sharedSkyBlastUniforms.uNightFactor.value = currentNightFactor;
+  sharedSkyBlastUniforms.uDuskFactor.value = currentDuskFactor;
 
-  // Mood-coupled Sun / Sky / Horizon colors (Clear -> Squall -> Storm + rare sheet lightning)
-  const sr = 0.94 * (1 - 0.60 * storm) + flash * 0.62;
-  const sg = 0.97 * (1 - 0.56 * storm) + flash * 0.68;
-  const sb = 1.00 * (1 - 0.48 * storm) + flash * 0.82;
-  sharedSkyBlastUniforms.uSunColor.value.setRGB(sr, sg, sb);
-  atmoSunColorVec.set(sr, sg, sb);
+  sharedSkyBlastUniforms.uSunDir.value.copy(pal.sunDir);
+  sharedSkyBlastUniforms.uSunColor.value.copy(pal.sunColor);
+  atmoSunColorVec.set(pal.sunColor.r, pal.sunColor.g, pal.sunColor.b);
 
-  const ar = 0.34 * (1 - 0.56 * storm) + flash * 0.28;
-  const ag = 0.42 * (1 - 0.54 * storm) + flash * 0.34;
-  const ab = 0.52 * (1 - 0.50 * storm) + flash * 0.44;
-  sharedSkyBlastUniforms.uAmbientSky.value.setRGB(ar, ag, ab);
-  atmoAmbientSkyVec.set(ar, ag, ab);
+  sharedSkyBlastUniforms.uAmbientSky.value.copy(pal.ambientSky);
+  atmoAmbientSkyVec.set(pal.ambientSky.r, pal.ambientSky.g, pal.ambientSky.b);
 
-  sharedSkyBlastUniforms.uSkyHorizon.value.setRGB(
-    0.072 * (1 - 0.62 * storm) + flash * 0.08,
-    0.104 * (1 - 0.62 * storm) + flash * 0.10,
-    0.146 * (1 - 0.62 * storm) + flash * 0.13
+  sharedSkyBlastUniforms.uSkyHorizon.value.copy(pal.skyHorizon);
+  sharedSkyBlastUniforms.uHorizonCol.value.copy(pal.skyHorizon);
+  sharedSkyBlastUniforms.uSkyZenith.value.copy(pal.skyZenith);
+
+  // Sync Three.js PBR lights cleanly with dynamic sky palette & 3D lightning flashes
+  sunLight.position.copy(pal.sunDir).multiplyScalar(380);
+  hemiLight.intensity = pal.hemiIntensity;
+  sunLight.intensity = pal.sunIntensity;
+  sunLight.color.setRGB(
+    clamp(pal.sunColor.r, 0.22, 1.0),
+    clamp(pal.sunColor.g, 0.24, 1.0),
+    clamp(pal.sunColor.b, 0.28, 1.0)
   );
-  sharedSkyBlastUniforms.uSkyZenith.value.setRGB(
-    0.011 * (1 - 0.60 * storm) + flash * 0.03,
-    0.018 * (1 - 0.58 * storm) + flash * 0.04,
-    0.030 * (1 - 0.58 * storm) + flash * 0.06
-  );
-
-  // Sync Three.js PBR lights cleanly with custom GLSL sky/terrain/ocean/cliff lighting
-  hemiLight.intensity = 1.65 * (1 - 0.50 * storm) + flash * 0.75;
-  sunLight.intensity = 2.45 * (1 - 0.64 * storm) + flash * 1.15;
-  sunLight.color.setRGB(clamp(sr, 0.25, 1.0), clamp(sg, 0.28, 1.0), clamp(sb, 0.32, 1.0));
-  fillLight.intensity = 1.35 * (1 - 0.46 * storm);
-  scene.environmentIntensity = 0.85 * (1 - 0.42 * storm) + flash * 0.32;
+  fillLight.intensity = pal.fillIntensity;
+  scene.environmentIntensity = pal.envIntensity;
 }
 
 // ============================================================================
@@ -929,7 +1004,10 @@ function buildProvingRangeTerrain() {
       uSunColor: sharedSkyBlastUniforms.uSunColor,
       uAmbientSky: sharedSkyBlastUniforms.uAmbientSky,
       uSkyHorizon: sharedSkyBlastUniforms.uSkyHorizon,
+      uHorizonCol: sharedSkyBlastUniforms.uHorizonCol,
       uSkyZenith: sharedSkyBlastUniforms.uSkyZenith,
+      uNightFactor: sharedSkyBlastUniforms.uNightFactor,
+      uDuskFactor: sharedSkyBlastUniforms.uDuskFactor,
       uCloudCover: sharedSkyBlastUniforms.uCloudCover,
       uStormFactor: sharedSkyBlastUniforms.uStormFactor,
       uWindXZ: sharedSkyBlastUniforms.uWindXZ,
@@ -948,6 +1026,9 @@ function buildProvingRangeTerrain() {
       uUseGpuBaseHeight: { value: 0.0 },
       uMachOrigin: { value: new THREE.Vector3(0, 0, 0) },
       uMachFront: { value: new THREE.Vector2(0, 1) },
+      uShockFrontM: { value: 0.0 },
+      uShockStrength: { value: 0.0 },
+      uFloodExtinguished: { value: new THREE.Vector3(0, 0, 0) },
       uObsCenterYaw: { value: activeObsCenterYaw },
       uObsHalfExt: { value: activeObsHalfExt },
       uObsCount: { value: 0 },
@@ -1230,7 +1311,10 @@ function buildProvingRangeTerrain() {
       uSunColor: sharedSkyBlastUniforms.uSunColor,
       uAmbientSky: sharedSkyBlastUniforms.uAmbientSky,
       uSkyHorizon: sharedSkyBlastUniforms.uSkyHorizon,
+      uHorizonCol: sharedSkyBlastUniforms.uHorizonCol,
       uSkyZenith: sharedSkyBlastUniforms.uSkyZenith,
+      uNightFactor: sharedSkyBlastUniforms.uNightFactor,
+      uDuskFactor: sharedSkyBlastUniforms.uDuskFactor,
       uCloudCover: sharedSkyBlastUniforms.uCloudCover,
       uStormFactor: sharedSkyBlastUniforms.uStormFactor,
       uWindXZ: sharedSkyBlastUniforms.uWindXZ,
@@ -1409,8 +1493,16 @@ function syncCraterUniforms(primaryMachOrigin, primaryMachFront) {
   if (primaryMachOrigin) {
     tu.uMachOrigin.value.copy(primaryMachOrigin);
     tu.uMachFront.value.copy(primaryMachFront);
+    tu.uShockFrontM.value = primaryMachFront.x;
+    tu.uShockStrength.value = primaryMachOrigin.z;
   } else {
     tu.uMachOrigin.value.set(0, 0, 0);
+    tu.uShockFrontM.value = 0.0;
+    tu.uShockStrength.value = 0.0;
+  }
+  if (destructiblesSystem && typeof destructiblesSystem.getFloodlightState === 'function') {
+    const fl = destructiblesSystem.getFloodlightState();
+    tu.uFloodExtinguished.value.set(fl[0] || 0, fl[1] || 0, fl[2] || 0);
   }
 }
 
@@ -1462,6 +1554,8 @@ for (let i = 0; i < EJECTA_POOL_SIZE; i++) {
       uSunDir: sharedSkyBlastUniforms.uSunDir,
       uSunColor: { value: atmoSunColorVec },
       uAmbientSky: { value: atmoAmbientSkyVec },
+      uNightFactor: sharedSkyBlastUniforms.uNightFactor,
+      uDuskFactor: sharedSkyBlastUniforms.uDuskFactor,
       uClusterMode: { value: 0.0 },
     },
   });
@@ -1522,6 +1616,8 @@ for (let i = 0; i < DEBRIS_POOL_SIZE; i++) {
       uBlastPos: sharedSkyBlastUniforms.uBlastPos,
       uBlastColor: sharedSkyBlastUniforms.uBlastColor,
       uBlastIntensity: sharedSkyBlastUniforms.uBlastIntensity,
+      uNightFactor: sharedSkyBlastUniforms.uNightFactor,
+      uDuskFactor: sharedSkyBlastUniforms.uDuskFactor,
       uAirMode: { value: 0.0 },
     },
   });
@@ -1576,6 +1672,8 @@ for (let i = 0; i < DUST_PUFF_POOL_SIZE; i++) {
       uSunDir: sharedSkyBlastUniforms.uSunDir,
       uSunColor: { value: atmoSunColorVec },
       uAmbientSky: { value: atmoAmbientSkyVec },
+      uNightFactor: sharedSkyBlastUniforms.uNightFactor,
+      uDuskFactor: sharedSkyBlastUniforms.uDuskFactor,
       uBlastPos: sharedSkyBlastUniforms.uBlastPos,
       uBlastColor: sharedSkyBlastUniforms.uBlastColor,
       uBlastIntensity: sharedSkyBlastUniforms.uBlastIntensity,
@@ -2230,59 +2328,158 @@ rainMesh.visible = false;
 rainScene.add(rainMesh);
 
 // ============================================================================
-// Tactical Aim Reticle + Approach Preview + Midair Drop-Line
+// Live Surface-Hugging Tactical Aim Blast-Radius Ring (Inner Crater + Outer 35 kPa)
 // ============================================================================
+const AIM_RING_SEGS = 64;
+
 function buildAimReticle() {
   const g = new THREE.Group();
-  const outer = new THREE.Mesh(
-    new THREE.RingGeometry(0.88, 1.0, 48).rotateX(-Math.PI / 2),
-    new THREE.MeshStandardMaterial({
+
+  const outerPositions = new Float32Array(AIM_RING_SEGS * 3);
+  const innerPositions = new Float32Array(AIM_RING_SEGS * 3);
+  const crossPositions = new Float32Array(8 * 3);
+  for (let i = 0; i < AIM_RING_SEGS; i++) {
+    const a = (i / AIM_RING_SEGS) * Math.PI * 2;
+    const c = Math.cos(a);
+    const s = Math.sin(a);
+    outerPositions[i * 3] = c;
+    outerPositions[i * 3 + 1] = 0;
+    outerPositions[i * 3 + 2] = s;
+    innerPositions[i * 3] = c * 0.35;
+    innerPositions[i * 3 + 1] = 0;
+    innerPositions[i * 3 + 2] = s * 0.35;
+  }
+
+  const outerGeo = new THREE.BufferGeometry();
+  outerGeo.setAttribute('position', new THREE.BufferAttribute(outerPositions, 3));
+  const outerRing = new THREE.LineLoop(
+    outerGeo,
+    new THREE.LineBasicMaterial({
       color: '#38bdf8',
-      emissive: '#38bdf8',
-      emissiveIntensity: 1.45,
-      roughness: 0.4,
-      metalness: 0.0,
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.90,
       depthWrite: false,
-      side: THREE.DoubleSide,
     })
   );
-  const inner = new THREE.Mesh(
-    new THREE.RingGeometry(0.18, 0.25, 32).rotateX(-Math.PI / 2),
-    new THREE.MeshStandardMaterial({
+
+  const innerGeo = new THREE.BufferGeometry();
+  innerGeo.setAttribute('position', new THREE.BufferAttribute(innerPositions, 3));
+  const innerRing = new THREE.LineLoop(
+    innerGeo,
+    new THREE.LineBasicMaterial({
       color: '#fb923c',
-      emissive: '#fb923c',
-      emissiveIntensity: 1.65,
-      roughness: 0.4,
-      metalness: 0.0,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.94,
       depthWrite: false,
-      side: THREE.DoubleSide,
     })
   );
-  const crossPts = [
-    new THREE.Vector3(-1.25, 0, 0),
-    new THREE.Vector3(-0.35, 0, 0),
-    new THREE.Vector3(0.35, 0, 0),
-    new THREE.Vector3(1.25, 0, 0),
-    new THREE.Vector3(0, 0, -1.25),
-    new THREE.Vector3(0, 0, -0.35),
-    new THREE.Vector3(0, 0, 0.35),
-    new THREE.Vector3(0, 0, 1.25),
-  ];
+
+  const crossGeo = new THREE.BufferGeometry();
+  crossGeo.setAttribute('position', new THREE.BufferAttribute(crossPositions, 3));
   const cross = new THREE.LineSegments(
-    new THREE.BufferGeometry().setFromPoints(crossPts),
-    new THREE.LineBasicMaterial({ color: '#f2f2f2', transparent: true, opacity: 0.75, depthWrite: false })
+    crossGeo,
+    new THREE.LineBasicMaterial({ color: '#f2f2f2', transparent: true, opacity: 0.78, depthWrite: false })
   );
-  g.add(outer, inner, cross);
+
+  g.add(outerRing, innerRing, cross);
+  g.userData = {
+    outerGeo,
+    innerGeo,
+    crossGeo,
+    outerPositions,
+    innerPositions,
+    crossPositions,
+  };
   g.visible = false;
   return g;
 }
 
 const aimReticle = buildAimReticle();
 scene.add(aimReticle);
+
+function computeAimBlastRadii(surface) {
+  const isNuc = state.typeId === 'nuclear';
+  const effRadius = isNuc ? evaluateNuclearState(state.tier, 0, surface).radiusM : state.radius;
+  const spec = EXPLOSION_SPECS[state.typeId] || EXPLOSION_SPECS.he;
+  const craterRec = LandCraterField.makeRecord(0, 0, 0, state.typeId, effRadius);
+  const innerR = clamp(
+    isNuc ? Math.max(craterRec.apparentRadius, effRadius * 0.16) : Math.max(craterRec.apparentRadius, effRadius * 0.36),
+    4.5,
+    180.0
+  );
+  // Outer 35 kPa blast overpressure ring radius (m)
+  const overpressureFactor = Number.isFinite(spec.overpressureFactor) ? spec.overpressureFactor : 1.0;
+  const outerR = clamp(
+    isNuc
+      ? effRadius * 0.56
+      : Math.max(innerR * 1.95, effRadius * (1.28 + 0.32 * overpressureFactor)),
+    innerR + 6.0,
+    360.0
+  );
+  return { innerR, outerR };
+}
+
+function updateSurfaceHuggingAimRing(point, surface) {
+  const { innerR, outerR } = computeAimBlastRadii(surface);
+  const ud = aimReticle.userData;
+  const oPos = ud.outerPositions;
+  const iPos = ud.innerPositions;
+  const cPos = ud.crossPositions;
+  const isLand = surface === SurfaceKind.Land;
+  const isAir = surface === SurfaceKind.Air;
+  const sampleY = (wx, wz) => (isLand ? evalLandTerrainHeight(wx, wz) + 0.35 : isAir ? point.y : 0.35);
+
+  for (let i = 0; i < AIM_RING_SEGS; i++) {
+    const a = (i / AIM_RING_SEGS) * Math.PI * 2;
+    const ca = Math.cos(a);
+    const sa = Math.sin(a);
+    const ox = point.x + ca * outerR;
+    const oz = point.z + sa * outerR;
+    oPos[i * 3] = ox;
+    oPos[i * 3 + 1] = sampleY(ox, oz);
+    oPos[i * 3 + 2] = oz;
+
+    const ix = point.x + ca * innerR;
+    const iz = point.z + sa * innerR;
+    iPos[i * 3] = ix;
+    iPos[i * 3 + 1] = sampleY(ix, iz);
+    iPos[i * 3 + 2] = iz;
+  }
+
+  const tickIn = innerR * 0.55;
+  const tickOut = outerR * 1.12;
+  const segs = [
+    [-tickOut, 0, -tickIn, 0],
+    [tickIn, 0, tickOut, 0],
+    [0, -tickOut, 0, -tickIn],
+    [0, tickIn, 0, tickOut],
+  ];
+  for (let k = 0; k < 4; k++) {
+    const [dx0, dz0, dx1, dz1] = segs[k];
+    const x0 = point.x + dx0;
+    const z0 = point.z + dz0;
+    const x1 = point.x + dx1;
+    const z1 = point.z + dz1;
+    const base = k * 6;
+    cPos[base] = x0;
+    cPos[base + 1] = sampleY(x0, z0);
+    cPos[base + 2] = z0;
+    cPos[base + 3] = x1;
+    cPos[base + 4] = sampleY(x1, z1);
+    cPos[base + 5] = z1;
+  }
+
+  ud.outerGeo.attributes.position.needsUpdate = true;
+  ud.innerGeo.attributes.position.needsUpdate = true;
+  ud.crossGeo.attributes.position.needsUpdate = true;
+  ud.outerGeo.computeBoundingSphere();
+  ud.innerGeo.computeBoundingSphere();
+  ud.crossGeo.computeBoundingSphere();
+  aimReticle.position.set(0, 0, 0);
+  aimReticle.scale.setScalar(1);
+  aimReticle.visible = true;
+  return { innerR, outerR };
+}
 
 const aimLineGeo = new THREE.BufferGeometry().setFromPoints([
   new THREE.Vector3(),
@@ -2332,8 +2529,10 @@ function hideAimVisuals() {
 // Wave-A VFX Systems: 3D Inbound Warhead Pool, Focused Lance, Incendiary WP,
 // Sparks System & Zero-Compile-Stall Pooled VolumetricBlast Materials
 // ============================================================================
-const MAX_ACTIVE_BLASTS = 4;
+const MAX_ACTIVE_BLASTS = 6;
 const AUTO_LOOP_DELAY_SEC = 2.6;
+const SALVO_STAGGER_SEC = 0.38;
+const salvoQueue = [];
 
 // Cross-Repo Live Apogee Bridge state (inbound carriers: Oreshnik / Kinzhal / Kalibr / Zircon)
 // Built-in `inbound_warhead.js` is initialized strictly as offline-fallback when linked === false.
@@ -2515,8 +2714,45 @@ destructiblesSystem = createDestructiblesSystem({
     onObstaclesDirty() {
       packActiveObstacles(state.surface);
     },
+    onSecondaryDetonation(ev) {
+      if (!ev || !ev.origin) return;
+      const origin = ev.origin.isVector3
+        ? ev.origin.clone()
+        : new THREE.Vector3(ev.origin.x || 0, ev.origin.y || 0, ev.origin.z || 0);
+      spawnDetonationImmediate(
+        origin,
+        SurfaceKind.Land,
+        ev.typeId || 'thermobaric',
+        Number.isFinite(ev.radius) ? ev.radius : 24,
+        false,
+        null,
+        { isBleve: ev.isBleve !== false }
+      );
+      if (cameraDirector && typeof cameraDirector.notifySecondaryBlast === 'function') {
+        cameraDirector.notifySecondaryBlast(origin, 0.85);
+      }
+    },
+    onDestructionEvent(ev) {
+      if (!ev) return;
+      syncAudioListenerPose();
+      audioEngine.triggerDestruction({
+        kind: ev.kind || 'metal',
+        pos: ev.pos,
+        cameraPos: camera.position,
+        cameraRight: _audioCamRight,
+        intensity: Number.isFinite(ev.intensity) ? ev.intensity : 1.0,
+        speedOfSound: true,
+        seed: Number.isFinite(ev.seed) ? ev.seed : 1,
+      });
+    },
   },
 });
+// NOTE: destructiblesSystem's wreckage fire/smoke InstancedMeshes live inside `scene` (rendered into
+// sceneRT in Pass 1 with hardware depthTest: true). Binding sceneRT.depthTexture here would form a
+// WebGL2 FBO depth feedback loop (GL_INVALID_OPERATION), so pass null (uUseSceneDepth = 0.0).
+if (destructiblesSystem && typeof destructiblesSystem.setSceneDepthTexture === 'function') {
+  destructiblesSystem.setSceneDepthTexture(null, new THREE.Vector2(initDims.pw, initDims.ph), camera.near, camera.far);
+}
 
 const nuclearWaves = [];
 const impactWaves = new SeaImpactWaves();
@@ -2792,7 +3028,30 @@ class VolumetricBlast {
           impactWaves.start(pt.x, pt.z, this.radius, 1.0);
           splashSystem.trigger(pt.x, pt.z, this.radius * 0.72, 1.0);
           spawnSplashCrownMesh(pt.x, pt.z, this.radius * 0.68, 0.95);
+          seaSplash.spawn(pt, this.radius * 0.72, 'cluster', this.seed + s.delay * 41.0);
+          syncAudioListenerPose();
+          audioEngine.triggerWaterCascade({
+            pos: pt,
+            cameraPos: camera.position,
+            cameraRight: _audioCamRight,
+            scale: clamp((this.radius * 0.72) / 22.0, 0.45, 2.2),
+            seed: this.seed + s.delay * 41.0,
+          });
         }
+        syncAudioListenerPose();
+        audioEngine.triggerDetonation({
+          typeId: 'cluster',
+          pos: pt,
+          cameraPos: camera.position,
+          cameraRight: _audioCamRight,
+          cameraForward: _audioCamFwd,
+          cameraTarget: controls.target,
+          surface: this.surface,
+          yieldScale: 0.52,
+          tier: this.tier,
+          subCount: 1,
+          seed: this.seed + s.delay * 73.0,
+        });
         sparkSystem.spawnBurst({
           point: pt,
           surface: this.surface,
@@ -3209,10 +3468,12 @@ function spawnDetonationImmediate(
   typeIdOverride = null,
   radiusOverride = null,
   setPrimary = true,
-  incomingDirOverride = null
+  incomingDirOverride = null,
+  detOpts = null
 ) {
   sceneClearedIdle = false;
   const typeId = typeIdOverride || state.typeId;
+  const isBleve = Boolean(detOpts && detOpts.isBleve);
   const radius =
     radiusOverride !== null
       ? radiusOverride
@@ -3312,9 +3573,27 @@ function spawnDetonationImmediate(
       tier: state.tier,
       incomingDir: incDir,
       craterRadius,
-      isSub: !setPrimary && typeId === 'cluster',
+      isSub: !setPrimary && (typeId === 'cluster' || isBleve),
+      isBleve,
     });
   }
+
+  // Procedural Speed-of-Sound Spatial Physics Audio (no-op if muted; zero AudioContext before opt-in!)
+  syncAudioListenerPose();
+  audioEngine.triggerDetonation({
+    typeId,
+    pos: point,
+    cameraPos: camera.position,
+    cameraRight: _audioCamRight,
+    cameraForward: _audioCamFwd,
+    cameraTarget: controls.target,
+    surface,
+    yieldScale: clamp(radius / Math.max(12.0, EXPLOSION_SPECS[typeId]?.defaultRadiusM || 20.0), 0.45, 2.8),
+    tier: state.tier,
+    subCount: state.subCount,
+    seed: seedVal,
+    isBleve,
+  });
 
   if (surface === SurfaceKind.Sea && state.showWaves) {
     if (typeId === 'nuclear') {
@@ -3328,11 +3607,27 @@ function spawnDetonationImmediate(
       }
       nuclearWaves.push(new SeaNuclearWave(point.x, point.z, state.waveScale));
       splashSystem.trigger(point.x, point.z, radius * 0.42, 1.25);
+      seaSplash.spawn(point, radius, typeId, seedVal);
+      audioEngine.triggerWaterCascade({
+        pos: point,
+        cameraPos: camera.position,
+        cameraRight: _audioCamRight,
+        scale: clamp(1.35 * Math.cbrt(state.tier), 1.0, 2.8),
+        seed: seedVal,
+      });
     } else if (typeId !== 'cluster') {
       const strength = typeId === 'focused' ? 2.15 : typeId === 'thermobaric' ? 1.55 : 1.0;
       impactWaves.start(point.x, point.z, radius, strength);
       splashSystem.trigger(point.x, point.z, radius, strength);
       spawnSplashCrownMesh(point.x, point.z, radius, typeId === 'focused' ? 1.35 : 1.05);
+      seaSplash.spawn(point, radius, typeId, seedVal);
+      audioEngine.triggerWaterCascade({
+        pos: point,
+        cameraPos: camera.position,
+        cameraRight: _audioCamRight,
+        scale: clamp(radius / 22.0, 0.55, 2.4),
+        seed: seedVal,
+      });
     }
   }
 }
@@ -3361,11 +3656,13 @@ function clearPooledEffects() {
 function launchInboundStrike(point, surface, clearPrevious = false, opts = null) {
   sceneClearedIdle = false;
   if (clearPrevious) {
+    salvoQueue.length = 0;
     for (const b of activeBlasts) b.dispose();
     activeBlasts.length = 0;
     clearInboundStrikes();
     focusedLancePool.clear();
     incendiarySystem.clear();
+    seaSplash.clear();
     nuclearWaves.length = 0;
     impactWaves.clear();
     primaryBlast = null;
@@ -3373,6 +3670,37 @@ function launchInboundStrike(point, surface, clearPrevious = false, opts = null)
 
   const typeId = (opts && opts.typeId && EXPLOSION_SPECS[opts.typeId]) ? opts.typeId : state.typeId;
   const radiusOverride = opts && Number.isFinite(opts.radius) ? opts.radius : null;
+
+  // Deterministic seeded rolling Salvo Barrage (x3 / x5 with ~0.38s stagger + real Apogee carriers!)
+  const salvoCount = (opts && opts.isSalvoChild)
+    ? 1
+    : clamp(Math.round(Number(opts?.salvoCount ?? state.salvoCount) || 1), 1, 5);
+  if (salvoCount > 1) {
+    const salvoSeed = (Math.floor(blastRng() * 0x7fffffff) ^ (salvoCount * 7919)) >>> 0;
+    const sRng = createSeededRng(salvoSeed || 1337);
+    const spreadBase = typeId === 'nuclear' ? 68.0 : clamp((radiusOverride ?? state.radius) * 1.15, 18.0, 46.0);
+    for (let k = 1; k < salvoCount; k++) {
+      const ang = ((k - 1) / Math.max(1, salvoCount - 1)) * Math.PI * 2 + (sRng() - 0.5) * 0.55;
+      const dist = spreadBase * (0.68 + 0.58 * sRng());
+      const sx = point.x + Math.cos(ang) * dist;
+      const sz = point.z + Math.sin(ang) * dist;
+      let sy = point.y;
+      if (surface === SurfaceKind.Land) {
+        sy = evalLandTerrainHeight(sx, sz);
+      } else if (surface === SurfaceKind.Sea) {
+        sy = 0.0;
+      } else {
+        sy = clamp(point.y + (sRng() - 0.5) * 28.0, 48.0, 320.0);
+      }
+      salvoQueue.push({
+        delaySec: k * SALVO_STAGGER_SEC,
+        point: new THREE.Vector3(sx, sy, sz),
+        surface,
+        typeId,
+        radius: radiusOverride,
+      });
+    }
+  }
 
   if (!state.showApproach && !(opts && opts.forceApproach)) {
     spawnDetonationImmediate(point, surface, typeId, radiusOverride, true);
@@ -3462,11 +3790,16 @@ function resetPrimaryBlast() {
 }
 
 function clearSceneToIdle() {
+  salvoQueue.length = 0;
   for (const b of activeBlasts) b.dispose();
   activeBlasts.length = 0;
   clearInboundStrikes();
   focusedLancePool.clear();
   incendiarySystem.clear();
+  seaSplash.clear();
+  skySystem.clear();
+  audioEngine.cancelPending();
+  postBloomPipeline.resetExposure(state.lightingMood === 'night' ? 1.12 : 1.0);
   nuclearWaves.length = 0;
   impactWaves.clear();
   landCraters.clear();
@@ -3481,6 +3814,7 @@ function clearSceneToIdle() {
     packActiveObstacles(state.surface);
     shadowMapDirty = true;
   }
+  shipBuoyancyState.initialized = false;
   primaryBlast = null;
   sceneClearedIdle = true;
   blastPointLight.intensity = 0;
@@ -3627,7 +3961,7 @@ function clampCameraAndSky() {
   const minCamY = Math.max(3.0, floorH + 2.8);
   if (camera.position.y < minCamY) camera.position.y = minCamY;
   if (controls.target.y < -12.0) controls.target.y = -12.0;
-  skyDome.position.copy(camera.position);
+  skySystem.skyMesh.position.copy(camera.position);
 }
 
 function frameCamera(snap = false) {
@@ -3659,7 +3993,7 @@ function getActivePressureFront() {
 }
 
 function updateWorldSurface(timeSec, dt) {
-  updateAtmosphereLighting(timeSec);
+  updateAtmosphereLighting(timeSec, dt);
   packActiveObstacles(state.surface);
 
   const [wx, wz] = weatherEngine.windXZ();
@@ -3723,6 +4057,12 @@ function updateWorldSurface(timeSec, dt) {
     );
 
   const targetPose = sampleHullBuoyancy(sampleAt, sx, sz, heading, 30.0, 6.0, -0.55);
+  if (destructiblesSystem && typeof destructiblesSystem.getShipDamageState === 'function') {
+    const shipDmg = destructiblesSystem.getShipDamageState();
+    targetPose.heaveY += shipDmg.sinkOffsetM || 0;
+    targetPose.pitchRad += shipDmg.trimPitchRad || 0;
+    targetPose.rollRad += shipDmg.listRollRad || 0;
+  }
   if (!shipBuoyancyState.initialized || dt <= 0) {
     shipBuoyancyState.heaveY = targetPose.heaveY;
     shipBuoyancyState.pitchRad = targetPose.pitchRad;
@@ -3745,8 +4085,12 @@ function updateWorldSurface(timeSec, dt) {
     camPos: camera.position,
     sunDir: sharedSkyBlastUniforms.uSunDir.value,
     sunColor: sharedSkyBlastUniforms.uSunColor.value,
+    ambientSky: sharedSkyBlastUniforms.uAmbientSky.value,
     skyHorizon: sharedSkyBlastUniforms.uSkyHorizon.value,
+    horizonCol: sharedSkyBlastUniforms.uHorizonCol.value,
     skyZenith: sharedSkyBlastUniforms.uSkyZenith.value,
+    nightFactor: sharedSkyBlastUniforms.uNightFactor.value,
+    duskFactor: sharedSkyBlastUniforms.uDuskFactor.value,
     cloudCover: sharedSkyBlastUniforms.uCloudCover.value,
     stormFactor: sharedSkyBlastUniforms.uStormFactor.value,
     lightningFlash: sharedSkyBlastUniforms.uLightningFlash.value,
@@ -3786,8 +4130,12 @@ function updateWorldSurface(timeSec, dt) {
     camPos: camera.position,
     sunDir: sharedSkyBlastUniforms.uSunDir.value,
     sunColor: sharedSkyBlastUniforms.uSunColor.value,
+    ambientSky: sharedSkyBlastUniforms.uAmbientSky.value,
     skyHorizon: sharedSkyBlastUniforms.uSkyHorizon.value,
+    horizonCol: sharedSkyBlastUniforms.uHorizonCol.value,
     skyZenith: sharedSkyBlastUniforms.uSkyZenith.value,
+    nightFactor: sharedSkyBlastUniforms.uNightFactor.value,
+    duskFactor: sharedSkyBlastUniforms.uDuskFactor.value,
     cloudCover: sharedSkyBlastUniforms.uCloudCover.value,
     stormFactor: sharedSkyBlastUniforms.uStormFactor.value,
     lightningFlash: sharedSkyBlastUniforms.uLightningFlash.value,
@@ -3832,7 +4180,7 @@ function updateWorldSurface(timeSec, dt) {
 }
 
 // ============================================================================
-// Telemetry Snapshot SSOT & HUD Integration (`demo/hud.js?v=21`)
+// Telemetry Snapshot SSOT & HUD Integration (`demo/hud.js?v=23`)
 // ============================================================================
 function getTelemetrySnapshot() {
   const spec = EXPLOSION_SPECS[state.typeId];
@@ -3890,6 +4238,9 @@ function getTelemetrySnapshot() {
     snap.craterDepthM = craterSample.dy;
     snap.craterCount = landCraters.activeCount();
     snap.craterProfile = sampleCraterCrossSection(landCraters, origin.x, origin.z, isNuc ? 90 : 48, 88);
+    snap.sensors = destructiblesSystem && typeof destructiblesSystem.getSensorReadings === 'function'
+      ? destructiblesSystem.getSensorReadings()
+      : [];
   } else if (state.surface === SurfaceKind.Air) {
     snap.altitudeM = active ? primaryBlast.center.y : midairAltitudeForType(state.typeId);
     snap.burstRadiusM = active ? primaryBlast.renderRadius : state.radius;
@@ -3942,8 +4293,45 @@ function syncSceneVisibilityAndWeather() {
   kelvinWakeMesh.visible = !isLand;
   landRange.terrainMat.wireframe = isLand && state.showWire;
   blastPointLight.castShadow = isLand;
+  if (destructiblesSystem && typeof destructiblesSystem.setLightingMood === 'function') {
+    destructiblesSystem.setLightingMood(state.lightingMood);
+  }
+  postBloomPipeline.setOpticsMode(state.opticsMode);
 
   packActiveObstacles(state.surface);
+}
+
+function applyLightingMood(mood, immediate = false) {
+  const m = (mood === 'dusk' || mood === 'night') ? mood : 'day';
+  state.lightingMood = m;
+  skySystem.setLightingMood(m, immediate || externalCaptureMode || urlCaptureMode);
+  if (immediate || externalCaptureMode || urlCaptureMode) {
+    currentDuskFactor = m === 'dusk' ? 1.0 : 0.0;
+    currentNightFactor = m === 'night' ? 1.0 : 0.0;
+    sharedSkyBlastUniforms.uDuskFactor.value = currentDuskFactor;
+    sharedSkyBlastUniforms.uNightFactor.value = currentNightFactor;
+  }
+  oceanSystem.setLightingMood(m);
+  cliffEnv.setLightingMood(m);
+  if (destructiblesSystem && typeof destructiblesSystem.setLightingMood === 'function') {
+    destructiblesSystem.setLightingMood(m);
+  }
+  hud.syncUI();
+  if (state.paused) stepAndRender(0.016, 0);
+}
+
+function applyOpticsMode(mode) {
+  const m = (mode === 'flir' || mode === 'schlieren') ? mode : 'optical';
+  state.opticsMode = m;
+  postBloomPipeline.setOpticsMode(m);
+  hud.syncUI();
+  if (state.paused) stepAndRender(0.016, 0);
+}
+
+function applySalvoCount(n) {
+  const count = n === 3 || n === 5 ? n : 1;
+  state.salvoCount = count;
+  hud.syncUI();
 }
 
 function syncAllUI() {
@@ -3990,11 +4378,28 @@ const hud = createShockwaveHud({
   },
   onTogglePause() {
     state.paused = !state.paused;
+    audioEngine.setPaused(state.paused);
     hud.syncUI();
   },
   onClear() {
     clearSceneToIdle();
     hud.syncUI();
+  },
+  onToggleAudio() {
+    audioEngine.toggle();
+    hud.syncUI();
+  },
+  isAudioEnabled() {
+    return audioEngine.isEnabled();
+  },
+  onSelectLighting(mood) {
+    applyLightingMood(mood, false);
+  },
+  onSelectOptics(mode) {
+    applyOpticsMode(mode);
+  },
+  onSelectSalvo(count) {
+    applySalvoCount(count);
   },
   onToggleAim(force) {
     state.manualTrigger = typeof force === 'boolean' ? force : !state.manualTrigger;
@@ -4011,6 +4416,7 @@ const hud = createShockwaveHud({
   },
   onSetSpeed(v) {
     state.speed = clamp(Number.isFinite(v) ? v : 1.0, 0.1, 3.0);
+    audioEngine.setTimeScale(state.speed);
     hud.syncUI();
   },
   onResetCamera() {
@@ -4030,6 +4436,7 @@ const hud = createShockwaveHud({
     }
     const nextIdx = clamp(bestIdx + (deltaDir > 0 ? 1 : -1), 0, stops.length - 1);
     state.speed = stops[nextIdx];
+    audioEngine.setTimeScale(state.speed);
     hud.syncUI();
   },
   onStepFrame() {
@@ -4064,12 +4471,17 @@ const hud = createShockwaveHud({
   onReset() {
     clearSceneToIdle();
     Object.assign(state, DEFAULT_PARAMS);
+    audioEngine.setTimeScale(state.speed);
+    audioEngine.setPaused(false);
+    applyLightingMood(state.lightingMood, true);
+    applyOpticsMode(state.opticsMode);
     syncAllUI();
     resetPrimaryBlast();
   },
   getTelemetrySnapshot,
   getCrossLinkStatus,
 });
+audioEngine.onChange(() => hud.syncUI());
 
 // ============================================================================
 // 60 FPS Layout-Safe Free-Flight Camera Navigation (WASD + Q/E + Shift)
@@ -4294,10 +4706,7 @@ renderer.domElement.addEventListener('pointermove', (e) => {
   }
 
   const isNuc = state.typeId === 'nuclear';
-  const ringR = isNuc ? evaluateNuclearState(state.tier, 0, hit.surface).radiusM * 0.45 : state.radius;
-  aimReticle.position.set(hit.point.x, hit.point.y + 0.45, hit.point.z);
-  aimReticle.scale.setScalar(ringR);
-  aimReticle.visible = true;
+  const { outerR } = updateSurfaceHuggingAimRing(hit.point, hit.surface);
 
   const incDir = makeIncomingDir();
   const start = hit.point.clone().sub(incDir.multiplyScalar(isNuc ? 260 : 150));
@@ -4308,7 +4717,7 @@ renderer.domElement.addEventListener('pointermove', (e) => {
     aimAltGeo.setFromPoints([new THREE.Vector3(hit.point.x, 0.25, hit.point.z), hit.point]);
     aimAltLine.visible = true;
     aimGroundZeroRing.position.set(hit.point.x, 0.35, hit.point.z);
-    aimGroundZeroRing.scale.setScalar(ringR * 0.55);
+    aimGroundZeroRing.scale.setScalar(outerR * 0.55);
     aimGroundZeroRing.visible = true;
   } else {
     aimAltLine.visible = false;
@@ -4411,6 +4820,9 @@ function handleResize() {
   hdrCopyMat.uniforms.uSceneTex.value = sceneRT.texture;
   sparkSystem.setSceneDepthTexture(sceneRT.depthTexture);
   rainMat.uniforms.uSceneDepthTex.value = sceneRT.depthTexture;
+  if (destructiblesSystem && typeof destructiblesSystem.setSceneDepthTexture === 'function') {
+    destructiblesSystem.setSceneDepthTexture(null, new THREE.Vector2(pw, ph), camera.near, camera.far);
+  }
 
   for (let i = 0; i < ejectaCurtainPool.length; i++) {
     ejectaCurtainPool[i].mat.uniforms.uSceneDepthTex.value = sceneRT.depthTexture;
@@ -4455,6 +4867,22 @@ function advanceSimulationSubstep(dt) {
 
   const [wx, wz] = weatherEngine.windXZ();
 
+  // Rolling Salvo Barrage queue (~0.38s stagger)
+  if (salvoQueue.length > 0) {
+    for (let i = salvoQueue.length - 1; i >= 0; i--) {
+      const q = salvoQueue[i];
+      q.delaySec -= dt;
+      if (q.delaySec <= 0) {
+        salvoQueue.splice(i, 1);
+        launchInboundStrike(q.point, q.surface, false, {
+          typeId: q.typeId,
+          radius: q.radius,
+          isSalvoChild: true,
+        });
+      }
+    }
+  }
+
   // Live Apogee inbound strike pool (or local offline-fallback pool)
   updateInboundStrikes(dt, simClock, [wx, wz], true);
   if (_fallbackInboundSnap.active) {
@@ -4467,7 +4895,7 @@ function advanceSimulationSubstep(dt) {
 
   // FocusedJet Pass 3c lance + Incendiary WP streamers & burn pools
   focusedLancePool.update(dt, simClock);
-  incendiarySystem.update(dt, simClock, [wx, wz], STORM_SUN_DIR, atmoSunColorVec, atmoAmbientSkyVec);
+  incendiarySystem.update(dt, simClock, [wx, wz], sharedSkyBlastUniforms.uSunDir.value, atmoSunColorVec, atmoAmbientSkyVec);
   currentBurnPoolCount = incendiarySystem.getBurnPools(burnPoolVec4s);
 
   // Sea waves, Land craters, Sparks, Splash crowns, Weather & Rain
@@ -4477,7 +4905,17 @@ function advanceSimulationSubstep(dt) {
   }
   impactWaves.advance(dt);
   landCraters.advance(dt);
-  if (destructiblesSystem) destructiblesSystem.update(dt);
+  if (destructiblesSystem) {
+    destructiblesSystem.update(dt, {
+      windXZ: [wx, wz],
+      sunDir: sharedSkyBlastUniforms.uSunDir.value,
+      sunColor: atmoSunColorVec,
+      ambientSky: atmoAmbientSkyVec,
+      blastPos: sharedSkyBlastUniforms.uBlastPos.value,
+      blastColor: sharedSkyBlastUniforms.uBlastColor.value,
+      blastIntensity: sharedSkyBlastUniforms.uBlastIntensity.value,
+    });
+  }
   sparkSystem.advance(dt);
   splashSystem.advance(dt);
   weatherEngine.advance(dt);
@@ -4548,6 +4986,22 @@ function advanceSimulationSubstep(dt) {
     sm.mesh.scale.set(rad, Math.max(0.5, h), rad);
     sm.mat.uniforms.uLifeFrac.value = u;
   }
+
+  // Advance Baker-shot towering Sea water columns & cascading curtains cleanly per substep
+  _seaSplashBlastLight.pos.copy(sharedSkyBlastUniforms.uBlastPos.value);
+  _seaSplashBlastLight.color.copy(sharedSkyBlastUniforms.uBlastColor.value);
+  _seaSplashBlastLight.intensity = sharedSkyBlastUniforms.uBlastIntensity.value;
+  seaSplash.update(
+    dt,
+    simClock,
+    [nwx, nwz],
+    sharedSkyBlastUniforms.uSunDir.value,
+    atmoSunColorVec,
+    atmoAmbientSkyVec,
+    _seaSplashBlastLight,
+    sceneRT.depthTexture,
+    tmpViewport
+  );
 }
 
 function stepAndRender(rawDt, dt) {
@@ -4580,11 +5034,21 @@ function stepAndRender(rawDt, dt) {
   // Refresh atmosphere, GPU ocean, cliff, DDG-51 5-pt buoyancy & unified 3D OBBs
   updateWorldSurface(simClock, dt);
 
-  // Update active blasts + physical blast flash lighting (7,200..18,500 cd!)
+  // Keep spatial audio listener & surface/storm ambience synced every frame (zero AudioContext until opt-in)
+  syncAudioListenerPose();
+  audioEngine.updateAmbience({
+    surface: state.surface,
+    stormIntensity: weatherEngine.storm,
+    windSpeed: weatherEngine.gustSpeed(),
+    paused: state.paused,
+  });
+
+  // Update active blasts + physical blast flash lighting (7,200..18,500 cd!) across ALL active blasts (main + BLEVE + salvo)
   let physicalLightIntensity = 0;
   let skyBounceIntensity = 0;
   let shaderBlastIntensity = 0;
   let shaderBlastRadius = 60.0;
+  let peakFlashEnergy = 0.0;
 
   for (let i = activeBlasts.length - 1; i >= 0; i--) {
     const b = activeBlasts[i];
@@ -4592,32 +5056,41 @@ function stepAndRender(rawDt, dt) {
     if (b.expired) {
       if (primaryBlast === b) primaryBlast = activeBlasts[i - 1] || null;
       activeBlasts.splice(i, 1);
-    } else if (b === primaryBlast) {
+    } else {
       const fadeIn = smoothstep(0.0, 0.055, b.age);
       const fadeOut = 1 - smoothstep(b.spec.flameEndSec * 0.25, b.spec.flameEndSec * 1.25, b.age);
       const fade = fadeIn * fadeOut;
       const isNuc = b.typeId === 'nuclear';
       const isFocused = b.typeId === 'focused';
-      physicalLightIntensity = Math.max(
-        physicalLightIntensity,
-        fade * (isNuc ? 18500 : isFocused ? 7200 : 10800)
-      );
-      skyBounceIntensity = Math.max(skyBounceIntensity, fade * (isNuc ? 1.85 : 0.95));
-      shaderBlastRadius = b.renderRadius;
-      sharedSkyBlastUniforms.uBlastPos.value.copy(b.center);
-      if (isFocused) {
-        sharedSkyBlastUniforms.uBlastColor.value.setRGB(0.35, 0.78, 1.0);
-        blastPointLight.color.set('#7dd3fc');
-        blastSkyBounceLight.color.set('#7dd3fc');
-        shaderBlastIntensity = Math.max(shaderBlastIntensity, fade * 2.45);
-      } else {
-        sharedSkyBlastUniforms.uBlastColor.value.setRGB(1.0, 0.44, 0.06);
-        blastPointLight.color.set('#ff8f22');
-        blastSkyBounceLight.color.set('#ff9638');
-        shaderBlastIntensity = Math.max(shaderBlastIntensity, fade * (isNuc ? 2.55 : 2.15));
+      const candPhys = fade * (isNuc ? 18500 : isFocused ? 7200 : 10800);
+      // Physical camera auto-iris flash energy (nuclear double-flash peaks ~1.15; conventional ~0.45..0.68)
+      const nucDoubleFlash = isNuc
+        ? (Math.exp(-Math.pow((b.age - 0.04) / 0.06, 2.0)) * 0.85 + Math.exp(-Math.pow((b.age - 0.34) / 0.28, 2.0)) * 1.15)
+        : 0.0;
+      const candFlashEnergy = isNuc
+        ? Math.max(fade * 0.95, nucDoubleFlash)
+        : fade * (b.typeId === 'thermobaric' ? 0.68 : isFocused ? 0.45 : 0.52);
+      if (candFlashEnergy > peakFlashEnergy) peakFlashEnergy = candFlashEnergy;
+
+      if (candPhys >= physicalLightIntensity) {
+        physicalLightIntensity = candPhys;
+        skyBounceIntensity = Math.max(skyBounceIntensity, fade * (isNuc ? 1.85 : 0.95));
+        shaderBlastRadius = b.renderRadius;
+        sharedSkyBlastUniforms.uBlastPos.value.copy(b.center);
+        if (isFocused) {
+          sharedSkyBlastUniforms.uBlastColor.value.setRGB(0.35, 0.78, 1.0);
+          blastPointLight.color.set('#7dd3fc');
+          blastSkyBounceLight.color.set('#7dd3fc');
+          shaderBlastIntensity = Math.max(shaderBlastIntensity, fade * 2.45);
+        } else {
+          sharedSkyBlastUniforms.uBlastColor.value.setRGB(1.0, 0.44, 0.06);
+          blastPointLight.color.set('#ff8f22');
+          blastSkyBounceLight.color.set('#ff9638');
+          shaderBlastIntensity = Math.max(shaderBlastIntensity, fade * (isNuc ? 2.55 : 2.15));
+        }
+        blastPointLight.position.copy(b.center).add(new THREE.Vector3(0, Math.max(8, b.renderRadius * 0.46), 0));
+        blastSkyBounceLight.position.copy(b.center).add(new THREE.Vector3(0, 220, 0));
       }
-      blastPointLight.position.copy(b.center).add(new THREE.Vector3(0, Math.max(8, b.renderRadius * 0.46), 0));
-      blastSkyBounceLight.position.copy(b.center).add(new THREE.Vector3(0, 220, 0));
     }
   }
 
@@ -4626,6 +5099,33 @@ function stepAndRender(rawDt, dt) {
   sharedSkyBlastUniforms.uBlastIntensity.value = shaderBlastIntensity;
   sharedSkyBlastUniforms.uBlastRadius.value = shaderBlastRadius;
 
+  // Drive optical auto-exposure iris adaptation every frame from real blast flash radiance
+  postBloomPipeline.updateExposureAdaptation(
+    rawDt,
+    peakFlashEnergy,
+    state.lightingMood === 'night' ? 1.12 : 1.0
+  );
+
+  // Sync soft-depth & Baker-shot towering Sea water columns (Pass 1b; age already stepped in advanceSimulationSubstep)
+  if (destructiblesSystem && typeof destructiblesSystem.setSceneDepthTexture === 'function') {
+    destructiblesSystem.setSceneDepthTexture(null, tmpViewport, camera.near, camera.far);
+  }
+  const [swx, swz] = weatherEngine.windXZ();
+  _seaSplashBlastLight.pos.copy(sharedSkyBlastUniforms.uBlastPos.value);
+  _seaSplashBlastLight.color.copy(sharedSkyBlastUniforms.uBlastColor.value);
+  _seaSplashBlastLight.intensity = sharedSkyBlastUniforms.uBlastIntensity.value;
+  const seaSplashActive = seaSplash.update(
+    0.0,
+    simClock,
+    [swx, swz],
+    sharedSkyBlastUniforms.uSunDir.value,
+    atmoSunColorVec,
+    atmoAmbientSkyVec,
+    _seaSplashBlastLight,
+    sceneRT.depthTexture,
+    tmpViewport
+  );
+
   // Static blast light position -> render Land 6-face shadow map ONCE per detonation (0.0 ms sustained cost!)
   if (state.surface === SurfaceKind.Land && physicalLightIntensity > 50.0 && shadowMapDirty) {
     renderer.shadowMap.needsUpdate = true;
@@ -4633,7 +5133,7 @@ function stepAndRender(rawDt, dt) {
   }
 
   // Update soft-depth viewport uniforms on Pass 1b transparent pools & Pass 3c rain
-  let hasSoftTransparent = false;
+  let hasSoftTransparent = seaSplashActive;
   for (let i = 0; i < ejectaCurtainPool.length; i++) {
     const ej = ejectaCurtainPool[i];
     if (!ej.active) continue;
@@ -4875,6 +5375,8 @@ function warmUpAllShaders() {
     sparkSystem.warmUp(renderer, camera);
     focusedLancePool.warmUp(renderer, camera);
     incendiarySystem.warmUp(renderer, camera);
+    skySystem.warmUp(renderer, camera);
+    seaSplash.warmUp(renderer, camera);
     if (apogeeInboundPool) {
       apogeeInboundPool.warmUp(renderer, camera, stormEnvMap);
     } else if (fallbackInboundPool) {
@@ -5113,6 +5615,7 @@ const shockwaveApi = {
         clampCameraAndSky();
       }
       advanceSimulationSubstep(sub);
+      let subPeakFlash = 0.0;
       for (let j = activeBlasts.length - 1; j >= 0; j--) {
         const b = activeBlasts[j];
         b.age += sub;
@@ -5123,12 +5626,20 @@ const shockwaveApi = {
           activeBlasts.splice(j, 1);
         } else {
           b.triggerClusterSubmunitions();
+          const fadeIn = smoothstep(0.0, 0.055, b.age);
+          const fadeOut = 1 - smoothstep(b.spec.flameEndSec * 0.25, b.spec.flameEndSec * 1.25, b.age);
+          const fade = fadeIn * fadeOut;
+          const isNuc = b.typeId === 'nuclear';
+          const nucDF = isNuc
+            ? (Math.exp(-Math.pow((b.age - 0.04) / 0.06, 2.0)) * 0.85 + Math.exp(-Math.pow((b.age - 0.34) / 0.28, 2.0)) * 1.15)
+            : 0.0;
+          const fl = isNuc ? Math.max(fade * 0.95, nucDF) : fade * (b.typeId === 'thermobaric' ? 0.68 : 0.50);
+          if (fl > subPeakFlash) subPeakFlash = fl;
         }
       }
-      // Step spring-damped buoyancy across intermediate substeps
-      if (state.surface !== SurfaceKind.Land) {
-        updateWorldSurface(simClock, sub);
-      }
+      postBloomPipeline.updateExposureAdaptation(sub, subPeakFlash, state.lightingMood === 'night' ? 1.12 : 1.0);
+      // Step world surface, sky clouds/lightning & spring-damped buoyancy across intermediate substeps
+      updateWorldSurface(simClock, sub);
     }
     stepAndRender(sub, sub);
   },
@@ -5210,6 +5721,61 @@ const shockwaveApi = {
   getDestructiblesState() {
     return destructiblesSystem ? destructiblesSystem.getState() : null;
   },
+  setLightingMood(mood, immediate = true) {
+    applyLightingMood(mood, immediate);
+    return state.lightingMood;
+  },
+  getLightingMood() {
+    return skySystem.getLightingMood();
+  },
+  setOpticsMode(mode) {
+    applyOpticsMode(mode);
+    return postBloomPipeline.getOpticsMode();
+  },
+  getOpticsMode() {
+    return postBloomPipeline.getOpticsMode();
+  },
+  setSalvoCount(count) {
+    applySalvoCount(Number(count));
+    return state.salvoCount;
+  },
+  triggerLightning(x = 0, z = -460, seed = 77) {
+    return skySystem.triggerLightning(x, z, seed);
+  },
+  getSensorReadings() {
+    return destructiblesSystem && typeof destructiblesSystem.getSensorReadings === 'function'
+      ? destructiblesSystem.getSensorReadings()
+      : [];
+  },
+  getShipDamageState() {
+    return destructiblesSystem && typeof destructiblesSystem.getShipDamageState === 'function'
+      ? destructiblesSystem.getShipDamageState()
+      : null;
+  },
+  getAudioState() {
+    return audioEngine.getState();
+  },
+  setAudioEnabled(enabled) {
+    return audioEngine.setEnabled(Boolean(enabled));
+  },
+  getExposureAdapt() {
+    return postBloomPipeline.getExposureAdapt();
+  },
+  showAimPreviewAt(x = 0, z = 0) {
+    const surface = state.surface;
+    const y = surface === SurfaceKind.Land ? evalLandTerrainHeight(x, z) : surface === SurfaceKind.Air ? midairAltitudeForType(state.typeId) : 0;
+    const pt = new THREE.Vector3(x, y, z);
+    const radii = updateSurfaceHuggingAimRing(pt, surface);
+    const isNuc = state.typeId === 'nuclear';
+    const incDir = makeIncomingDir();
+    const start = pt.clone().sub(incDir.multiplyScalar(isNuc ? 260 : 150));
+    aimLineGeo.setFromPoints([start, pt]);
+    aimPreviewLine.visible = true;
+    return { x, y, z, ...radii };
+  },
+  hideAimPreview() {
+    hideAimVisuals();
+  },
   projectWorldToClient(x, y, z) {
     camera.updateMatrixWorld();
     const v = new THREE.Vector3(x, y, z).project(camera);
@@ -5254,6 +5820,13 @@ const shockwaveApi = {
       typeId: state.typeId,
       surface: state.surface,
       camMode: state.camMode,
+      lightingMood: state.lightingMood,
+      opticsMode: state.opticsMode,
+      salvoCount: state.salvoCount,
+      salvoPending: salvoQueue.length,
+      seaSplashActive: seaSplash.hasActive(),
+      exposureAdapt: postBloomPipeline.getExposureAdapt(),
+      audioEnabled: audioEngine.isEnabled(),
       activeBlasts: activeBlasts.length,
       inboundWarheads: getInboundActiveCount(),
       lingeringContrails: getInboundLingeringCount(),
@@ -5287,11 +5860,11 @@ const shockwaveApi = {
 // Async Cross-Repo Bridge Init & Boot Sequence (Pre-WarmUp, Zero Stall!)
 // ============================================================================
 async function initCrossRepoApogeeBridge() {
-  const res = await loadApogeeBridge({ version: '27', timeoutMs: 2600 });
+  const res = await loadApogeeBridge({ version: '28', timeoutMs: 2600 });
   if (res && res.linked && res.bridge && typeof res.bridge.createApogeeInboundStrikePool === 'function') {
     apogeeBridge = res.bridge;
     apogeeInboundPool = apogeeBridge.createApogeeInboundStrikePool(renderer, noise3DTex, {
-      maxSlots: 4,
+      maxSlots: 6,
       blueNoiseTex,
       airframeScale: 1.0,
       sunDir: STORM_SUN_DIR,
@@ -5311,12 +5884,12 @@ async function initCrossRepoApogeeBridge() {
     crossLinkState.linked = true;
     crossLinkState.mode = res.mode || 'local-sibling';
     crossLinkState.sourceUrl = res.sourceUrl || null;
-    crossLinkState.bridgeVersion = res.version || apogeeBridge.APOGEE_BRIDGE_VERSION || '26.1';
+    crossLinkState.bridgeVersion = res.version || apogeeBridge.APOGEE_BRIDGE_VERSION || '28.0';
     crossLinkState.bridgeRepo = res.repo || apogeeBridge.APOGEE_BRIDGE_REPO || 'iddictive/Apogee';
     crossLinkState.activeCarrierEngine = 'apogee-live';
     crossLinkState.error = null;
   } else {
-    fallbackInboundPool = createInboundWarheadPool(4);
+    fallbackInboundPool = createInboundWarheadPool(6);
     scene.add(fallbackInboundPool.group);
     crossLinkState.linked = false;
     crossLinkState.mode = res?.mode || 'offline-fallback';
@@ -5333,4 +5906,5 @@ syncAllUI();
 warmUpAllShaders();
 resetPrimaryBlast();
 window.__shockwave = shockwaveApi;
+window.__shockwaveDebug = shockwaveApi;
 requestAnimationFrame(animate);

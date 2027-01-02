@@ -13,7 +13,7 @@
 //     zero grid stipple, zero wasted empty-air steps, razor-sharp 6-8 standing Mach shock diamonds!).
 
 import * as THREE from 'three';
-import { SurfaceKind, TANDEM_DELAY } from './explosion_math.js?v=21';
+import { SurfaceKind, TANDEM_DELAY } from './explosion_math.js?v=23';
 
 const PRECURSOR_DURATION = 0.16;
 const MAIN_DURATION = 1.05;

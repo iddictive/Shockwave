@@ -41,29 +41,32 @@ import {
   surfacePlumePalette,
   tandemMain,
   tandemPrecursor,
-} from './explosion_math.js?v=21';
+} from './explosion_math.js?v=23';
 import {
   IMPACT_VOLUME_PRO_FS,
   NUCLEAR_VOLUME_PRO_FS,
-} from './plume_physics_shaders.js?v=21';
+} from './plume_physics_shaders.js?v=23';
 import {
   SHOCKWAVE_OPTICS_PRO_FS,
   computeShockwaveScissorRect,
   createShockwaveOpticsUniforms,
-} from './shockwave_optics_shader.js?v=21';
+} from './shockwave_optics_shader.js?v=23';
 import {
   computeFocusedStandoffMeters,
   createFocusedLancePool,
-} from './focused_lance.js?v=21';
+} from './focused_lance.js?v=23';
 import {
   createIncendiarySystem,
-} from './incendiary_streamers.js?v=21';
+} from './incendiary_streamers.js?v=23';
 import {
   SparkSystem,
   normalizeObstacles,
-} from './sparks_system.js?v=22';
+} from './sparks_system.js?v=23';
+import {
+  createSeaSplashSystem,
+} from './sea_splash_system.js?v=23';
 
-export const SHOCKWAVE_BRIDGE_VERSION = '21.1';
+export const SHOCKWAVE_BRIDGE_VERSION = '23.0';
 export const SHOCKWAVE_BRIDGE_REPO = 'iddictive/Shockwave';
 
 export const WarheadType = Object.freeze({
@@ -611,6 +614,7 @@ export function createShockwaveImpactEngine(renderer, noise3D, opts = {}) {
   const enableSparks = opts.enableSparks !== false;
   const enableStreamers = opts.enableStreamers !== false;
   const enableFocusedLance = opts.enableFocusedLance !== false;
+  const enableSeaSplash = opts.enableSeaSplash !== false;
 
   let ownedNoise = null;
   let ownedBlueNoise = null;
@@ -786,11 +790,21 @@ export function createShockwaveImpactEngine(renderer, noise3D, opts = {}) {
   quadMesh.frustumCulled = false;
   quadScene.add(quadMesh);
 
-  // 5) Real Shockwave Pass 3c Full-Res Subsystems (dead-straight FocusedJet lance, 36 WP streamers, Sparks)
+  // 5) Real Shockwave Pass 3c Full-Res Subsystems (dead-straight FocusedJet lance, 36 WP streamers, Sparks, Baker Sea Water Columns)
   const focusedLancePool = enableFocusedLance ? createFocusedLancePool(opts.maxFocusedLances ?? 4) : null;
   const incendiarySystem = enableStreamers ? createIncendiarySystem(opts.maxIncendiaryBursts ?? 4) : null;
   const sparkScene = new THREE.Scene();
   const sparkSystem = enableSparks ? new SparkSystem(sparkScene, null, () => lastWindPair) : null;
+  const seaSplashScene = new THREE.Scene();
+  const seaSplashSystem = enableSeaSplash ? createSeaSplashSystem(resolvedNoise3D, opts.maxSeaSplashes ?? 6) : null;
+  if (seaSplashSystem) {
+    seaSplashScene.add(seaSplashSystem.group);
+  }
+  const _seaSplashBlastLight = {
+    pos: new THREE.Vector3(),
+    color: new THREE.Color(1.0, 0.48, 0.10),
+    intensity: 0.0,
+  };
 
   // ============================================================================
   // Pooled Simulation State (Zero Runtime Heap Churn)
@@ -1139,8 +1153,11 @@ export function createShockwaveImpactEngine(renderer, noise3D, opts = {}) {
       });
     }
 
-    // 4) Ocean wave train & ring-wave coupling on Sea impacts
+    // 4) Ocean wave train, Baker-shot towering water column & ring-wave coupling on Sea impacts
     if (surface === SurfaceKind.Sea) {
+      if (seaSplashSystem && blastOpts.spawnSeaSplash !== false) {
+        seaSplashSystem.spawn(b.center, baseRadius, typeId, seed);
+      }
       if (isNuc) {
         const lengthScale = clamp(Math.cbrt(tier), 0.75, 2.5);
         pushOceanWave(
@@ -1186,6 +1203,9 @@ export function createShockwaveImpactEngine(renderer, noise3D, opts = {}) {
     const s = clamp(Number.isFinite(scale) ? scale : 1.0, 0.2, 4.5);
     seaImpactWaves.start(p.x, p.z, 16.0 * s, s);
     pushOceanWave(p.x, p.z, 1.35 * s, 22.0 + 4.0 * Math.min(s, 2.0), 4.6 + 1.2 * Math.min(s, 2.0), false, s);
+    if (seaSplashSystem) {
+      seaSplashSystem.spawn(p, 16.0 * s, 'he', (blastSeq++) * 31.7 + Math.abs(p.x) * 0.13);
+    }
   }
 
   function update(dt, t, windFn, obsData) {
@@ -1233,6 +1253,34 @@ export function createShockwaveImpactEngine(renderer, noise3D, opts = {}) {
       incendiarySystem.update(safeDt, simTime, lastWindPair, sharedSunDir, sharedSunColor, sharedAmbientSky);
     }
     if (sparkSystem) sparkSystem.advance(safeDt);
+    if (seaSplashSystem) {
+      let peakInt = 0.0;
+      let peakBlast = null;
+      for (let i = 0; i < MAX_ACTIVE_BLASTS; i++) {
+        if (blasts[i].active && blasts[i].flashIntensity > peakInt) {
+          peakInt = blasts[i].flashIntensity;
+          peakBlast = blasts[i];
+        }
+      }
+      if (peakBlast && peakInt > 10.0) {
+        _seaSplashBlastLight.pos.copy(peakBlast.center);
+        _seaSplashBlastLight.color.copy(peakBlast.flashColor);
+        _seaSplashBlastLight.intensity = clamp(peakInt / 4200.0, 0.0, 3.0);
+      } else {
+        _seaSplashBlastLight.intensity = 0.0;
+      }
+      seaSplashSystem.update(
+        safeDt,
+        simTime,
+        lastWindPair,
+        sharedSunDir,
+        sharedSunColor,
+        sharedAmbientSky,
+        _seaSplashBlastLight,
+        null,
+        null
+      );
+    }
 
     // Advance Ocean Waves (both SeaNuclearWave & ring wave descriptors)
     seaImpactWaves.advance(safeDt);
@@ -1486,6 +1534,21 @@ export function createShockwaveImpactEngine(renderer, noise3D, opts = {}) {
     }
 
     try {
+      if (seaSplashSystem && seaSplashSystem.hasActive()) {
+        seaSplashSystem.update(
+          0.0,
+          simTime,
+          lastWindPair,
+          sharedSunDir,
+          sharedSunColor,
+          sharedAmbientSky,
+          _seaSplashBlastLight,
+          sceneDepthTex || null,
+          _viewportVec
+        );
+        rdr.render(seaSplashScene, camera);
+        drewAny = true;
+      }
       if (focusedLancePool) {
         focusedLancePool.renderPass3c(rdr, camera, sceneDepthTex || fallbackDepthTex, _viewportVec);
         drewAny = true;
@@ -1783,6 +1846,7 @@ export function createShockwaveImpactEngine(renderer, noise3D, opts = {}) {
     if (focusedLancePool) focusedLancePool.clear();
     if (incendiarySystem) incendiarySystem.clear();
     if (sparkSystem) sparkSystem.clear();
+    if (seaSplashSystem) seaSplashSystem.clear();
     latestBlast = null;
     pendingRecoil = null;
   }
@@ -1869,6 +1933,7 @@ export function createShockwaveImpactEngine(renderer, noise3D, opts = {}) {
       if (focusedLancePool) focusedLancePool.warmUp(rdr, camera);
       if (incendiarySystem) incendiarySystem.warmUp(rdr, camera);
       if (sparkSystem) sparkSystem.warmUp(rdr, camera);
+      if (seaSplashSystem) seaSplashSystem.warmUp(rdr, camera);
     } finally {
       nu.uAge.value = 0.0;
       iu.uAge.value = 0.0;
@@ -1893,6 +1958,7 @@ export function createShockwaveImpactEngine(renderer, noise3D, opts = {}) {
     if (focusedLancePool) focusedLancePool.dispose();
     if (incendiarySystem) incendiarySystem.dispose();
     if (sparkSystem) sparkSystem.dispose();
+    if (seaSplashSystem) seaSplashSystem.dispose();
     fallbackDepthTex.dispose();
     fallbackSceneTex.dispose();
     if (ownedNoise) ownedNoise.dispose();
@@ -1917,6 +1983,8 @@ export function createShockwaveImpactEngine(renderer, noise3D, opts = {}) {
     hasActiveShocks,
     hasActiveRefraction: hasActiveShocks,
     hasActiveVols,
+    hasActiveSeaSplash: () => Boolean(seaSplashSystem && seaSplashSystem.hasActive()),
+    seaSplashSystem,
     consumeCameraRecoil,
     setSunLighting,
     setHumidity,

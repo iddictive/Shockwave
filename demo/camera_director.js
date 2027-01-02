@@ -1,4 +1,4 @@
-// Shockwave Cinematic Auto-Camera Director (?v=21)
+// Shockwave Cinematic Auto-Camera Director (?v=23)
 // 100% deterministic (ZERO Math.random()), zero per-frame heap allocations,
 // critically-damped tracking springs, exact speed-of-sound causal shockwave recoil
 // (t_arrive = dist / 343 m/s), multi-beat motivated cinema choreography across
@@ -6,7 +6,7 @@
 // to manual mouse/wheel/WASD/Q/E control.
 
 import * as THREE from 'three';
-import { clamp, smoothstep } from './explosion_math.js?v=21';
+import { clamp, smoothstep } from './explosion_math.js?v=23';
 
 const SPEED_OF_SOUND_MPS = 343.0;
 const DEG2RAD = Math.PI / 180.0;

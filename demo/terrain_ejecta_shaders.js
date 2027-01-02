@@ -27,7 +27,7 @@ import {
   createSeededRng,
   evaluateTerrainBaseHeight,
   evaluateTerrainBaseNormal,
-} from './explosion_math.js?v=21';
+} from './explosion_math.js?v=23';
 
 const TERRAIN_COMMON_GLSL = /* glsl */ `
 float tSkyHash21(vec2 p) {
@@ -182,6 +182,69 @@ vec3 evalStormSkyUnified(
   vec3 lowerCol = mix(horizonCol, vec3(0.010, 0.018, 0.030), smoothstep(0.0, -0.20, d.y));
   baseSky = mix(baseSky, lowerCol, smoothstep(0.02, -0.06, d.y));
   return baseSky;
+}
+
+// Unified Day / Dusk / Night sky & horizon fog helper for TERRAIN_PRO_FS & BOULDER_PRO_FS
+// Day (dusk=0, night=0) is 100% bit-identical to evalStormSkyUnified.
+vec3 evalTerrainMoodSky(
+  vec3 dir, float timeSec, vec3 sunDir, vec3 blastDir, vec3 blastColor, float blastIntensity,
+  vec3 skyHorizon, vec3 skyZenith, float cloudCover, float stormFactor, vec2 windXZ, float lightningFlash,
+  float duskFactor, float nightFactor
+) {
+  float dusk = clamp(duskFactor, 0.0, 1.0);
+  float night = clamp(nightFactor, 0.0, 1.0);
+  if (dusk <= 0.0001 && night <= 0.0001) {
+    return evalStormSkyUnified(
+      dir, timeSec, sunDir, blastDir, blastColor, blastIntensity,
+      skyHorizon, skyZenith, cloudCover, stormFactor, windXZ, lightningFlash
+    );
+  }
+
+  vec3 d = normalize(dir);
+  float h = clamp(d.y, 0.0, 1.0);
+  vec3 sDir = normalize(dot(sunDir, sunDir) > 1e-4 ? sunDir : vec3(0.68, 0.38, -0.62));
+  vec3 base = evalStormSkyUnified(
+    d, timeSec, sDir, blastDir, blastColor, 0.0,
+    skyHorizon, skyZenith, cloudCover, stormFactor, windXZ, lightningFlash
+  );
+
+  float horizLen = length(d.xz);
+  vec2 horizDir = horizLen > 1e-4 ? (d.xz / horizLen) : vec2(0.0);
+  float azMask = smoothstep(0.02, 0.24, horizLen);
+  float sunAz = max(dot(horizDir, normalize(sDir.xz + vec2(1e-5))), 0.0) * azMask;
+  float sunCos = max(dot(d, sDir), 0.0);
+
+  if (dusk > 0.0001) {
+    float lowBand = exp(-h * 4.8);
+    vec3 duskHor = mix(vec3(0.28, 0.13, 0.068), vec3(0.86, 0.35, 0.11), pow(max(sunAz, 0.0), 2.0));
+    vec3 duskZen = vec3(0.024, 0.028, 0.056);
+    vec3 duskCol = mix(base * vec3(1.10, 0.72, 0.56), duskZen, smoothstep(0.24, 0.85, h) * 0.46);
+    duskCol += duskHor * lowBand * (0.42 + 0.58 * pow(max(sunAz, 0.0), 1.8)) * mix(1.0, 0.46, stormFactor);
+    duskCol += vec3(1.15, 0.46, 0.14) * pow(max(sunCos, 0.0), 24.0) * smoothstep(-0.04, 0.10, d.y) * 0.52;
+    base = mix(base, duskCol, dusk);
+  }
+
+  if (night > 0.0001) {
+    vec3 nightHor = dot(skyHorizon, skyHorizon) > 1e-5 ? min(skyHorizon, vec3(0.026, 0.040, 0.068)) : vec3(0.011, 0.018, 0.034);
+    vec3 nightGrad = mix(nightHor, vec3(0.0028, 0.0050, 0.012), smoothstep(0.0, 0.72, h));
+    vec3 nightCol = base * vec3(0.085, 0.125, 0.215) + nightGrad;
+    float moonGlow = (pow(max(sunAz, 0.0), 3.0) * exp(-h * 3.8) * 0.48 + pow(max(sunCos, 0.0), 32.0) * 0.38)
+                   * smoothstep(-0.05, 0.08, d.y) * mix(1.0, 0.38, stormFactor);
+    nightCol += vec3(0.080, 0.115, 0.185) * moonGlow;
+    base = mix(base, nightCol, night);
+  }
+
+  if (blastIntensity > 0.001) {
+    vec3 bDir = normalize(blastDir);
+    float bCos = max(dot(d, bDir), 0.0);
+    float bAz = max(dot(horizDir, normalize(bDir.xz + vec2(1e-5))), 0.0) * azMask;
+    float tightHalo = pow(max(bCos, 0.0), 10.0) * 0.90 + pow(max(bCos, 0.0), 30.0) * 1.18;
+    float lowScatter = exp(-h * 6.4) * pow(max(bAz, 0.0), 12.0) * 0.32;
+    float moodGain = 1.0 + 0.34 * night + 0.14 * dusk;
+    base += blastColor * (tightHalo + lowScatter) * blastIntensity * 0.20 * moodGain;
+  }
+
+  return base;
 }
 `;
 
@@ -387,7 +450,10 @@ uniform vec3 uSunDir;
 uniform vec3 uSunColor;
 uniform vec3 uAmbientSky;
 uniform vec3 uSkyHorizon;
+uniform vec3 uHorizonCol;
 uniform vec3 uSkyZenith;
+uniform float uNightFactor;
+uniform float uDuskFactor;
 uniform float uCloudCover;
 uniform float uStormFactor;
 uniform vec2 uWindXZ;
@@ -408,6 +474,9 @@ uniform int uCraterCount;
 
 uniform vec3 uMachOrigin;        // x, z, activeStrength
 uniform vec2 uMachFront;         // frontRadius, width
+uniform float uShockFrontM;      // optional explicit shock front radius (m); falls back to uMachFront.x
+uniform float uShockStrength;    // optional explicit shock-dust skirt strength [0..1.5]
+uniform vec3 uFloodExtinguished; // optional (bunkerOff, radarOff, fuelOff); 0 = lit in Dusk/Night!
 
 // Unified 3D OBB spatial diffraction & blast-shadow contract (MASTER-ABSOLUTE-SPEC.md §3.1)
 uniform vec4 uObsCenterYaw[8];   // xyz = world center (m), w = yaw around +Y (rad)
@@ -868,12 +937,18 @@ void main() {
     blastOcc = evalObbBlastShadow3D(vWorldPos + macroN * 0.22, bCore, max(uBlastRadius, 12.0));
   }
 
-  // Exact 3D OBB Huygens-diffracted Mach-stem ground dust ring (annulus-gated to skip 85% distant pixels!)
+  // Exact 3D OBB Huygens-diffracted Mach-stem ground dust-veil band (annulus-gated to skip distant pixels!)
+  // Supports BOTH legacy (uMachOrigin, uMachFront) AND Wave-E (uShockFrontM, uShockStrength) contracts.
+  float effMachFront = uShockFrontM > 0.5 ? uShockFrontM : uMachFront.x;
+  float effMachWidth = max(uMachFront.y, max(effMachFront * 0.105, 5.2));
+  float effMachStr   = clamp(max(uMachOrigin.z, uShockStrength), 0.0, 1.5);
+  vec2  effMachOrig  = uMachOrigin.z > 0.001 ? uMachOrigin.xy : uBlastPos.xz;
+
   vec4 machDiff = vec4(0.0, 1.0, 0.0, 0.0);
-  if (uMachOrigin.z > 0.001 && uMachFront.x > 0.5 && uMachFront.y > 0.5) {
-    float rawMachD = length(xz - uMachOrigin.xy);
-    if (rawMachD < uMachFront.x + uMachFront.y * 3.8 && rawMachD > max(0.0, uMachFront.x - uMachFront.y * 4.5 - 28.0)) {
-      machDiff = evalObbMachGroundDiffraction(vWorldPos, uMachOrigin.xy, uMachFront.x, uMachFront.y);
+  if (effMachStr > 0.001 && effMachFront > 0.5) {
+    float rawMachD = length(xz - effMachOrig);
+    if (rawMachD < effMachFront + effMachWidth * 4.0 && rawMachD > max(0.0, effMachFront - effMachWidth * 5.2 - 30.0)) {
+      machDiff = evalObbMachGroundDiffraction(vWorldPos, effMachOrig, effMachFront, effMachWidth);
     }
   }
 
@@ -1165,27 +1240,66 @@ void main() {
     n = normalize(mix(n, puddleN, puddleMask * 0.78));
   }
 
-  // Exact 3D OBB-Diffracted Ground Mach-Stem Dust Ring (curves around walls/containers/bunker with
-  // windward amplification, leeward shadow & downstream reconnection!)
-  float machDustGlow = 0.0;
-  if (uMachOrigin.z > 0.001 && uMachFront.x > 0.5 && uMachFront.y > 0.5) {
-    float mdEff = length(xz - uMachOrigin.xy) + machDiff.x; // r_eff = r_direct + Huygens detour lag!
-    float mq = (mdEff - uMachFront.x) / uMachFront.y;
-    if (abs(mq) < 3.5 || machDiff.z > 0.02) {
-      float wall = exp(-mq * mq * 2.4);
-      float wakeQ = (mdEff - (uMachFront.x - uMachFront.y * 0.65)) / (uMachFront.y * 0.95);
-      float wake = mdEff < uMachFront.x ? exp(-wakeQ * wakeQ) : exp(-mq * mq * 4.0);
-      float rawMach = clamp(max(wall * 0.95, wake * 0.80) * uMachOrigin.z, 0.0, 1.0);
-      float diffGain = machDiff.y * (1.0 + 0.35 * machDiff.w) + machDiff.z * 0.95;
-      machDustGlow = clamp(rawMach * diffGain + machDiff.z * uMachOrigin.z * 0.65, 0.0, 1.45);
-      albedo = mix(albedo, vec3(0.33, 0.255, 0.182), clamp(machDustGlow, 0.0, 1.0) * 0.36 * (1.0 - steepMask * 0.5));
+  // Exact 3D OBB-Diffracted Sweeping Mach Shock-Dust Veil Band (kicks up tawny desert dust &
+  // turbulent radial grit curling across terrain and wrapping around obstacles as blast wave passes!)
+  float machDustVeil = 0.0;
+  float machDustLip = 0.0;
+  if (effMachStr > 0.001 && effMachFront > 0.5) {
+    vec2 mDelta = xz - effMachOrig;
+    float mDistRaw = length(mDelta);
+    vec2 mDir = mDistRaw > 1e-4 ? (mDelta / mDistRaw) : vec2(1.0, 0.0);
+    float mdEff = mDistRaw + machDiff.x; // r_eff = r_direct + Huygens detour lag!
+    float mq = (mdEff - effMachFront) / effMachWidth;
+    if ((mq > -4.6 && mq < 2.8) || machDiff.z > 0.02) {
+      // Advected radial billowing dust curls & turbulent desert grit along the sweeping shock front
+      float radialScroll = mdEff * 0.14 - effMachFront * 0.11 - uTime * 1.35;
+      float azCoord = atan(mDir.y, mDir.x);
+      vec2 streakUV = vec2(azCoord * 4.8 + mDir.x * 1.4, radialScroll);
+      float gritBillow = tSkyFbm2(xz * 0.11 - mDir * (uTime * 2.8 + effMachFront * 0.06));
+      float gritStreaks = tSkyFbm2(streakUV * 1.65 + vec2(gritBillow * 1.35, -gritBillow * 0.85));
+      float gritFine = tSkyValueNoise(xz * 0.42 - mDir * (uTime * 5.2));
+      float turbMask = clamp(0.42 + 0.52 * gritBillow + 0.34 * gritStreaks + 0.18 * gritFine, 0.25, 1.35);
+
+      // Sharp compressed Mach shock-front lip + broad trailing turbulent dust-veil wake
+      float leadLip = exp(-mq * mq * 3.8) * (0.68 + 0.52 * gritStreaks);
+      float behindMask = smoothstep(0.55, -0.18, mq);
+      float trailWake = behindMask * exp(-max(0.0, -mq) * 0.72) * (0.52 + 0.62 * gritBillow);
+      float outerMist = exp(-mq * mq * 1.45) * 0.38;
+
+      float rawDust = clamp(max(leadLip * 1.15, max(trailWake * 0.96, outerMist)) * effMachStr, 0.0, 1.35);
+      // 3D OBB windward pile-up boost + leeward acoustic shadow attenuation + downstream reconnection
+      float diffGain = machDiff.y * (1.0 + 0.40 * machDiff.w) + machDiff.z * 1.10;
+      float slopeScale = 1.0 - steepMask * 0.42;
+      float wetDamp = 1.0 - wetness * 0.58;
+      // Grazing view thickness amplification makes low-hugging dust sheet read volumetrically!
+      float grazeThick = 0.62 + 0.58 * pow(max(1.0 - max(dot(eye, macroN), 0.0), 0.0), 1.45);
+
+      machDustLip = clamp((leadLip * diffGain + machDiff.z * 0.85) * effMachStr * turbMask * slopeScale * wetDamp, 0.0, 1.6);
+      machDustVeil = clamp((rawDust * diffGain + machDiff.z * effMachStr * 0.72) * turbMask * slopeScale * wetDamp * grazeThick, 0.0, 1.5);
+
+      // Veil ground albedo toward kicked-up tawny desert dust & raise dusty roughness
+      vec3 tawnyDustAlbedo = mix(vec3(0.36, 0.275, 0.190), vec3(0.47, 0.365, 0.245), clamp(gritStreaks * 0.65 + gritFine * 0.35, 0.0, 1.0));
+      albedo = mix(albedo, tawnyDustAlbedo, clamp(machDustVeil * 0.54, 0.0, 0.72));
+      roughness = mix(roughness, 0.96, clamp(machDustVeil * 0.55, 0.0, 0.70));
     }
   }
 
-  // Unified North-Atlantic storm sky + weather-responsive sun + GGX + 3D OBB shadowed blast light
+  // Unified North-Atlantic / Desert Day-Dusk-Night sky + sun + GGX + 3D OBB shadowed blast light
+  float duskF = clamp(uDuskFactor, 0.0, 1.0);
+  float nightF = clamp(uNightFactor, 0.0, 1.0);
+  vec3 effSkyHorizon = dot(uHorizonCol, uHorizonCol) > 1e-5 ? uHorizonCol : uSkyHorizon;
   vec3 sunL = normalize(dot(uSunDir, uSunDir) > 1e-4 ? uSunDir : vec3(0.68, 0.38, -0.62));
-  vec3 sunCol = dot(uSunColor, uSunColor) > 1e-4 ? uSunColor : mix(vec3(0.66, 0.76, 0.86), vec3(0.28, 0.34, 0.42), uStormFactor);
-  vec3 ambSkyCol = dot(uAmbientSky, uAmbientSky) > 1e-4 ? uAmbientSky : mix(vec3(0.118, 0.152, 0.198), vec3(0.068, 0.088, 0.116), uStormFactor);
+  vec3 baseSunCol = dot(uSunColor, uSunColor) > 1e-4 ? uSunColor : mix(vec3(0.66, 0.76, 0.86), vec3(0.28, 0.34, 0.42), uStormFactor);
+  vec3 baseAmbSky = dot(uAmbientSky, uAmbientSky) > 1e-4 ? uAmbientSky : mix(vec3(0.118, 0.152, 0.198), vec3(0.068, 0.088, 0.116), uStormFactor);
+
+  // Mood-calibrated directional & sky ambient response (Day 100% preserved; Dusk warm rim; Night moonlit indigo!)
+  vec3 sunCol = mix(baseSunCol, mix(baseSunCol, vec3(1.16, 0.56, 0.24), 0.62), duskF);
+  sunCol = mix(sunCol, vec3(0.16, 0.24, 0.42), nightF);
+  vec3 ambSkyCol = mix(baseAmbSky, mix(vec3(0.16, 0.11, 0.12), baseAmbSky, 0.55), duskF);
+  ambSkyCol = mix(ambSkyCol, max(baseAmbSky * 0.42, vec3(0.028, 0.044, 0.082)), nightF);
+  vec3 groundAmbFloor = mix(vec3(0.026, 0.023, 0.020), vec3(0.024, 0.017, 0.018), duskF);
+  groundAmbFloor = mix(groundAmbFloor, vec3(0.009, 0.014, 0.026), nightF);
+
   vec3 blastSkyDir = normalize(vec3(uBlastPos.x - uEye.x, max(28.0, uBlastPos.y + 42.0 - uEye.y), uBlastPos.z - uEye.z));
 
   float nlSun = max(dot(n, sunL), 0.0);
@@ -1195,9 +1309,39 @@ void main() {
 
   float hemi = 0.42 + 0.58 * clamp(n.y, 0.0, 1.0);
   float cavityAO = clamp(1.0 - craterFractureBump * 0.45 - padJoint * 0.25 - cliffVorCrack * 0.38, 0.35, 1.0);
-  vec3 ambientCol = mix(vec3(0.026, 0.023, 0.020), ambSkyCol, hemi) * cavityAO;
-  vec3 lit = albedo * (ambientCol + sunCol * nlSun * 0.94 + burnPoolBounce)
-           + sunCol * vec3(0.88, 0.96, 1.08) * sunSpec * nlSun * (0.14 + 0.65 * wetness + 0.55 * nukeGlassBlend);
+  vec3 ambientCol = mix(groundAmbFloor, ambSkyCol, hemi) * cavityAO;
+
+  // Proving Range warm amber work floodlight ground pools at Dusk & Night (bunker, radar mast, fuel depot!)
+  vec3 floodBounce = vec3(0.0);
+  float floodMood = clamp(nightF + duskF * 0.48, 0.0, 1.0);
+  if (floodMood > 0.01) {
+    vec3 sodiumCol = vec3(1.00, 0.62, 0.24);
+    if (uFloodExtinguished.x < 0.5) {
+      vec2 dBunk = xz - vec2(-61.5, -37.2);
+      float r2B = dot(dBunk, dBunk);
+      if (r2B < 1024.0) {
+        floodBounce += sodiumCol * (1.0 / (1.0 + r2B * 0.0068)) * (1.0 - smoothstep(14.0, 32.0, sqrt(r2B))) * 0.72;
+      }
+    }
+    if (uFloodExtinguished.y < 0.5) {
+      vec2 dRad = xz - vec2(74.0, -36.0);
+      float r2R = dot(dRad, dRad);
+      if (r2R < 784.0) {
+        floodBounce += sodiumCol * (1.0 / (1.0 + r2R * 0.0085)) * (1.0 - smoothstep(11.0, 28.0, sqrt(r2R))) * 0.62;
+      }
+    }
+    if (uFloodExtinguished.z < 0.5) {
+      vec2 dFuel = xz - vec2(26.0, -32.0);
+      float r2F = dot(dFuel, dFuel);
+      if (r2F < 576.0) {
+        floodBounce += vec3(1.00, 0.44, 0.16) * (1.0 / (1.0 + r2F * 0.0105)) * (1.0 - smoothstep(9.0, 24.0, sqrt(r2F))) * 0.48;
+      }
+    }
+    floodBounce *= floodMood * (0.45 + 0.55 * clamp(n.y, 0.0, 1.0));
+  }
+
+  vec3 lit = albedo * (ambientCol + sunCol * nlSun * mix(0.94, 0.58, nightF) + burnPoolBounce + floodBounce)
+           + sunCol * vec3(0.88, 0.96, 1.08) * sunSpec * nlSun * (0.14 + 0.65 * wetness + 0.55 * nukeGlassBlend) * mix(1.0, 0.55, nightF);
 
   if (uLightningFlash > 0.001) {
     lit += albedo * vec3(0.32, 0.42, 0.62) * uLightningFlash * (0.35 + 0.65 * clamp(n.y, 0.0, 1.0));
@@ -1211,18 +1355,21 @@ void main() {
     if (puddleMask >= 0.05 || nukeGlassBlend >= 0.05) {
       vec3 reflDir = reflect(-eye, n);
       reflDir.y = max(reflDir.y, 0.015);
-      vec3 skyRefl = evalStormSkyUnified(
+      vec3 skyRefl = evalTerrainMoodSky(
         reflDir, uTime, sunL, blastSkyDir, uBlastColor, uBlastIntensity,
-        uSkyHorizon, uSkyZenith, uCloudCover, uStormFactor, uWindXZ, uLightningFlash
+        effSkyHorizon, uSkyZenith, uCloudCover, uStormFactor, uWindXZ, uLightningFlash,
+        duskF, nightF
       );
       lit += skyRefl * wetF * 0.58;
     } else {
-      vec3 fastHoriz = dot(uSkyHorizon, uSkyHorizon) > 1e-4 ? uSkyHorizon : vec3(0.048, 0.064, 0.086);
+      vec3 fastHoriz = dot(effSkyHorizon, effSkyHorizon) > 1e-4 ? effSkyHorizon : vec3(0.048, 0.064, 0.086);
+      fastHoriz = mix(fastHoriz, min(fastHoriz, vec3(0.024, 0.036, 0.062)), nightF);
       lit += mix(ambSkyCol, fastHoriz, 0.55) * wetF * 0.58;
     }
   }
 
   // Dynamic blast fireball illumination with EXACT 3D OBB radial shadow & windward wall-apron bounce!
+  float blastGroundEnergy = 0.0;
   if (uBlastIntensity > 0.001) {
     vec3 toBlast = bCore - vWorldPos;
     float d2 = dot(toBlast, toBlast);
@@ -1235,9 +1382,11 @@ void main() {
     float bSpec = terrainGGX(max(dot(n, bH), 0.0), max(roughness, 0.07)) * terrainFresnel(max(dot(eye, bH), 0.0), 0.04);
     // Crisp radial dark shadow behind concrete wall/containers/bunker + warm windward bounce!
     float blastVis = mix(1.0, 0.06, blastOcc.x) + blastOcc.y * 0.78;
+    float moodBlastGain = 1.0 + 0.34 * nightF + 0.12 * duskF;
+    blastGroundEnergy = atten * uBlastIntensity * blastVis * moodBlastGain;
     vec3 blastContrib = (albedo * uBlastColor * nlBlast * 1.18
                        + uBlastColor * bSpec * nlBlast * (0.10 + 0.75 * wetness + 0.60 * nukeGlassBlend))
-                      * atten * uBlastIntensity * 0.90 * blastVis;
+                      * blastGroundEnergy * 0.90;
     lit += blastContrib;
   }
 
@@ -1264,11 +1413,22 @@ void main() {
   // Persistent Incendiary ground thermite burn pools
   lit += burnPoolGlow;
 
-  // Sunlit Mach-stem dust sheen (diffracted around walls & boosted on windward faces)
-  lit += vec3(0.24, 0.19, 0.14) * clamp(machDustGlow, 0.0, 1.40) * (0.28 + 0.72 * nlSun) * (1.0 - wetness * 0.65);
+  // Volumetric sweeping Mach shock-dust skirt forward/rim scattering (lit by sun, Dusk gold,
+  // Night moonlight, AND fiery fireball glow so it stays vivid in Day/Dusk/Night without ever faking daylight at Night!)
+  if (machDustVeil > 0.002 || machDustLip > 0.002) {
+    float sunForward = pow(clamp(dot(-eye, sunL), 0.0, 1.0), 3.0);
+    vec3 dustBaseCol = vec3(0.42, 0.32, 0.21);
+    vec3 dustIllum = ambSkyCol * 1.05 + sunCol * (0.28 + 0.72 * nlSun + 0.65 * sunForward * (1.0 + 0.85 * duskF));
+    dustIllum += uBlastColor * blastGroundEnergy * 0.95 + floodBounce * 0.75;
+    vec3 dustScatter = dustBaseCol * dustIllum * (machDustVeil * 0.55 + machDustLip * 0.48);
+    // Crisp sunlit/firelit leading shock-lip rim
+    vec3 lipCol = mix(vec3(0.56, 0.44, 0.30), vec3(0.76, 0.48, 0.24), duskF);
+    lipCol = mix(lipCol, vec3(0.24, 0.30, 0.42), nightF * 0.65);
+    lit += dustScatter + lipCol * dustIllum * machDustLip * 0.28;
+  }
 
   // Seamless high-altitude Land atmospheric horizon haze (matches SKY_FS horizon color at all
-  // elevations including camY = 265..290 m — ZERO visible slab edge & ZERO dark nadir ring!)
+  // elevations including camY = 265..290 m — ZERO visible slab edge & ZERO daylight fog at Night!)
   float distXZ = length(xz - uEye.xz);
   float rainMix = clamp((uMarineAerosol - 30e-6) / 240e-6, 0.0, 1.0);
   float scaleH = mix(200.0, 420.0, rainMix);
@@ -1287,13 +1447,16 @@ void main() {
   // smoothly converging to exact -eye ray only at the true 5,000+ m horizon where -eye.y ~= 0!
   vec3 horizRay = normalize(vec3(-eye.x, min(0.0, -eye.y * 0.14), -eye.z));
   vec3 fogDir = normalize(mix(horizRay, -eye, smoothstep(3400.0, 5400.0, distXZ)));
-  vec3 fogCol = evalStormSkyUnified(
+  vec3 fogCol = evalTerrainMoodSky(
     fogDir, uTime, sunL, blastSkyDir, uBlastColor, uBlastIntensity,
-    uSkyHorizon, uSkyZenith, uCloudCover, uStormFactor, uWindXZ, uLightningFlash
+    effSkyHorizon, uSkyZenith, uCloudCover, uStormFactor, uWindXZ, uLightningFlash,
+    duskF, nightF
   );
-  // Subtle warm arid desert scattering tint inside 240..1,200 m mist that fades into pure SKY_FS horizon
-  vec3 desertMistTint = mix(fogCol, mix(fogCol, vec3(0.20, 0.17, 0.14) * mix(1.0, 0.55, uStormFactor), 0.22),
-                            innerDesertMist * (1.0 - midSkirtHaze));
+  // Mood-matched desert scattering mist (warm sand in Day, burnt copper in Dusk, deep indigo at Night!)
+  vec3 moodMistBase = vec3(0.20, 0.17, 0.14) * mix(1.0, 0.55, uStormFactor);
+  moodMistBase = mix(moodMistBase, vec3(0.26, 0.13, 0.07) * mix(1.0, 0.55, uStormFactor), duskF);
+  moodMistBase = mix(moodMistBase, vec3(0.014, 0.022, 0.040), nightF);
+  vec3 desertMistTint = mix(fogCol, mix(fogCol, moodMistBase, 0.22), innerDesertMist * (1.0 - midSkirtHaze));
   lit = mix(lit, desertMistTint, fogFactor);
 
   fragColor = vec4(lit, 1.0);
@@ -1414,6 +1577,8 @@ uniform float uCamFar;
 uniform vec3 uSunDir;
 uniform vec3 uSunColor;
 uniform vec3 uAmbientSky;
+uniform float uNightFactor;
+uniform float uDuskFactor;
 uniform float uClusterMode; // 1.0 for Cluster submunitions -> 0.62x opacity + wider torn gaps
 
 float ejectaLinearZ(float rawD) {
@@ -1478,8 +1643,12 @@ void main() {
 
   vec3 n = normalize(gl_FrontFacing ? vNormal : -vNormal);
   vec3 sunL = normalize(dot(uSunDir, uSunDir) > 1e-4 ? uSunDir : vec3(0.68, 0.38, -0.62));
-  vec3 sunTint = dot(uSunColor, uSunColor) > 1e-4 ? uSunColor : vec3(0.92, 0.96, 1.00);
-  vec3 ambSky = dot(uAmbientSky, uAmbientSky) > 1e-4 ? uAmbientSky : vec3(0.14, 0.17, 0.21);
+  vec3 rawSunTint = dot(uSunColor, uSunColor) > 1e-4 ? uSunColor : vec3(0.92, 0.96, 1.00);
+  vec3 rawAmbSky = dot(uAmbientSky, uAmbientSky) > 1e-4 ? uAmbientSky : vec3(0.14, 0.17, 0.21);
+  float duskF = clamp(uDuskFactor, 0.0, 1.0);
+  float nightF = clamp(uNightFactor, 0.0, 1.0);
+  vec3 sunTint = mix(mix(rawSunTint, vec3(1.18, 0.58, 0.24), duskF * 0.62), vec3(0.16, 0.24, 0.42), nightF);
+  vec3 ambSky = mix(mix(rawAmbSky, vec3(0.18, 0.11, 0.11), duskF * 0.45), vec3(0.032, 0.048, 0.088), nightF);
 
   float sunWrap = 0.22 + 0.78 * clamp(dot(n, sunL) * 0.55 + 0.45, 0.0, 1.0);
   vec3 viewDir = normalize(cameraPosition - vWorldPos);
@@ -1491,7 +1660,7 @@ void main() {
   vec3 col = mix(rockDark, midLoam, smoothstep(0.05, 0.46, h * 0.65 + clodTex * 0.35));
   col = mix(col, tipMist, smoothstep(0.42, 0.95, h * 0.75 + nFine * 0.25));
   col *= (sunTint * sunWrap + ambSky * 0.55);
-  col += tipMist * sunTint * backLight * 0.42;
+  col += tipMist * sunTint * backLight * (0.42 + 0.45 * duskF);
 
   if (uHeat > 0.25 && h < 0.48) {
     float innerBoost = gl_FrontFacing ? 0.78 : 1.45;
@@ -1666,6 +1835,8 @@ out vec4 fragColor;
 uniform vec3 uSunDir;
 uniform vec3 uSunColor;
 uniform vec3 uAmbientSky;
+uniform float uNightFactor;
+uniform float uDuskFactor;
 uniform vec3 uBaseColor;
 uniform vec3 uEmberColor;
 uniform vec3 uBlastPos;
@@ -1723,8 +1894,12 @@ void main() {
   }
 
   vec3 sunL = normalize(dot(uSunDir, uSunDir) > 1e-4 ? uSunDir : vec3(0.68, 0.38, -0.62));
-  vec3 sunTint = dot(uSunColor, uSunColor) > 1e-4 ? uSunColor : vec3(0.76, 0.84, 0.92);
-  vec3 ambSky = dot(uAmbientSky, uAmbientSky) > 1e-4 ? uAmbientSky : vec3(0.145, 0.172, 0.210);
+  vec3 rawSunTint = dot(uSunColor, uSunColor) > 1e-4 ? uSunColor : vec3(0.76, 0.84, 0.92);
+  vec3 rawAmbSky = dot(uAmbientSky, uAmbientSky) > 1e-4 ? uAmbientSky : vec3(0.145, 0.172, 0.210);
+  float duskF = clamp(uDuskFactor, 0.0, 1.0);
+  float nightF = clamp(uNightFactor, 0.0, 1.0);
+  vec3 sunTint = mix(mix(rawSunTint, vec3(1.16, 0.56, 0.24), duskF * 0.60), vec3(0.16, 0.24, 0.42), nightF);
+  vec3 ambSky = mix(mix(rawAmbSky, vec3(0.16, 0.11, 0.11), duskF * 0.45), vec3(0.030, 0.046, 0.084), nightF);
 
   vec3 viewDir = normalize(cameraPosition - vWorldPos);
   float nlSun = max(dot(n, sunL), 0.0);
@@ -1733,7 +1908,7 @@ void main() {
   float facetSpec = pow(nh, 18.0) * nlSun * smoothstep(0.45, 0.85, g2) * 0.20;
 
   vec3 skyBounce = ambSky * (0.48 + 0.52 * clamp(n.y, 0.0, 1.0));
-  vec3 groundBounce = vec3(0.135, 0.104, 0.072) * (1.0 - clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
+  vec3 groundBounce = mix(vec3(0.135, 0.104, 0.072), vec3(0.014, 0.020, 0.036), nightF) * (1.0 - clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
   vec3 col = albedo * (skyBounce + groundBounce + sunTint * nlSun)
            + sunTint * vec3(0.85, 0.92, 1.02) * facetSpec;
 
@@ -1849,6 +2024,8 @@ uniform float uSurface;
 uniform vec3 uSunDir;
 uniform vec3 uSunColor;
 uniform vec3 uAmbientSky;
+uniform float uNightFactor;
+uniform float uDuskFactor;
 uniform vec3 uBlastPos;
 uniform vec3 uBlastColor;
 uniform float uBlastIntensity;
@@ -1926,8 +2103,12 @@ void main() {
   if (alpha <= 0.002) discard;
 
   vec3 sunL = normalize(dot(uSunDir, uSunDir) > 1e-4 ? uSunDir : vec3(0.68, 0.38, -0.62));
-  vec3 sunTint = dot(uSunColor, uSunColor) > 1e-4 ? uSunColor : vec3(0.92, 0.96, 1.00);
-  vec3 ambSky = dot(uAmbientSky, uAmbientSky) > 1e-4 ? uAmbientSky : vec3(0.14, 0.17, 0.22);
+  vec3 rawSunTint = dot(uSunColor, uSunColor) > 1e-4 ? uSunColor : vec3(0.92, 0.96, 1.00);
+  vec3 rawAmbSky = dot(uAmbientSky, uAmbientSky) > 1e-4 ? uAmbientSky : vec3(0.14, 0.17, 0.22);
+  float duskF = clamp(uDuskFactor, 0.0, 1.0);
+  float nightF = clamp(uNightFactor, 0.0, 1.0);
+  vec3 sunTint = mix(mix(rawSunTint, vec3(1.18, 0.58, 0.24), duskF * 0.62), vec3(0.18, 0.26, 0.44), nightF);
+  vec3 ambSky = mix(mix(rawAmbSky, vec3(0.16, 0.11, 0.12), duskF * 0.45), vec3(0.032, 0.048, 0.086), nightF);
 
   // Spherical billboard normal approximation for sunlit top / shadowed underside
   float nz = sqrt(max(0.0, 1.0 - min(r * r, 0.98)));
@@ -1936,13 +2117,15 @@ void main() {
 
   vec3 baseShadow = onSea ? vec3(0.12, 0.16, 0.21) : vec3(0.095, 0.072, 0.052);
   vec3 baseLit    = onSea ? vec3(0.62, 0.72, 0.80) : vec3(0.42, 0.32, 0.22);
+  baseShadow = mix(baseShadow, baseShadow * vec3(0.24, 0.32, 0.52), nightF * 0.85);
+  baseLit = mix(baseLit, baseLit * vec3(0.28, 0.36, 0.54), nightF * 0.78);
   vec3 col = mix(baseShadow * (0.6 + ambSky * 2.5), baseLit * sunTint, sunLit);
 
   if (uBlastIntensity > 0.001) {
     vec3 toB = uBlastPos - vWorldPos;
     float d2 = dot(toB, toB);
     float atten = 1.0 / (1.0 + d2 * 0.00022);
-    col += uBlastColor * atten * uBlastIntensity * 0.55;
+    col += uBlastColor * atten * uBlastIntensity * (0.55 + 0.25 * nightF);
   }
 
   fragColor = vec4(col, alpha);
@@ -2023,7 +2206,10 @@ uniform vec3 uSunDir;
 uniform vec3 uSunColor;
 uniform vec3 uAmbientSky;
 uniform vec3 uSkyHorizon;
+uniform vec3 uHorizonCol;
 uniform vec3 uSkyZenith;
+uniform float uNightFactor;
+uniform float uDuskFactor;
 uniform float uCloudCover;
 uniform float uStormFactor;
 uniform vec2 uWindXZ;
@@ -2132,9 +2318,15 @@ void main() {
   albedo *= mix(1.0, 0.56, wetness * 0.72);
   float rough = mix(0.86, 0.30, wetness * 0.72);
 
+  float duskF = clamp(uDuskFactor, 0.0, 1.0);
+  float nightF = clamp(uNightFactor, 0.0, 1.0);
+  vec3 effSkyHorizon = dot(uHorizonCol, uHorizonCol) > 1e-5 ? uHorizonCol : uSkyHorizon;
   vec3 sunL = normalize(dot(uSunDir, uSunDir) > 1e-4 ? uSunDir : vec3(0.68, 0.38, -0.62));
-  vec3 sunCol = dot(uSunColor, uSunColor) > 1e-4 ? uSunColor : mix(vec3(0.66, 0.76, 0.86), vec3(0.28, 0.34, 0.42), uStormFactor);
-  vec3 ambSkyCol = dot(uAmbientSky, uAmbientSky) > 1e-4 ? uAmbientSky : mix(vec3(0.118, 0.152, 0.198), vec3(0.068, 0.088, 0.116), uStormFactor);
+  vec3 baseSunCol = dot(uSunColor, uSunColor) > 1e-4 ? uSunColor : mix(vec3(0.66, 0.76, 0.86), vec3(0.28, 0.34, 0.42), uStormFactor);
+  vec3 baseAmbSky = dot(uAmbientSky, uAmbientSky) > 1e-4 ? uAmbientSky : mix(vec3(0.118, 0.152, 0.198), vec3(0.068, 0.088, 0.116), uStormFactor);
+  vec3 sunCol = mix(mix(baseSunCol, vec3(1.16, 0.56, 0.24), duskF * 0.62), vec3(0.16, 0.24, 0.42), nightF);
+  vec3 ambSkyCol = mix(mix(baseAmbSky, vec3(0.16, 0.11, 0.12), duskF * 0.45), max(baseAmbSky * 0.42, vec3(0.028, 0.044, 0.082)), nightF);
+  vec3 ambFloor = mix(mix(vec3(0.025, 0.022, 0.018), vec3(0.022, 0.016, 0.018), duskF), vec3(0.009, 0.014, 0.026), nightF);
 
   float nlSun = max(dot(n, sunL), 0.0);
   vec3 sunH = normalize(eye + sunL);
@@ -2143,8 +2335,8 @@ void main() {
   float spec = pow(nh, specExp) * nlSun * mix(0.08, 0.45, wetness);
 
   float hemi = 0.38 + 0.62 * clamp(n.y, 0.0, 1.0);
-  vec3 ambient = mix(vec3(0.025, 0.022, 0.018), ambSkyCol, hemi) * contactAO;
-  vec3 lit = albedo * (ambient + sunCol * nlSun * 0.92 * contactAO) + sunCol * spec;
+  vec3 ambient = mix(ambFloor, ambSkyCol, hemi) * contactAO;
+  vec3 lit = albedo * (ambient + sunCol * nlSun * mix(0.92, 0.56, nightF) * contactAO) + sunCol * spec * mix(1.0, 0.58, nightF);
 
   if (uBlastIntensity > 0.001) {
     vec3 bCore = uBlastPos + vec3(0.0, max(8.0, uBlastRadius * 0.38), 0.0);
@@ -2156,10 +2348,10 @@ void main() {
     float nlB = clamp(dot(n, bL) * 0.88 + 0.12, 0.0, 1.0);
     float bShadow = evalBoulderBlastShadow(vWorldPos + n * 0.25, bCore);
     float bVis = mix(1.0, 0.08, bShadow);
-    lit += albedo * uBlastColor * nlB * atten * uBlastIntensity * 0.92 * bVis;
+    lit += albedo * uBlastColor * nlB * atten * uBlastIntensity * 0.92 * bVis * (1.0 + 0.34 * nightF + 0.12 * duskF);
   }
 
-  // Seamless horizon fog + outer skirt blend matching TERRAIN_PRO_FS
+  // Seamless horizon fog + outer skirt blend matching TERRAIN_PRO_FS (mood-aware Day/Dusk/Night!)
   vec3 blastSkyDir = normalize(vec3(uBlastPos.x - uEye.x, max(28.0, uBlastPos.y + 42.0 - uEye.y), uBlastPos.z - uEye.z));
   float rainMix = clamp((uMarineAerosol - 30e-6) / 240e-6, 0.0, 1.0);
   float scaleH = mix(200.0, 420.0, rainMix);
@@ -2169,9 +2361,10 @@ void main() {
   float fogFactor = 1.0 - exp(-pow(max(dist * effFogDens, 0.0), 1.24));
   float edgeFade = smoothstep(300.0, 445.0, length(vWorldPos.xz));
   vec3 fogDir = normalize(mix(vec3(-eye.x, 0.0, -eye.z), -eye, edgeFade));
-  vec3 fogCol = evalStormSkyUnified(
+  vec3 fogCol = evalTerrainMoodSky(
     fogDir, uTime, sunL, blastSkyDir, uBlastColor, uBlastIntensity,
-    uSkyHorizon, uSkyZenith, uCloudCover, uStormFactor, uWindXZ, uLightningFlash
+    effSkyHorizon, uSkyZenith, uCloudCover, uStormFactor, uWindXZ, uLightningFlash,
+    duskF, nightF
   );
   lit = mix(lit, fogCol, clamp(max(fogFactor, edgeFade), 0.0, 1.0));
 

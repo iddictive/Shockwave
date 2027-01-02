@@ -146,18 +146,60 @@ float ozNubisMultiScatterFast(float tau, float localDens, vec3 ozPhase) {
   return clamp(accum * 0.52 * mix(0.60, 1.18, beerPowder), 0.03, 1.65);
 }
 
-// Physically inspired blackbody ramp: dark soot crimson -> fiery orange -> molten amber -> blazing white-gold HDR
+// Physically inspired blackbody ramp: dark soot crimson -> fiery orange -> molten amber -> blazing white-gold HDR -> boiling plasma veins
 vec3 blackbodyRamp(float temp) {
-  float t = clamp(temp, 0.0, 2.3);
+  float t = clamp(temp, 0.0, 2.85);
   vec3 darkCrimson = vec3(1.18, 0.055, 0.004);
   vec3 fieryOrange = vec3(3.55, 0.70, 0.026);
   vec3 moltenAmber = vec3(5.15, 2.02, 0.25);
   vec3 whiteGold   = vec3(7.45, 5.35, 2.75);
+  vec3 plasmaVein  = vec3(11.4, 9.65, 6.85);
 
   vec3 col = mix(darkCrimson, fieryOrange, smoothstep(0.08, 0.46, t));
   col = mix(col, moltenAmber, smoothstep(0.42, 0.92, t));
   col = mix(col, whiteGold, smoothstep(0.88, 1.65, t));
+  col = mix(col, plasmaVein, smoothstep(1.62, 2.50, t));
   return col;
+}
+
+// Early t = 0..1.8 s boiling cellular Voronoi/Worley convection cracks ("rope-trick" cooling plasma crust
+// laced with incandescent white-gold molten veins) using already-fetched 3D Worley channels (0 extra taps!).
+float applyBoilingPlasmaFissures(
+  float baseTemp, float age, float endAge,
+  float n0Edge, float n1Edge, float n0Smooth, float depthInside, float coreGate
+) {
+  if (age >= endAge || coreGate <= 0.005) return baseTemp;
+  float boilEnv = smoothstep(0.012, 0.085, age) * (1.0 - smoothstep(endAge * 0.56, endAge, age));
+  if (boilEnv <= 0.001) return baseTemp;
+
+  // Worley A channel = (d2 - d1) * 1.45 -> near 0 right along cellular Voronoi convection cracks!
+  float primaryVein = 1.0 - smoothstep(0.04, 0.23, n0Edge);
+  float fineVein = 1.0 - smoothstep(0.06, 0.26, n1Edge);
+  float veinSignal = clamp(primaryVein * 0.88 + fineVein * 0.46, 0.0, 1.25);
+
+  // Dark-cooling cellular crust patches between incandescent cracks (strongest on outer photosphere!)
+  float crustCell = smoothstep(0.24, 0.54, n0Edge)
+                  * smoothstep(0.20, 0.72, n0Smooth * 0.62 + (1.0 - depthInside) * 0.38);
+  float crustCool = mix(1.0, 0.34, boilEnv * crustCell * 0.82);
+
+  float moltenBoost = veinSignal * boilEnv * coreGate * (0.95 + 0.90 * depthInside);
+  return max(0.0, baseTemp * crustCool + moltenBoost);
+}
+
+// Subtle vertical Mach-stem luminous compression collar hugging ground/sea (y < 0.35 * radius)
+// where reflected and incident blast waves fuse at the foot of early surface fireballs.
+float evalMachStemCollar(
+  float yNorm, float radial, float rMach, float age, float endAge, float ridgeVal, float stepHint
+) {
+  if (age >= endAge || yNorm < -0.02 || yNorm > 0.36) return 0.0;
+  float ageEnv = smoothstep(0.022, 0.105, age) * (1.0 - smoothstep(endAge * 0.54, endAge, age));
+  if (ageEnv <= 0.001) return 0.0;
+
+  float yBand = smoothstep(-0.015, 0.042, yNorm) * (1.0 - smoothstep(0.23, 0.35, yNorm));
+  float wallSigma = max(0.052, stepHint * 1.12);
+  float wall = exp(-sq((radial - rMach) / wallSigma));
+  float ridgeMod = 0.76 + 0.24 * smoothstep(0.18, 0.82, ridgeVal);
+  return wall * yBand * ageEnv * ridgeMod;
 }
 
 vec3 unprojectWorld(vec2 uv, float depthVal, mat4 invVP) {
@@ -470,11 +512,12 @@ float nuclearClimbHeight(float safeAge, float variantZ) {
   return 0.24 + (0.92 + variantZ * 0.10) * pow(max(safeAge, 0.001), 0.62) / (1.0 + 0.12 * safeAge);
 }
 
-// Returns vec4(density, thermalTemp, condMask, billowVal)
+// Returns vec4(density, thermalTemp, condMask, billowVal) + outMachCollar
 vec4 nuclearField(
   vec3 q, float age, vec4 variant, float surface, vec2 windNorm,
-  float craterNorm, float humidity, float stepHint, float curlBoost
+  float craterNorm, float humidity, float stepHint, float curlBoost, out float outMachCollar
 ) {
+  outMachCollar = 0.0;
   vec3 contactPt = q;
   float safeAge = max(age, 0.001);
   bool isAir = surface > 1.5;
@@ -613,8 +656,10 @@ vec4 nuclearField(
                 * smoothstep(0.14, 0.27, radial) * (1.0 - smoothstep(0.40, 0.60, radial)) * collarFade * cGain * azBreak2;
   }
 
+  float machR = 0.26 + growth * 0.56 + 0.12 * safeAge;
+  bool nearMachBand = !isAir && safeAge < 1.80 && qs.y > -0.03 && qs.y < 0.36 && abs(radial - machR) < 0.22;
   float maxMargin = 0.52 + stepHint * 1.65;
-  if (cloud > maxMargin && surgeDist > 0.54 && apronDist > 0.54 && wBand < 0.02 && max(collarBand1, collarBand2) < 0.02) {
+  if (cloud > maxMargin && surgeDist > 0.54 && apronDist > 0.54 && wBand < 0.02 && max(collarBand1, collarBand2) < 0.02 && !nearMachBand) {
     return vec4(0.0);
   }
 
@@ -691,6 +736,12 @@ vec4 nuclearField(
     float rawSkirt = skirtMask * skirtGain * (0.46 + 0.60 * billow) * smoothstep(0.22, 0.72, wispField);
     float skirtDens = applyOrganicSmokeErosion(rawSkirt, skirtGain, clamp(breakup * 1.25, 0.0, 1.0), 0.12, slowBreakup, wispField);
     density = max(density, skirtDens);
+
+    if (safeAge < 1.80) {
+      float machVal = evalMachStemCollar(qs.y, radial, machR, safeAge, 1.75, ridge, stepHint) * floorMask;
+      outMachCollar = machVal;
+      density = max(density, machVal * (isWater ? 0.68 : 0.58));
+    }
   }
   density = max(density, condDens);
 
@@ -722,6 +773,9 @@ vec4 nuclearField(
   float fireMask = heatGeom * notSkirt * notCond * (1.0 - outerRimCool * 0.85)
                  * (0.12 + 1.10 * innerCrevice + 0.34 * depthInside);
   float temp = fireMask * (2.55 * exp(-safeAge * 0.30) + 0.45 * exp(-safeAge * 0.10)) * (1.0 - breakup * 0.85);
+  // Early t = 0..1.85 s boiling cellular Voronoi photosphere fissures ("rope-trick" cooling crust + molten veins)
+  float plasmaGate = heatGeom * notSkirt * notCond * (1.0 - outerRimCool * 0.55);
+  temp = applyBoilingPlasmaFissures(temp, safeAge, 1.85, n0.a, n1.a, n0.r, depthInside, plasmaGate);
   return vec4(density, temp, condMask, billow);
 }
 
@@ -917,8 +971,9 @@ void main() {
         }
       }
 
+      float machCollar = 0.0;
       vec4 field = nuclearField(
-        pEval, uAge, variant, uSurface, windNorm, craterNorm, humidity, fineStep, obsCurl
+        pEval, uAge, variant, uSurface, windNorm, craterNorm, humidity, fineStep, obsCurl, machCollar
       );
       vec3 dLoN = p - boxLo;
       vec3 dHiN = boxHi - p;
@@ -1016,6 +1071,12 @@ void main() {
       vec3 emission = vec3(0.0);
       if (thermalTemp > 0.14) {
         emission = blackbodyRamp(thermalTemp) * smoothstep(0.14, 1.05, thermalTemp) * 1.04;
+      }
+      if (machCollar > 0.005) {
+        vec3 machCol = isWater
+          ? mix(vec3(1.15, 1.38, 1.58), vec3(1.95, 1.55, 1.05), exp(-safeAge * 1.4)) * 0.82
+          : vec3(1.75, 1.34, 0.86) * 0.86;
+        emission += machCol * machCollar * wallFadeN * obsSolid;
       }
 
       vec3 sampleRad = sootCol + internalFireLight + emission;
@@ -1189,12 +1250,13 @@ float impactCoarseDist(
 
 // Evaluates buoyant 5-lobe toroidal vortex plume at world-normalized point pWorld.
 // fastCluster = true uses 2 RGBA 3D fetches instead of 3 (massive GPU win for 9-plume Cluster!).
-// Returns vec4(density, thermalTemp, dustMix, coreBounceFactor)
+// Returns vec4(density, thermalTemp, dustMix, coreBounceFactor) + outMachCollar
 vec4 evalImpactPlumeField(
   vec3 pWorld, PlumeParams pr,
   bool isCluster, bool isInc, bool isThermo, bool land, bool water, bool air,
-  vec2 wVel, float craterNorm, float stepHint, float curlBoost, bool fastCluster
+  vec2 wVel, float craterNorm, float stepHint, float curlBoost, bool fastCluster, out float outMachCollar
 ) {
+  outMachCollar = 0.0;
   vec3 p = pWorld - pr.origin;
   float invS = 1.0 / pr.scale;
   float a = pr.age;
@@ -1290,9 +1352,13 @@ vec4 evalImpactPlumeField(
     }
   }
 
+  bool isPlasmaBoil = !isCluster && !isInc;
+  float machR = pr.spread * (0.68 + 0.24 * pr.open);
+  float machEnd = isThermo ? 1.35 : 0.95;
+  bool nearMachBand = !air && isPlasmaBoil && a < machEnd && qRot.y > -0.03 && qRot.y < 0.36 && abs(radial - machR) < 0.20;
   float edgeW = max(mix(0.078, 0.145, saturate(a * 0.16)) * pr.scale, min(stepHint * 1.15, 0.135 * pr.scale));
   float sdfMargin = (0.42 * pr.scale) + edgeW * 1.4;
-  if (sdf > sdfMargin && dSkirt > 0.54 && apronD > 0.54) {
+  if (sdf > sdfMargin && dSkirt > 0.54 && apronD > 0.54 && !nearMachBand) {
     return vec4(0.0);
   }
 
@@ -1318,6 +1384,7 @@ vec4 evalImpactPlumeField(
   float billow;
   float ridge;
   float fineCurl;
+  float n1Edge = n0.a;
   if (fastCluster) {
     // 2-tap mode for 9-plume Cluster salvo (saves 33% texture bandwidth with crisp Worley billows!)
     billow = n0.g * 0.78 + n0.b * 0.22;
@@ -1328,6 +1395,7 @@ vec4 evalImpactPlumeField(
     billow = n0.g * 0.60 + n1.g * 0.28 + n1.b * 0.12;
     ridge = n0.a * 0.60 + n1.a * 0.40;
     fineCurl = n1.b;
+    n1Edge = n1.a;
   }
   float turb = (billow - 0.46) * 0.56 + (ridge - 0.48) * 0.24;
 
@@ -1378,6 +1446,12 @@ vec4 evalImpactPlumeField(
   float skDens = applyOrganicSmokeErosion(rawSkirt, skirtGain, clamp(pr.breakup * 1.25, 0.0, 1.0), 0.12, slowBreakup, wispField);
   float dens = max(mainDens, skDens);
 
+  if (!air && isPlasmaBoil && a < machEnd) {
+    float machVal = evalMachStemCollar(qRot.y, radial, machR, a, machEnd, ridge, stepHint) * floorMask;
+    outMachCollar = machVal;
+    dens = max(dens, machVal * (water ? 0.62 : 0.56));
+  }
+
   if (dens < 0.002) return vec4(0.0);
 
   float depthInside = clamp(-sdfWarped / max(pr.spread * 0.45, 0.08), 0.0, 1.0);
@@ -1396,6 +1470,13 @@ vec4 evalImpactPlumeField(
   float aerosolSuppress = 1.0 - pr.aerosolFlash * 0.88;
   sootTemp *= pr.lightLife * aerosolSuppress * (isThermo ? 2.45 : isInc ? 2.08 : 1.92)
             * (1.0 - 0.58 * ringSootBias) * (1.0 - dustSuppress);
+
+  // Early t = 0..1.8 s boiling cellular Voronoi photosphere fissures on Thermobaric & HE fireballs
+  if (isPlasmaBoil) {
+    float boilEnd = isThermo ? 1.82 : 1.15;
+    float plasmaGate = coreHeat * pr.lightLife * aerosolSuppress * (1.0 - 0.45 * ringSootBias) * (1.0 - dustSuppress);
+    sootTemp = applyBoilingPlasmaFissures(sootTemp, a, boilEnd, n0.a, n1Edge, n0.r, depthInside, plasmaGate);
+  }
 
   float dustMix = air ? 0.0 : clamp(skirtMask * (land ? 1.12 : 0.90), 0.0, 1.0);
   float coreBounce = coreHeat * crevice * pr.lightLife * aerosolSuppress * (1.0 - dustSuppress * 0.82);
@@ -2251,9 +2332,10 @@ void main() {
       for (int k = 0; k < 9; ++k) {
         if (k >= hitCount) break;
         if (length(pEval - rayPlumes[k].boundCenter) > rayPlumes[k].boundR) continue;
+        float dummyMach = 0.0;
         vec4 s = evalImpactPlumeField(
           pEval, rayPlumes[k], true, false, false, land, water, air, wVel,
-          rayCraterNorm[k], fineStep, obsCurl, true
+          rayCraterNorm[k], fineStep, obsCurl, true, dummyMach
         );
         if (s.x > 0.002) {
           totalDens += s.x;
@@ -2384,8 +2466,9 @@ void main() {
       }
     }
 
+    float machCollar = 0.0;
     vec4 s = evalImpactPlumeField(
-      pEval, pr, isCluster, isInc, isThermo, land, water, air, wVel, craterNorm, stepLen, obsCurl, false
+      pEval, pr, isCluster, isInc, isThermo, land, water, air, wVel, craterNorm, stepLen, obsCurl, false, machCollar
     );
 
     vec3 dLoM = p - boxLo;
@@ -2423,6 +2506,12 @@ void main() {
       float bounceGain = isThermo ? 1.85 : isInc ? 1.55 : 1.20;
       vec3 innerBounce = palBounce * coreBounce * bounceGain;
       vec3 emission = sootTemp > 0.12 ? blackbodyRamp(sootTemp) * smoothstep(0.12, 0.96, sootTemp) * 1.24 : vec3(0.0);
+      if (machCollar > 0.005) {
+        vec3 machCol = water
+          ? mix(vec3(1.10, 1.34, 1.54), vec3(1.85, 1.48, 0.98), exp(-uAge * 1.6)) * 0.78
+          : vec3(1.70, 1.28, 0.80) * 0.82;
+        emission += machCol * machCollar * wallFadeM * obsSolid;
+      }
 
       float depthFade = smoothstep(0.0, max(segLen * 1.5, 0.025), stopNorm - (t + segLen * 0.5));
       float alpha = (1.0 - exp(-dens * segLen)) * depthFade;

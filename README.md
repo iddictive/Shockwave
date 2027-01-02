@@ -9,8 +9,9 @@
   </picture>
   <p>Header-only C++20 blast physics, 3D spatial diffraction, ocean wave trains, and Metal & WebGL2 volumetric shaders.</p>
   <p>
-    <a href="https://iddictive.github.io/Shockwave/"><strong>Live 3D Sandbox</strong></a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="https://www.youtube.com/watch?v=E1qjK5J9izE">4K Film</a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="#quick-start">Quick Start</a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="#reference">Reference</a>
+    <a href="https://iddictive.github.io/Shockwave/"><strong>Live 3D Sandbox</strong></a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="https://www.youtube.com/watch?v=E1qjK5J9izE">4K Film</a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="#quick-start">Quick Start</a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="#reference">Reference</a>&nbsp;&nbsp;·&nbsp;&nbsp;<a href="#license">License</a>
   </p>
+  <p><sub>License: <a href="LICENSE">PolyForm Noncommercial 1.0.0</a> + <a href="COMMERCIAL_LICENSE.md">Commercial</a></sub></p>
 </div>
 
 <p align="center">
@@ -25,7 +26,7 @@
 
 Drive CPU blast physics, 3D OBB spatial diffraction, ocean wave heave, and GPU volumetric raymarchers from one zero-dependency C++20 header.
 
-- **Shared C++20 physics & 3D OBB diffraction:** Calibrated yield scaling across 6 warheads × 3 surfaces (`Sea`, `Land`, `Midair`), C∞ ridges, C1 `tanh`-saturated craters, and exact 3D OBB windward Mach reflection & Huygens wrap (`evaluateObstacleDiffraction`, `evaluateSeaWaveDiffraction`) live in `<shockwave/shockwave.hpp>`.
+- **Shared C++20 physics & 3D OBB diffraction:** Calibrated yield scaling across 6 warheads × 3 surfaces (`Sea`, `Land`, `Midair`), C∞ ridges, C1 `tanh`-saturated craters, exact 3D OBB windward Mach reflection & Huygens wrap (`evaluateObstacleDiffraction`, `evaluateSeaWaveDiffraction`), causal fuel-tank BLEVE cook-off (`evaluateBleveChainReaction`), and Friedlander kPa blast pressure sensors (`evaluatePressureSensor`) live in `<shockwave/shockwave.hpp>`.
 - **Volumetric plumes & optical shockwaves:** 64³ lattice raymarching with stratified anvil climb, non-synchronous convective smoke shredding, silver-white Wilson dome & twin stem collars, Cauchy `B > G > R` shock dispersion, and 3D OBB base-surge curl & solid exclusion.
 - **Natural 8-swell ocean & coastal cliffs:** `SeaNuclearWave`, `SeaImpactWaves`, and `sea::evaluateUnifiedSeaSurface` pair an 8-swell trochoidal Gerstner storm spectrum with exact blast heights, slopes, 5-point vessel buoyancy, `1.8×` cliff reflection, and leeward wave shadows.
 - **Apple Metal GPU renderer (zero AppKit):** Foundation + Metal Objective-C++ shaders (`phonk_ordnance_render.hpp`, `cluster_impact_render.hpp`) with OBB diffraction and smoke deflection, 0 compiler warnings, and `MTL_DEBUG_LAYER=1` validated GPU tests (`shockwave_metal_tests`).
@@ -37,7 +38,7 @@ Pair with **[Apogee](https://github.com/iddictive/Apogee)** for multi-phase miss
 
 ### Live 3D Sandbox
 
-Run an offline Three.js r188 5-pass Linear HDR, AgX Filmic, and Blue-Noise Bilateral WebGL2 sandbox at 60 FPS Retina 2× with live cross-repo **[Apogee](https://github.com/iddictive/Apogee)** inbound missile strikes across **Sea** (360° polar 8-swell GPU ocean, wet triplanar basalt cliff, DDG-51 hull spark ricochets & deck scorch), **Land** (cumulative Proving Range destructibility with breachable concrete blast baffle, observation bunker, shatterable ISO containers, and toppling radar mast), and **Midair** — featuring full-resolution Pass 3c true-3D `FocusedJet` volumetric torus + Mach-diamond plasma lances, non-synchronous convective smoke shredding, 36 weeping white-phosphorus incendiary streamers, a cinematic auto-camera director with acoustic recoil, EN/RU physical-keycode WASD free-flight + hotkeys, an Apple-Camera mobile darkroom UI, and 18 standalone + combined C++20 snippets in `{} C++`.
+Run an offline Three.js r188 5-pass Linear HDR, AgX Filmic, and Blue-Noise Bilateral WebGL2 sandbox at 60 FPS Retina 2× with live cross-repo **[Apogee](https://github.com/iddictive/Apogee)** inbound missile strikes across **Sea** (360° polar 8-swell GPU ocean, ballistic splash crowns & foam sheets, volumetric storm clouds & lightning, wet triplanar basalt cliff, DDG-51 hull spark ricochets & deck scorch), **Land** (cumulative Proving Range destructibility with breachable concrete blast baffle, observation bunker, shatterable ISO containers, toppling radar mast, secondary BLEVE fuel tank, armored turret-toss cook-off, and live kPa blast sensors), and **Midair** — featuring full-resolution Pass 3c true-3D `FocusedJet` volumetric torus + Mach-diamond plasma lances, non-synchronous convective smoke shredding, 36 weeping white-phosphorus incendiary streamers, speed-of-sound spatial WebAudio acoustics, FLIR / Schlieren / iris optical sensor modes, Day / Dusk / Night presets, a cinematic auto-camera director with acoustic recoil, EN/RU physical-keycode WASD free-flight + hotkeys, an Apple-Camera mobile darkroom UI, and 18 standalone + combined C++20 snippets in `{} C++`.
 
 <p align="center">
   <a href="https://iddictive.github.io/Shockwave/"><img src="docs/assets/preview-nuclear.png" alt="Nuclear Sea detonation with stratified cauliflower mushroom, vaulted Wilson dome, twin stem collars, cavitation crater, DDG-51 destroyer, and unified Darkroom HUD" width="49%"></a>
@@ -157,7 +158,7 @@ All portable simulation headers are included from `<shockwave/shockwave.hpp>` an
 | `include/shockwave/rain_field.hpp` | `shockwave::rain` | 8 interleaved coprime rain populations, wind drift, roof occlusion (`setRoofOcclusion`), and 336-byte `Draw` uniform |
 | `include/shockwave/atmosphere.hpp` | `shockwave::atmosphere` | Marine aerosol extinction, Rayleigh spectral transmission, first-order SH sky irradiance, and fog coupling |
 | `include/shockwave/sea_interaction.hpp` | `shockwave::sea` | Unified 8-swell trochoidal Gerstner storm spectrum, hull waterline foam & Kelvin V-wake, 5-point `sampleHullBuoyancy`, splash crowns, and `evaluateSeaWaveDiffraction` (`1.8×` cliff reflection & leeward wake) |
-| `include/shockwave/land_interaction.hpp` | `shockwave::land` / `shockwave` | C∞ smooth-ridge terrain heightfield, C1 `tanh`-saturated 16-slot `LandCraterField` with exact 2D gradients, `ObstacleObb` & `evaluateObstacleDiffraction` (windward Mach reflection & Huygens wrap), ejecta curtain, and ground Mach stem |
+| `include/shockwave/land_interaction.hpp` | `shockwave::land` / `shockwave` | C∞ smooth-ridge terrain heightfield, C1 `tanh`-saturated 16-slot `LandCraterField` with exact 2D gradients, `ObstacleObb` & `evaluateObstacleDiffraction` (windward Mach reflection & Huygens wrap), `evaluateBleveChainReaction`, `evaluatePressureSensor`, ejecta curtain, and ground Mach stem |
 | `include/shockwave/smoke_plume.hpp` | `shockwave::smoke` | Stratified nuclear mushroom crown geometry/raymarch contract (64³ lattice, dynamic bounds, 2-tap multi-scattering), non-synchronous smoke shredding, cluster smoke-flow metadata, and blackbody-to-soot cooling |
 | `include/shockwave/apogee_bridge.hpp` | `shockwave::apogee_bridge` | Opt-in C++20 bridge (`-DSHOCKWAVE_WITH_APOGEE=ON`) mapping `Apogee` terminal strikes & warheads directly into Shockwave blast, wave, crater, and 3D OBB diffraction solvers |
 | `include/shockwave/metal/` | Metal shaders | Zero-AppKit Foundation + Metal raymarchers (`phonk_ordnance_render.hpp`, `phonk_ordnance_shaders.hpp`, `cluster_impact_render.hpp`) with `PhonkObstacleBuffer` 3D OBB diffraction, smoke curl/exclusion, Cauchy `B > G > R` refraction, and `MTL_DEBUG_LAYER=1` validated `shockwave_metal_tests` |
@@ -168,7 +169,12 @@ All portable simulation headers are included from `<shockwave/shockwave.hpp>` an
 
 ### License
 
-Licensed under [PolyForm-Noncommercial-1.0.0 + Commercial](LICENSE) with [NOTICE](NOTICE). Include attribution in your credits or third-party notices when shipping this library:
+**License: [PolyForm Noncommercial 1.0.0](LICENSE) + [Commercial](COMMERCIAL_LICENSE.md)** (see [NOTICE](NOTICE)).
+
+- **Non-Commercial Use (Free):** Personal projects, academic/scientific research, evaluation, and non-commercial open-source use under [PolyForm Noncommercial License 1.0.0](LICENSE).
+- **Commercial Use (Paid License Required):** Commercial games, paid simulators, SaaS/web products, client work, studio tools, and enterprise deployments require a paid commercial license — see [COMMERCIAL_LICENSE.md](COMMERCIAL_LICENSE.md) or contact **Mikhail Drozdov (`iddictive`)** at [md@iddictive.us](mailto:md@iddictive.us) / [t.me/iddictive](https://t.me/iddictive).
+
+Include attribution in your credits or third-party notices when shipping this library:
 
 ```text
 Explosion VFX & blast wave module by iddictive

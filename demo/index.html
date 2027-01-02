@@ -6,7 +6,7 @@
   <title>Shockwave — Interactive 3D Blast &amp; Wave Sandbox</title>
   <link rel="icon" type="image/png" sizes="64x64" href="./favicon.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
-  <link rel="stylesheet" href="./style.css?v=21" />
+  <link rel="stylesheet" href="./style.css?v=23" />
   <script type="importmap">
     {
       "imports": {
@@ -114,6 +114,12 @@
             <span id="val-speed">1.0×</span>
             <input id="ctrl-speed" type="range" min="0.1" max="3.0" step="0.1" value="1.0" aria-label="Simulation speed" />
           </label>
+          <button id="audio-toggle-btn" class="icon-btn icon-only" type="button" aria-pressed="false" title="Sound: Off (M)" aria-label="Toggle sound">
+            <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+              <path d="M2.75 6.25H5.25L8.75 3.25V12.75L5.25 9.75H2.75V6.25Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" />
+              <path d="M11 6L14 10M14 6L11 10" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+            </svg>
+          </button>
           <button id="btn-params" class="icon-btn icon-only" type="button" aria-expanded="false" aria-controls="inspector" title="Parameters (P)" aria-label="Parameters">
             <svg class="ui-icon" viewBox="0 0 16 16" fill="none" aria-hidden="true">
               <path d="M3 4.75H6.25M9.75 4.75H13M3 11.25H8.25M11.75 11.25H13" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" />
@@ -158,6 +164,11 @@
       <div id="controls-stack" class="controls-stack">
         <div class="control-group">
           <div class="group-label">Ordnance</div>
+          <div class="seg-group surface-pills salvo-pills" role="group" aria-label="Salvo barrage">
+            <button class="surf-btn salvo-btn active" type="button" data-salvo="1" aria-pressed="true">×1</button>
+            <button class="surf-btn salvo-btn" type="button" data-salvo="3" aria-pressed="false">×3</button>
+            <button class="surf-btn salvo-btn" type="button" data-salvo="5" aria-pressed="false">×5</button>
+          </div>
           <div class="slider-grid">
             <label class="slider-row" id="row-tier" hidden>
               <div class="slider-meta"><span>Yield tier</span><output id="val-tier">1×</output></div>
@@ -192,6 +203,18 @@
             <button class="surf-btn weather-btn active" type="button" data-weather="clear" aria-pressed="true">Clear</button>
             <button class="surf-btn weather-btn" type="button" data-weather="squall" aria-pressed="false">Squall</button>
             <button class="surf-btn weather-btn" type="button" data-weather="storm" aria-pressed="false">Storm</button>
+          </div>
+          <div class="sub-label">Lighting</div>
+          <div class="seg-group surface-pills lighting-pills" role="group" aria-label="Lighting mood">
+            <button class="surf-btn lighting-btn active" type="button" data-lighting="day" aria-pressed="true">Day</button>
+            <button class="surf-btn lighting-btn" type="button" data-lighting="dusk" aria-pressed="false">Dusk</button>
+            <button class="surf-btn lighting-btn" type="button" data-lighting="night" aria-pressed="false">Night</button>
+          </div>
+          <div class="sub-label">Optics</div>
+          <div class="seg-group surface-pills optics-pills" role="group" aria-label="Camera optics mode">
+            <button class="surf-btn optics-btn active" type="button" data-optics="optical" aria-pressed="true">Optical</button>
+            <button class="surf-btn optics-btn" type="button" data-optics="flir" aria-pressed="false">FLIR</button>
+            <button class="surf-btn optics-btn" type="button" data-optics="schlieren" aria-pressed="false">Schlieren</button>
           </div>
           <div class="slider-grid">
             <label class="slider-row">
@@ -288,23 +311,22 @@
     </aside>
 
     <!-- Bottom Dock: Compact Telemetry + Quiet Strike Trigger -->
-    <div class="bottom-dock">
+    <div class="bottom-dock" data-allow-split-bar>
       <section class="floating-telemetry panel-surface" id="telemetry-card" aria-label="Live blast telemetry">
-        <div class="telem-row">
-          <div class="telem-item telem-phase-col">
-            <span class="telem-label">Phase</span>
-            <span id="hud-phase" class="phase-tag">Inbound</span>
+        <div class="telem-header">
+          <div class="telem-status">
+            <span id="hud-phase-dot" class="telem-status-dot" data-phase="inbound" aria-hidden="true"></span>
+            <span id="hud-phase" class="telem-phase">Inbound</span>
           </div>
-          <div class="telem-item">
-            <span class="telem-label">Age</span>
-            <span id="hud-time" class="telem-val">0.00/14.00 s</span>
-          </div>
+          <span id="hud-time" class="telem-time"><span id="hud-time-cur">0.00</span><span class="telem-time-total"> / <span id="hud-time-max">14.00</span> s</span></span>
+        </div>
+        <div class="telem-metrics">
           <div class="telem-item">
             <span class="telem-label" id="hud-wfront-label">Wave front</span>
             <span id="hud-wfront" class="telem-val">0.0 m</span>
           </div>
           <div class="telem-item">
-            <span class="telem-label" id="hud-height-label">Peak/cavity</span>
+            <span class="telem-label" id="hud-height-label">Peak</span>
             <span id="hud-height" class="telem-val">0.00 m</span>
           </div>
           <div class="telem-item">
@@ -315,13 +337,14 @@
         <div class="charts-well">
           <div class="chart-box">
             <div class="chart-head"><span id="chart-wave-title">Radial wave h(r)</span><span id="chart-wave-max" class="chart-max">±3.0 m</span></div>
-            <canvas id="chart-wave" width="368" height="104"></canvas>
+            <canvas id="chart-wave" width="370" height="96"></canvas>
           </div>
           <div class="chart-box">
-            <div class="chart-head"><span>Thermal &amp; shock</span><span id="chart-env-max" class="chart-max">1.35 s burn</span></div>
-            <canvas id="chart-env" width="336" height="104"></canvas>
+            <div class="chart-head"><span>Thermal</span><span id="chart-env-max" class="chart-max">1.35 s burn</span></div>
+            <canvas id="chart-env" width="370" height="96"></canvas>
           </div>
         </div>
+        <div id="sensor-strip" class="sensor-strip" hidden aria-label="Land blast pressure sensors"></div>
       </section>
 
       <div class="bottom-aim-slot">
@@ -399,6 +422,6 @@
     <div id="copy-toast" class="portal-toast panel-surface" role="status" aria-live="polite" hidden>Copied C++20 snippet</div>
   </div>
 
-  <script type="module" src="./app.js?v=22"></script>
+  <script type="module" src="./app.js?v=23"></script>
 </body>
 </html>

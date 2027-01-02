@@ -18,8 +18,8 @@ import {
   createSeededRng,
   evaluateTerrainBaseHeight,
   evaluateTerrainBaseNormal,
-} from './explosion_math.js?v=21';
-import { normalizeObstacles } from './sparks_system.js?v=21';
+} from './explosion_math.js?v=23';
+import { normalizeObstacles } from './sparks_system.js?v=23';
 
 const RIBBON_SEGMENTS = 18;
 const MAX_STREAMERS_PER_BURST = 36;

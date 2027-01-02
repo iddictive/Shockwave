@@ -10,8 +10,8 @@ import {
   IMPACT_WAVE_CONSTANTS,
   NUCLEAR_WAVE_CONSTANTS,
   clamp,
-} from './explosion_math.js?v=21';
-import { OBB_DIFFRACTION_GLSL, STORM_SKY_GLSL } from './shaders.js?v=21';
+} from './explosion_math.js?v=23';
+import { OBB_DIFFRACTION_GLSL, STORM_SKY_GLSL } from './shaders.js?v=23';
 
 export const MAX_GPU_NUC_WAVES = 6;
 export const MAX_GPU_IMP_WAVES = 8;
@@ -798,8 +798,12 @@ uniform float uTime;
 uniform vec3 uEye;
 uniform vec3 uSunDir;
 uniform vec3 uSunColor;
+uniform vec3 uAmbientSky;
 uniform vec3 uSkyHorizon;
+uniform vec3 uHorizonCol;
 uniform vec3 uSkyZenith;
+uniform float uNightFactor;
+uniform float uDuskFactor;
 uniform float uCloudCover;
 uniform float uStormFactor;
 uniform float uLightningFlash;
@@ -822,6 +826,81 @@ uniform int uObsCount;
 
 ${STORM_SKY_GLSL}
 ${OBB_DIFFRACTION_GLSL}
+
+// Mood-aware sky evaluation (Day = 100% bit-identical to evalStormSkyWeather;
+// Dusk = warm golden-copper rim sky; Night = deep moonlit indigo-charcoal sky + full blast bounce)
+vec3 evalOceanMoodSky(
+  vec3 dir,
+  float timeSec,
+  vec3 sunDir,
+  vec3 sunColor,
+  vec3 skyHorizon,
+  vec3 skyZenith,
+  float cloudCover,
+  float stormFactor,
+  vec2 windXZ,
+  float lightningFlash,
+  vec3 blastDir,
+  vec3 blastColor,
+  float blastIntensity,
+  float duskFactor,
+  float nightFactor
+) {
+  float dusk = clamp(duskFactor, 0.0, 1.0);
+  float night = clamp(nightFactor, 0.0, 1.0);
+  if (dusk <= 0.0001 && night <= 0.0001) {
+    return evalStormSkyWeather(
+      dir, timeSec, sunDir, sunColor, skyHorizon, skyZenith, cloudCover, stormFactor, windXZ, lightningFlash,
+      blastDir, blastColor, blastIntensity
+    );
+  }
+
+  vec3 d = normalize(dir);
+  float h = clamp(d.y, 0.0, 1.0);
+  vec3 sDir = normalize(dot(sunDir, sunDir) > 1e-4 ? sunDir : vec3(0.68, 0.38, -0.62));
+  vec3 base = evalStormSkyWeather(
+    d, timeSec, sDir, sunColor, skyHorizon, skyZenith, cloudCover, stormFactor, windXZ, lightningFlash,
+    blastDir, blastColor, 0.0
+  );
+
+  float horizLen = length(d.xz);
+  vec2 horizDir = horizLen > 1e-4 ? (d.xz / horizLen) : vec2(0.0);
+  float azMask = smoothstep(0.02, 0.24, horizLen);
+  float sunAz = max(dot(horizDir, normalize(sDir.xz + vec2(1e-5))), 0.0) * azMask;
+  float sunCos = max(dot(d, sDir), 0.0);
+
+  if (dusk > 0.0001) {
+    float lowBand = exp(-h * 5.0);
+    vec3 duskHorizon = mix(vec3(0.28, 0.13, 0.065), vec3(0.88, 0.35, 0.10), pow(max(sunAz, 0.0), 2.1));
+    vec3 duskZenith = vec3(0.022, 0.028, 0.058);
+    vec3 duskTint = mix(base * vec3(1.12, 0.72, 0.56), duskZenith, smoothstep(0.24, 0.85, h) * 0.48);
+    duskTint += duskHorizon * lowBand * (0.40 + 0.60 * pow(max(sunAz, 0.0), 1.8)) * mix(1.0, 0.44, stormFactor);
+    duskTint += vec3(1.18, 0.48, 0.14) * pow(max(sunCos, 0.0), 26.0) * smoothstep(-0.04, 0.10, d.y) * 0.56;
+    base = mix(base, duskTint, dusk);
+  }
+
+  if (night > 0.0001) {
+    vec3 nightHor = dot(skyHorizon, skyHorizon) > 1e-5 ? min(skyHorizon, vec3(0.028, 0.042, 0.072)) : vec3(0.011, 0.018, 0.034);
+    vec3 nightGrad = mix(nightHor, vec3(0.0025, 0.0045, 0.011), smoothstep(0.0, 0.72, h));
+    vec3 nightBase = base * vec3(0.085, 0.125, 0.215) + nightGrad;
+    float moonGlow = (pow(max(sunAz, 0.0), 3.0) * exp(-h * 3.8) * 0.52 + pow(max(sunCos, 0.0), 34.0) * 0.40)
+                   * smoothstep(-0.05, 0.08, d.y) * mix(1.0, 0.36, stormFactor);
+    nightBase += vec3(0.085, 0.118, 0.185) * moonGlow;
+    base = mix(base, nightBase, night);
+  }
+
+  if (blastIntensity > 0.001) {
+    vec3 bDir = normalize(blastDir);
+    float bCos = max(dot(d, bDir), 0.0);
+    float bAz = max(dot(horizDir, normalize(bDir.xz + vec2(1e-5))), 0.0) * azMask;
+    float tightHalo = pow(max(bCos, 0.0), 10.0) * 0.90 + pow(max(bCos, 0.0), 30.0) * 1.20;
+    float lowScatter = exp(-h * 6.4) * pow(max(bAz, 0.0), 12.0) * 0.32;
+    float moodGain = 1.0 + 0.34 * night + 0.14 * dusk;
+    base += blastColor * (tightHalo + lowScatter) * blastIntensity * 0.22 * moodGain;
+  }
+
+  return base;
+}
 
 uint antiTilingHash(ivec2 cell, uint seed) {
   uint h = seed ^ (uint(cell.x) * 0x9e3779b9u) ^ (uint(cell.y) * 0x85ebca6bu);
@@ -1148,8 +1227,11 @@ void main() {
   vec2 safeWindXZ = length(uWindXZ) > 1e-3 ? uWindXZ : windDir * max(uWindSpeed, 1.0);
 
   vec3 sunCol = length(uSunColor) > 0.001 ? uSunColor : vec3(0.86, 0.93, 1.0);
-  vec3 horCol = length(uSkyHorizon) > 0.001 ? uSkyHorizon : vec3(0.068, 0.098, 0.138);
+  vec3 rawHor = dot(uHorizonCol, uHorizonCol) > 1e-5 ? uHorizonCol : uSkyHorizon;
+  vec3 horCol = length(rawHor) > 0.001 ? rawHor : vec3(0.068, 0.098, 0.138);
   vec3 zenCol = length(uSkyZenith) > 0.001 ? uSkyZenith : vec3(0.010, 0.016, 0.026);
+  float duskF = clamp(uDuskFactor, 0.0, 1.0);
+  float nightF = clamp(uNightFactor, 0.0, 1.0);
   float cov = uCloudCover > 0.001 ? uCloudCover : 0.55;
 
   float crestChop;
@@ -1175,40 +1257,56 @@ void main() {
   }
 
   // Deep brooding North-Atlantic storm ocean palette + subsurface translucent teal crest scatter
+  // Responds cleanly to Dusk (copper-slate contrast) and Night (deep moonlit indigo-charcoal)
   float hNorm = clamp((vWorldPos.y + 4.5) / 15.0, 0.0, 1.0);
   float steep = clamp(vSteepness + vWaveLoad * 0.85, 0.0, 1.2);
   float stormDim = mix(1.0, 0.68, clamp(uStormFactor, 0.0, 1.0));
   vec3 deepTrough = vec3(0.003, 0.013, 0.030) * stormDim;
   vec3 midBody    = vec3(0.008, 0.034, 0.064) * stormDim;
   vec3 crestTeal  = vec3(0.016, 0.110, 0.138) * mix(1.0, 0.78, clamp(uStormFactor, 0.0, 1.0));
+  if (duskF > 0.001) {
+    deepTrough = mix(deepTrough, vec3(0.004, 0.009, 0.024) * stormDim, duskF);
+    midBody    = mix(midBody, vec3(0.014, 0.026, 0.048) * stormDim, duskF);
+    crestTeal  = mix(crestTeal, vec3(0.048, 0.072, 0.078) * stormDim, duskF);
+  }
+  if (nightF > 0.001) {
+    vec3 ambTint = dot(uAmbientSky, uAmbientSky) > 1e-4 ? clamp(uAmbientSky, vec3(0.01), vec3(0.18)) : vec3(0.024, 0.038, 0.068);
+    deepTrough = mix(deepTrough, vec3(0.0018, 0.0048, 0.0135) + ambTint * 0.05, nightF);
+    midBody    = mix(midBody, vec3(0.0042, 0.0115, 0.0280) + ambTint * 0.12, nightF);
+    crestTeal  = mix(crestTeal, vec3(0.0085, 0.0260, 0.0480) + ambTint * 0.18, nightF);
+  }
   vec3 waterBody  = mix(deepTrough, midBody, smoothstep(0.14, 0.78, hNorm * 0.58 + crestChop * 0.42));
 
   vec3 sunL = normalize(uSunDir);
   float backSun = pow(clamp(dot(eye, -sunL + n * 0.6), 0.0, 1.0), 3.0);
   float sss = clamp(steep * 0.62 + vWaveLoad * 0.65, 0.0, 1.0)
             * (0.28 + 0.72 * backSun + 0.35 * smoothstep(0.55, 0.98, hNorm));
-  waterBody = mix(waterBody, crestTeal, sss * 0.68);
+  waterBody = mix(waterBody, crestTeal, sss * mix(0.68, 0.42, nightF));
 
   // Calmer leeward diffraction wake behind basalt cliff / DDG-51 reads slightly glossier & darker
   waterBody *= mix(1.0, 0.82, vWaveShadow * 0.65);
 
-  // Schlick Fresnel sky reflection matching SKY_FS 1:1
-  float fresnel = clamp(seaFresnel(max(dot(n, eye), 0.0)) * 0.84, 0.03, 0.70);
+  // Schlick Fresnel sky reflection matching SKY_FS 1:1 (mood-aware for Dusk & Night)
+  float fresnel = clamp(seaFresnel(max(dot(n, eye), 0.0)) * mix(0.84, 0.92, max(duskF, nightF)), 0.03, 0.76);
   vec3 reflDir = reflect(-eye, n);
   reflDir.y = max(reflDir.y, 0.012);
   vec3 blastSkyDir = normalize(vec3(uBlastPos.x - uEye.x, max(28.0, uBlastPos.y + 42.0 - uEye.y), uBlastPos.z - uEye.z));
-  vec3 skyRefl = evalStormSkyWeather(
+  vec3 skyRefl = evalOceanMoodSky(
     reflDir, uTime, uSunDir, sunCol, horCol, zenCol, cov, uStormFactor, safeWindXZ, uLightningFlash,
-    blastSkyDir, uBlastColor, uBlastIntensity
+    blastSkyDir, uBlastColor, uBlastIntensity, duskF, nightF
   );
 
-  // Crisp silver-blue sun-break GGX glint with Toksvig filtered-slope-variance anti-aliasing!
+  // Crisp sun-break / fiery Dusk copper / silver Night moon GGX glint with Toksvig anti-aliasing!
   vec3 sunH = normalize(eye + sunL);
   float sunBaseAlpha = 0.015;
   float sunEffAlpha = sqrt(sunBaseAlpha * sunBaseAlpha + toksvigVar * 1.85);
   float sunRough = clamp(sqrt(sunEffAlpha), 0.11, 0.62);
   float sunSpec = seaGGXDistribution(max(dot(n, sunH), 0.0), sunRough);
-  vec3 sunGlint = sunCol * sunSpec * max(dot(n, sunL), 0.0) * mix(0.088, 0.025, clamp(uStormFactor, 0.0, 1.0));
+  vec3 glintTint = sunCol;
+  glintTint = mix(glintTint, vec3(1.42, 0.66, 0.24), duskF * 0.82);
+  glintTint = mix(glintTint, vec3(0.46, 0.62, 0.92), nightF * 0.85);
+  float glintGain = mix(0.088, 0.025, clamp(uStormFactor, 0.0, 1.0)) * (1.0 + 1.35 * duskF - 0.42 * nightF);
+  vec3 sunGlint = glintTint * sunSpec * max(dot(n, sunL), 0.0) * max(glintGain, 0.012);
 
   // Dynamic blast reflection + subsurface crest scatter WITH 3D OBB radial blast-light shadows!
   vec3 blastRefl = vec3(0.0);
@@ -1247,12 +1345,13 @@ void main() {
     float nlCap = clamp(dot(n, capL) * 0.78 + 0.22, 0.0, 1.0);
 
     vec3 fireCore = uBlastColor * 1.55 + vec3(0.28, 0.20, 0.08) * max(0.0, uBlastColor.r - uBlastColor.b);
+    float nightBlastBoost = 1.0 + 0.30 * nightF + 0.10 * duskF;
     blastRefl = (fireCore * ggx * (0.36 + 2.5 * bF) * nlBlast * atten * blastVis
               +  uBlastColor * capGgx * (0.24 + 1.45 * fresnel) * nlCap * broadAtten * 0.55 * mix(0.35, 1.0, blastVis))
-              * uBlastIntensity * 0.90;
+              * uBlastIntensity * 0.90 * nightBlastBoost;
 
     float faceBlast = max(dot(n, bL), 0.0);
-    blastDiffuse = uBlastColor * (faceBlast * 0.28 + 0.04) * broadAtten * uBlastIntensity * 0.54 * blastVis;
+    blastDiffuse = uBlastColor * (faceBlast * 0.28 + 0.04) * broadAtten * uBlastIntensity * 0.54 * blastVis * nightBlastBoost;
   }
 
   vec3 color = waterBody * (1.0 - fresnel * 0.56) + skyRefl * fresnel + sunGlint + blastRefl + blastDiffuse * 0.26;
@@ -1268,7 +1367,9 @@ void main() {
   if (foam.a > 0.002) {
     vec3 foamBase = mix(vec3(0.34, 0.46, 0.56), vec3(0.90, 0.95, 1.00), clamp(macroN.y * 0.75 + 0.25 * foam.r, 0.0, 1.0));
     foamBase *= mix(1.0, 0.76, clamp(uStormFactor, 0.0, 1.0));
-    vec3 foamTint = foamBase + blastDiffuse * 0.62;
+    foamBase = mix(foamBase, foamBase * vec3(1.08, 0.80, 0.60), duskF * 0.72);
+    foamBase = mix(foamBase, foamBase * vec3(0.18, 0.25, 0.38), nightF * 0.88);
+    vec3 foamTint = foamBase + blastDiffuse * 0.66;
     color = mix(color, foamTint, foam.a);
   }
 
@@ -1284,11 +1385,12 @@ void main() {
   float fogFactor = clamp(max(aeroFog, circularHorizonFade), 0.0, 1.0);
 
   vec3 horizonDir = normalize(vec3(-eye.x, min(0.0, -eye.y * 0.18), -eye.z));
-  vec3 fogCol = evalStormSkyWeather(
+  vec3 fogCol = evalOceanMoodSky(
     horizonDir, uTime, uSunDir, sunCol, horCol, zenCol, cov, uStormFactor, safeWindXZ, uLightningFlash,
-    blastSkyDir, uBlastColor, uBlastIntensity
+    blastSkyDir, uBlastColor, uBlastIntensity, duskF, nightF
   );
-  color = mix(color, vec3(0.55, 0.65, 0.76), rainReturn);
+  vec3 rainCol = mix(mix(vec3(0.55, 0.65, 0.76), vec3(0.62, 0.48, 0.40), duskF * 0.65), vec3(0.10, 0.15, 0.24), nightF * 0.85);
+  color = mix(color, rainCol, rainReturn);
   color = mix(color, fogCol, fogFactor);
 
   fragColor = vec4(color, 1.0);
@@ -1555,8 +1657,12 @@ export function createGpuOceanSystem(opts = {}) {
       uEye: { value: new THREE.Vector3(0, 30, 140) },
       uSunDir: { value: new THREE.Vector3(0.68, 0.38, -0.62).normalize() },
       uSunColor: { value: new THREE.Color(0.86, 0.93, 1.0) },
+      uAmbientSky: { value: new THREE.Color(0.32, 0.40, 0.50) },
       uSkyHorizon: { value: new THREE.Color(0.068, 0.098, 0.138) },
+      uHorizonCol: { value: new THREE.Color(0.0, 0.0, 0.0) },
       uSkyZenith: { value: new THREE.Color(0.010, 0.016, 0.026) },
+      uNightFactor: { value: 0.0 },
+      uDuskFactor: { value: 0.0 },
       uCloudCover: { value: 0.55 },
       uStormFactor: { value: 0.0 },
       uLightningFlash: { value: 0.0 },
@@ -1614,8 +1720,17 @@ export function createGpuOceanSystem(opts = {}) {
     if (params.camPos) assignVec3(u.uEye.value, params.camPos);
     if (params.sunDir) assignVec3(u.uSunDir.value, params.sunDir);
     if (params.sunColor) assignColor(u.uSunColor.value, params.sunColor);
+    if (params.ambientSky) assignColor(u.uAmbientSky.value, params.ambientSky);
     if (params.skyHorizon) assignColor(u.uSkyHorizon.value, params.skyHorizon);
+    if (params.horizonCol) assignColor(u.uHorizonCol.value, params.horizonCol);
     if (params.skyZenith) assignColor(u.uSkyZenith.value, params.skyZenith);
+    if (Number.isFinite(params.nightFactor)) u.uNightFactor.value = clamp(params.nightFactor, 0.0, 1.0);
+    if (Number.isFinite(params.duskFactor)) u.uDuskFactor.value = clamp(params.duskFactor, 0.0, 1.0);
+    if (typeof params.lightingMood === 'string') {
+      const m = params.lightingMood.toLowerCase();
+      u.uNightFactor.value = m === 'night' ? 1.0 : 0.0;
+      u.uDuskFactor.value = m === 'dusk' ? 1.0 : 0.0;
+    }
     if (Number.isFinite(params.cloudCover)) u.uCloudCover.value = clamp(params.cloudCover, 0.15, 1.0);
     if (Number.isFinite(params.stormFactor)) u.uStormFactor.value = clamp(params.stormFactor, 0.0, 1.0);
     if (Number.isFinite(params.lightningFlash)) u.uLightningFlash.value = clamp(params.lightningFlash, 0.0, 1.0);
@@ -1743,12 +1858,25 @@ export function createGpuOceanSystem(opts = {}) {
     if (ownedFoamTex) ownedFoamTex.dispose();
   }
 
+  function setLightingMood(mood) {
+    const u = material.uniforms;
+    if (mood && typeof mood === 'object') {
+      if (Number.isFinite(mood.nightFactor)) u.uNightFactor.value = clamp(mood.nightFactor, 0.0, 1.0);
+      if (Number.isFinite(mood.duskFactor)) u.uDuskFactor.value = clamp(mood.duskFactor, 0.0, 1.0);
+      return;
+    }
+    const m = String(mood || 'day').toLowerCase();
+    u.uNightFactor.value = m === 'night' ? 1.0 : 0.0;
+    u.uDuskFactor.value = m === 'dusk' ? 1.0 : 0.0;
+  }
+
   return {
     mesh,
     wireMesh,
     material,
     geometry,
     updateUniforms,
+    setLightingMood,
     dispose,
   };
 }

@@ -17,7 +17,7 @@ import {
   createSeededRng,
   evaluateTerrainBaseHeight,
   evaluateTerrainBaseNormal,
-} from './explosion_math.js?v=21';
+} from './explosion_math.js?v=23';
 
 const MAX_BURSTS_DEFAULT = 12;
 const NO_BOUNCE_PAD = 10.0;

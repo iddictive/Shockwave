@@ -794,6 +794,111 @@ void testEjectaCurtainMachStemAndPalettes()
     }
 }
 
+void testBleveChainReactionAndPressureSensors()
+{
+    using namespace shockwave;
+
+    // 1. BLEVE chain-reaction threshold, causal arrival timing, cookoff delay & yield scaling
+    {
+        const Vec3 blastOrigin{0.0f, 1.0f, 0.0f};
+        const Vec3 fuelTankPos{24.0f, 1.0f, 0.0f}; // 24 m standoff
+        constexpr float shockSpeed = 480.0f;
+
+        // Just below 45 kPa rupture threshold -> tank holds, zero secondary detonation
+        const auto below = evaluateBleveChainReaction(fuelTankPos, blastOrigin, 44.9f, shockSpeed);
+        assert(!below.triggered);
+        assert(std::fabs(below.arrivalSec - (24.0f / shockSpeed)) < 1e-4f);
+        assert(below.secondaryDetonationSec == 0.0f);
+        assert(below.secondaryYieldScale == 0.0f);
+
+        // At 45 kPa threshold -> ruptures and detonates exactly 0.45 s after shock arrival
+        const auto atThresh = evaluateBleveChainReaction(fuelTankPos, blastOrigin, 45.0f, shockSpeed);
+        assert(atThresh.triggered);
+        assert(std::fabs(atThresh.arrivalSec - (24.0f / shockSpeed)) < 1e-4f);
+        assert(std::fabs(atThresh.secondaryDetonationSec - (atThresh.arrivalSec + 0.45f)) < 1e-4f);
+        assert(atThresh.secondaryYieldScale >= 0.85f && atThresh.secondaryYieldScale <= 1.35f);
+
+        // Higher overpressure -> strictly stronger secondary BLEVE yield scale, bounded cleanly
+        const auto severe = evaluateBleveChainReaction(fuelTankPos, blastOrigin, 160.0f, shockSpeed, 45.0f, 0.45f);
+        assert(severe.triggered);
+        assert(severe.secondaryYieldScale > atThresh.secondaryYieldScale + 0.15f);
+        assert(severe.secondaryYieldScale <= 1.35f + 1e-5f);
+        assert(std::fabs(severe.secondaryDetonationSec - (severe.arrivalSec + 0.45f)) < 1e-4f);
+    }
+
+    // 2. Sheltered vs unobstructed Friedlander pressure sensors at EQUAL distance behind concrete blast baffle!
+    {
+        const Vec3 blastOrigin{0.0f, 1.0f, 0.0f};
+        // Proving-range concrete blast baffle wall at x = 20 m (2 m thick, 6 m tall, 24 m wide)
+        const BlastObstacle baffleWall{20.0f, 3.0f, 0.0f, 0.0f, 1.0f, 3.0f, 12.0f, 0u, 0.55f};
+
+        // Sensor A directly behind the concrete blast baffle at R = 25 m
+        const Vec3 shelteredPos{25.0f, 1.0f, 0.0f};
+        // Sensor B unobstructed at the EXACT SAME distance R = 25 m
+        const Vec3 unobstructedPos{0.0f, 1.0f, 25.0f};
+        // Sensor C on windward blast-facing side right in front of the concrete baffle
+        const Vec3 windwardPos{18.5f, 1.0f, 0.0f};
+
+        const auto sheltered = evaluatePressureSensor(shelteredPos, blastOrigin, 1.0f, &baffleWall, 1u);
+        const auto unobstructed = evaluatePressureSensor(unobstructedPos, blastOrigin, 1.0f, &baffleWall, 1u);
+        const auto windward = evaluatePressureSensor(windwardPos, blastOrigin, 1.0f, &baffleWall, 1u);
+
+        assert(std::fabs(sheltered.distanceM - 25.0f) < 1e-4f);
+        assert(std::fabs(unobstructed.distanceM - 25.0f) < 1e-4f);
+        assert(std::fabs(sheltered.incidentPeakKpa - unobstructed.incidentPeakKpa) < 1e-3f);
+        assert(sheltered.sheltered);
+        assert(!unobstructed.sheltered);
+        assert(!windward.sheltered);
+
+        // Sheltered sensor behind concrete baffle must measure significantly lower peakKpa and later arrival!
+        assert(sheltered.peakKpa > 5.0f && unobstructed.peakKpa > 35.0f);
+        assert(sheltered.peakKpa < unobstructed.peakKpa * 0.65f);
+        assert(sheltered.transmission >= 0.20f && sheltered.transmission < 0.65f);
+        assert(sheltered.lagMeters > 1.5f && unobstructed.lagMeters == 0.0f);
+        assert(sheltered.arrivalSec > unobstructed.arrivalSec + 0.003f);
+
+        // Windward sensor in front of baffle measures Mach reflection amplification (> 1.7x incident)
+        assert(windward.reflectionBoost > 0.7f);
+        assert(windward.peakKpa > windward.incidentPeakKpa * 1.7f);
+
+        // Verify baffle protection prevents secondary BLEVE cookoff on a sheltered fuel tank vs exposed tank!
+        const Vec3 exposedTank{0.0f, 1.0f, 24.0f};
+        const Vec3 shelteredTank{24.0f, 1.0f, 0.0f};
+        const auto exposedRead = evaluatePressureSensor(exposedTank, blastOrigin, 1.0f, &baffleWall, 1u);
+        const auto shelteredRead = evaluatePressureSensor(shelteredTank, blastOrigin, 1.0f, &baffleWall, 1u);
+        const auto exposedBleve = evaluateBleveChainReaction(exposedTank, blastOrigin, exposedRead.peakKpa, 480.0f);
+        const auto shelteredBleve = evaluateBleveChainReaction(shelteredTank, blastOrigin, shelteredRead.peakKpa, 480.0f);
+        assert(exposedRead.peakKpa >= 45.0f && exposedBleve.triggered);
+        assert(shelteredRead.sheltered && shelteredRead.peakKpa < 30.0f && !shelteredBleve.triggered);
+
+        // 3. Multi-sensor 4-post Friedlander probe array (25 / 50 / 90 / 140 m) + Hopkinson-Cranz yield scaling
+        const std::array<Vec3, 4> openPosts = {{
+            {0.0f, 1.0f, 25.0f},
+            {0.0f, 1.0f, 50.0f},
+            {0.0f, 1.0f, 90.0f},
+            {0.0f, 1.0f, 140.0f},
+        }};
+        const auto readings = evaluatePressureSensorArray(openPosts, blastOrigin, 1.0f, &baffleWall, 1u);
+        for (std::size_t i = 0u; i < readings.size(); ++i) {
+            assert(!readings[i].sheltered);
+            assert(readings[i].peakKpa > 0.5f && readings[i].arrivalSec > 0.0f);
+            if (i > 0u) {
+                assert(readings[i].peakKpa < readings[i - 1u].peakKpa);
+                assert(readings[i].arrivalSec > readings[i - 1u].arrivalSec);
+            }
+        }
+
+        // Hopkinson-Cranz cube-root invariance: 8x yield at 50 m == 1x yield at 25 m (Z = R / W^(1/3))
+        const auto scaled8xAt50m = evaluatePressureSensor({0.0f, 1.0f, 50.0f}, blastOrigin, 8.0f, nullptr, 0u);
+        assert(std::fabs(scaled8xAt50m.peakKpa - readings[0].peakKpa) < 1e-2f);
+
+        std::printf("  BLEVE & Sensors -> open25m=%.1fkPa(t=%.3fs) sheltered25m=%.1fkPa(t=%.3fs,T=%.2f) windward=%.1fkPa | exposedBleve=%d shelteredBleve=%d\n",
+                    double(unobstructed.peakKpa), double(unobstructed.arrivalSec),
+                    double(sheltered.peakKpa), double(sheltered.arrivalSec), double(sheltered.transmission),
+                    double(windward.peakKpa), int(exposedBleve.triggered), int(shelteredBleve.triggered));
+    }
+}
+
 void testNaNInfFuzzAllHeaders()
 {
     using namespace shockwave;
@@ -839,6 +944,10 @@ void testNaNInfFuzzAllHeaders()
         const ObstacleObb badObs{v, v, v, v, v, v, v, 0u, v};
         const auto df = evaluateObstacleDiffraction(v, v, v, 0.f, 0.f, 0.f, v, v, &badObs, 1);
         assert(std::isfinite(df.lagMeters) && std::isfinite(df.transmission) && std::isfinite(df.reflectionBoost));
+        const auto bl = evaluateBleveChainReaction({v, v, v}, {0.f, 0.f, 0.f}, v, v, v, v);
+        assert(std::isfinite(bl.arrivalSec) && std::isfinite(bl.secondaryDetonationSec) && std::isfinite(bl.secondaryYieldScale));
+        const auto ps = evaluatePressureSensor({v, v, v}, {0.f, 0.f, 0.f}, v, &badObs, 1u);
+        assert(std::isfinite(ps.distanceM) && std::isfinite(ps.peakKpa) && std::isfinite(ps.arrivalSec) && std::isfinite(ps.transmission));
 
         // sea_impact_wave.hpp & sea_nuclear_wave.hpp
         SeaImpactWaves siw;
@@ -943,7 +1052,8 @@ int main()
     testLandCraterFieldLifecycleAndSlopes();
     testObstacleDiffraction3D();
     testEjectaCurtainMachStemAndPalettes();
+    testBleveChainReactionAndPressureSensors();
     testNaNInfFuzzAllHeaders();
-    std::printf("All shockwave tests passed (16 suites).\n");
+    std::printf("All shockwave tests passed (17 suites).\n");
     return 0;
 }

@@ -629,6 +629,13 @@
     color: var(--ink-3);
   }
 
+  .sub-label {
+    font-size: 12px;
+    font-weight: 500;
+    color: var(--ink-3);
+    margin-top: 2px;
+  }
+
   /* Recessed L-1 weather switcher inside inspector (calm secondary active fill) */
   .surface-pills {
     background-color: var(--surface-well);
@@ -863,91 +870,150 @@
   .floating-telemetry {
     position: relative;
     flex-shrink: 0;
-    padding: 14px 16px;
+    width: 414px;
+    max-width: calc(100vw - 240px);
+    padding: 13px 15px 14px;
     pointer-events: auto;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 12px;
   }
 
-  .telem-row {
+  .telem-header {
     display: flex;
-    align-items: flex-end;
-    gap: 16px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .telem-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    min-width: 0;
+  }
+
+  .telem-status-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    flex-shrink: 0;
+    background-color: rgba(255, 255, 255, 0.34);
+    transition: background-color 180ms ease;
+  }
+
+  .telem-status-dot[data-phase="inbound"] {
+    background-color: #93c5fd;
+  }
+
+  .telem-status-dot[data-phase="active"] {
+    background-color: #fb923c;
+  }
+
+  .telem-status-dot[data-phase="buoyant"] {
+    background-color: #e5e5e5;
+  }
+
+  .telem-status-dot[data-phase="dissipating"] {
+    background-color: #808080;
+  }
+
+  .telem-phase {
+    font-size: 12.5px;
+    font-weight: 600;
+    line-height: 1.2;
+    letter-spacing: -0.01em;
+    color: var(--ink-1);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .telem-time {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.2;
+    letter-spacing: -0.01em;
+    color: var(--ink-1);
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  .telem-time-total {
+    color: var(--ink-3);
+    font-weight: 400;
+  }
+
+  .telem-metrics {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
   }
 
   .telem-item {
     display: flex;
     flex-direction: column;
     gap: 3px;
-  }
-
-  .telem-phase-col {
-    min-width: 108px;
+    min-width: 0;
   }
 
   .telem-label {
     font-size: 12px;
     font-weight: 500;
+    line-height: 1.2;
     color: var(--ink-3);
+    white-space: nowrap;
   }
 
   .telem-val {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
-    font-size: 12.5px;
+    font-size: 13px;
     font-weight: 500;
-    letter-spacing: -0.01em;
+    line-height: 1.2;
+    letter-spacing: -0.015em;
     color: var(--ink-1);
     white-space: nowrap;
   }
 
-  .phase-tag {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    min-width: 88px;
-    width: fit-content;
-    font-size: 12px;
-    font-weight: 500;
-    color: var(--accent-ink);
-    background-color: var(--accent-soft);
-    padding: 2px 9px;
-    border-radius: 999px;
-    white-space: nowrap;
-  }
-
   .charts-well {
-    display: flex;
-    gap: 16px;
-    padding: 4px 0 0;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+    padding: 0;
   }
 
   .chart-box {
     display: flex;
     flex-direction: column;
-    gap: 4px;
-    flex: 0 0 auto;
+    gap: 5px;
+    min-width: 0;
   }
 
-  #chart-wave {
-    width: 184px;
-    height: 52px;
-    display: block;
-  }
-
+  #chart-wave,
   #chart-env {
-    width: 168px;
-    height: 52px;
+    width: 100%;
+    height: 48px;
     display: block;
   }
 
   .chart-head {
     display: flex;
+    align-items: baseline;
     justify-content: space-between;
-    gap: 10px;
+    gap: 8px;
     font-size: 12px;
+    line-height: 1.2;
     color: var(--ink-3);
+    white-space: nowrap;
+  }
+
+  .chart-head > span:first-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .chart-max {
@@ -955,6 +1021,44 @@
     font-variant-numeric: tabular-nums;
     font-size: 12px;
     font-weight: 500;
+    color: var(--ink-2);
+    flex-shrink: 0;
+  }
+
+  /* Recessed L-1 4-column Land blast pressure sensors */
+  .sensor-strip {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: var(--radius-inner);
+    background-color: var(--surface-well);
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+    line-height: 1.25;
+  }
+
+  .sensor-chip {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .sensor-chip-name {
+    color: var(--ink-3);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .sensor-chip-val {
+    color: var(--ink-1);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+
+  .sensor-chip.sheltered .sensor-chip-name {
     color: var(--ink-2);
   }
 
@@ -1487,16 +1591,16 @@
     .speed-pill {
       min-height: 30px;
       height: 30px;
-      padding: 0 7px;
-      gap: 5px;
+      padding: 0 6px;
+      gap: 4px;
     }
 
     .speed-pill span {
-      min-width: 28px;
+      min-width: 26px;
     }
 
     .speed-pill input[type="range"] {
-      width: 34px;
+      width: 28px;
     }
 
     .bottom-dock {
@@ -1504,8 +1608,8 @@
       right: 12px;
     }
 
-    .telem-row {
-      gap: 12px;
+    .floating-telemetry {
+      width: 396px;
     }
   }
 
@@ -1651,15 +1755,17 @@
     /* 2. Whisper-light 1-line floating telemetry readout (8px above thumb dock) */
     .mobile-live-hud {
       position: fixed;
-      left: 50%;
-      transform: translateX(-50%);
+      left: 12px;
+      right: 12px;
+      margin-inline: auto;
+      width: fit-content;
       bottom: calc(60px + max(10px, env(safe-area-inset-bottom)));
       max-width: calc(100vw - 24px);
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 10px;
-      padding: 3px 11px;
+      gap: 8px;
+      padding: 3px 10px;
       border-radius: 999px;
       background-color: rgba(8, 8, 8, 0.38);
       box-shadow: none;
@@ -1685,7 +1791,7 @@
     .mob-hud-metrics {
       display: inline-flex;
       align-items: center;
-      gap: 8px;
+      gap: 7px;
       min-width: 0;
       font-family: var(--font-mono);
       font-variant-numeric: tabular-nums;
@@ -1693,7 +1799,6 @@
       font-weight: 500;
       color: rgba(226, 226, 226, 0.90);
       white-space: nowrap;
-      overflow: hidden;
     }
 
     .mob-metric {
@@ -1709,7 +1814,7 @@
       bottom: max(10px, env(safe-area-inset-bottom));
       margin-inline: auto;
       width: fit-content;
-      max-width: min(340px, calc(100vw - 24px));
+      max-width: min(352px, calc(100vw - 24px));
       height: 52px;
       flex-direction: row;
       align-items: center;
@@ -1754,15 +1859,15 @@
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      gap: 6px;
+      gap: 5px;
       height: 42px;
       min-height: 42px;
-      min-width: 102px;
-      padding: 0 12px;
+      min-width: 88px;
+      padding: 0 10px;
       border-radius: 999px;
       background-color: var(--surface-subtle);
       color: var(--ink-1);
-      font-size: 12.5px;
+      font-size: 12px;
       font-weight: 500;
       white-space: nowrap;
       cursor: pointer;

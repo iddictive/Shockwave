@@ -777,10 +777,183 @@ struct DiffractionSample {
     return out;
 }
 
+// Portable 3D position/vector and obstacle alias shared by BLEVE & Friedlander pressure probes.
+struct Vec3 {
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+};
+
+using BlastObstacle = ObstacleObb;
+
+struct BleveTriggerResult {
+    bool triggered = false;
+    float arrivalSec = 0.0f;
+    float secondaryDetonationSec = 0.0f;
+    float secondaryYieldScale = 0.0f;
+};
+
+// Evaluates causal shock arrival & pressurized fuel-tank BLEVE chain-reaction cookoff.
+// Matches Shockwave proving-range FUEL-01 rupture threshold (45 kPa) and 0.45 s delayed fireball.
+[[nodiscard]] inline BleveTriggerResult evaluateBleveChainReaction(
+    Vec3 tankPos,
+    Vec3 blastOrigin,
+    float peakOverpressureKpa,
+    float shockSpeedMps,
+    float ruptureThresholdKpa = 45.0f,
+    float cookoffDelaySec = 0.45f) noexcept
+{
+    BleveTriggerResult out{};
+    if (!std::isfinite(tankPos.x) || !std::isfinite(tankPos.y) || !std::isfinite(tankPos.z) ||
+        !std::isfinite(blastOrigin.x) || !std::isfinite(blastOrigin.y) || !std::isfinite(blastOrigin.z) ||
+        !std::isfinite(peakOverpressureKpa) || !std::isfinite(shockSpeedMps) ||
+        !std::isfinite(ruptureThresholdKpa) || !std::isfinite(cookoffDelaySec)) {
+        return out;
+    }
+    if (!(ruptureThresholdKpa > 0.0f) || peakOverpressureKpa < 0.0f) {
+        return out;
+    }
+
+    const float dx = tankPos.x - blastOrigin.x;
+    const float dy = tankPos.y - blastOrigin.y;
+    const float dz = tankPos.z - blastOrigin.z;
+    const float dist3d = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (!std::isfinite(dist3d)) {
+        return out;
+    }
+
+    const float safeSpeed = std::max(shockSpeedMps, 25.0f);
+    out.arrivalSec = dist3d / safeSpeed;
+
+    if (peakOverpressureKpa >= ruptureThresholdKpa) {
+        const float safeDelay = std::max(0.0f, cookoffDelaySec);
+        const float overRatio = peakOverpressureKpa / ruptureThresholdKpa;
+        const float excess = std::max(0.0f, overRatio - 1.0f);
+        out.triggered = true;
+        out.secondaryDetonationSec = out.arrivalSec + safeDelay;
+        out.secondaryYieldScale = std::clamp(
+            0.85f + 0.30f * std::tanh(0.45f * excess) + 0.20f * (std::min(excess, 3.0f) / 3.0f),
+            0.85f, 1.35f);
+    }
+    return out;
+}
+
+struct PressureSensorReading {
+    float distanceM = 0.0f;
+    float incidentPeakKpa = 0.0f;
+    float peakKpa = 0.0f;
+    float arrivalSec = 0.0f;
+    float transmission = 1.0f;
+    float reflectionBoost = 0.0f;
+    float lagMeters = 0.0f;
+    bool sheltered = false;
+};
+
+// Evaluates Friedlander/Sadovsky peak overpressure and causal arrival time at a pressure probe
+// coupled with exact 3D OBB acoustic shadow diffraction & windward Mach reflection.
+[[nodiscard]] inline PressureSensorReading evaluatePressureSensor(
+    Vec3 sensorPos,
+    Vec3 blastOrigin,
+    float blastYieldScale,
+    const BlastObstacle *obstacles,
+    std::size_t obsCount) noexcept
+{
+    PressureSensorReading out{};
+    if (!std::isfinite(sensorPos.x) || !std::isfinite(sensorPos.y) || !std::isfinite(sensorPos.z) ||
+        !std::isfinite(blastOrigin.x) || !std::isfinite(blastOrigin.y) || !std::isfinite(blastOrigin.z) ||
+        !std::isfinite(blastYieldScale) || !(blastYieldScale > 0.0f)) {
+        return out;
+    }
+
+    const float dx = sensorPos.x - blastOrigin.x;
+    const float dy = sensorPos.y - blastOrigin.y;
+    const float dz = sensorPos.z - blastOrigin.z;
+    const float dist3d = std::sqrt(dx * dx + dy * dy + dz * dz);
+    if (!std::isfinite(dist3d)) {
+        return out;
+    }
+    out.distanceM = dist3d;
+
+    // Hopkinson-Cranz cube-root scaled distance normalized to reference 450 kg HE charge (L0 = 6.0 m)
+    constexpr float kReferenceLengthM = 6.0f;
+    const float safeYield = std::clamp(blastYieldScale, 1.0e-3f, 1.0e6f);
+    const float lScale = std::max(1.5f, kReferenceLengthM * std::cbrtf(safeYield));
+    const float effDist = std::max(dist3d, 2.4f);
+    const float zScaled = effDist / lScale;
+    const float z2 = zScaled * zScaled;
+    const float z3 = z2 * zScaled;
+    const float farAtten = std::exp(-zScaled * 0.036f);
+    const float incidentKpa = ((85.0f / zScaled) + (310.0f / z2) + (880.0f / z3)) * farAtten;
+    out.incidentPeakKpa = incidentKpa;
+
+    // Exact 3D OBB spatial diffraction (leeward Huygens shadow & windward Mach reflection)
+    const float frontWidth = std::max(4.0f, lScale * 1.10f);
+    const DiffractionSample diff = (obstacles != nullptr && obsCount > 0u)
+        ? evaluateObstacleDiffraction(
+            sensorPos.x, sensorPos.y, sensorPos.z,
+            blastOrigin.x, blastOrigin.y, blastOrigin.z,
+            dist3d, frontWidth, obstacles, obsCount)
+        : DiffractionSample{};
+
+    out.sheltered = (diff.shadowMask > 0.5f);
+    out.transmission = diff.transmission;
+    out.reflectionBoost = out.sheltered ? 0.0f : diff.reflectionBoost;
+    out.lagMeters = diff.lagMeters;
+    out.peakKpa = out.sheltered
+        ? (incidentKpa * diff.transmission)
+        : (incidentKpa * (1.0f + diff.reflectionBoost));
+
+    // Rankine-Hugoniot shock Mach propagation speed + Huygens detour path lag
+    constexpr float kAmbientSoundMps = 340.3f;
+    constexpr float kAmbientPressureKpa = 101.325f;
+    const float machFront = std::sqrt(1.0f + (6.0f / 7.0f) * (incidentKpa / kAmbientPressureKpa));
+    const float meanShockSpeed = kAmbientSoundMps * (0.5f * (1.0f + machFront));
+    out.arrivalSec = (dist3d + diff.lagMeters) / std::max(meanShockSpeed, kAmbientSoundMps);
+    return out;
+}
+
+// Multi-sensor Friedlander kPa probe array evaluation (zero dynamic allocation).
+inline void evaluatePressureSensorArray(
+    const Vec3 *sensorPositions,
+    std::size_t sensorCount,
+    Vec3 blastOrigin,
+    float blastYieldScale,
+    const BlastObstacle *obstacles,
+    std::size_t obsCount,
+    PressureSensorReading *outReadings) noexcept
+{
+    if (!sensorPositions || !outReadings || sensorCount == 0u) return;
+    for (std::size_t i = 0u; i < sensorCount; ++i) {
+        outReadings[i] = evaluatePressureSensor(
+            sensorPositions[i], blastOrigin, blastYieldScale, obstacles, obsCount);
+    }
+}
+
+template <std::size_t N>
+[[nodiscard]] inline std::array<PressureSensorReading, N> evaluatePressureSensorArray(
+    const std::array<Vec3, N> &sensorPositions,
+    Vec3 blastOrigin,
+    float blastYieldScale,
+    const BlastObstacle *obstacles,
+    std::size_t obsCount) noexcept
+{
+    std::array<PressureSensorReading, N> out{};
+    evaluatePressureSensorArray(
+        sensorPositions.data(), N, blastOrigin, blastYieldScale, obstacles, obsCount, out.data());
+    return out;
+}
+
 namespace land {
 using shockwave::ObstacleObb;
+using shockwave::BlastObstacle;
 using shockwave::DiffractionSample;
 using shockwave::evaluateObstacleDiffraction;
+using shockwave::Vec3;
+using shockwave::BleveTriggerResult;
+using shockwave::evaluateBleveChainReaction;
+using shockwave::PressureSensorReading;
+using shockwave::evaluatePressureSensor;
+using shockwave::evaluatePressureSensorArray;
 } // namespace land
 
 } // namespace shockwave

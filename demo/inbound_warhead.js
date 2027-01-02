@@ -4,7 +4,7 @@
 // + Moving Inbound Engine PointLight. Zero runtime geometry/material churn!
 
 import * as THREE from 'three';
-import { clamp } from './explosion_math.js?v=21';
+import { clamp } from './explosion_math.js?v=23';
 
 const CONTRAIL_SEGMENTS = 32;
 const CONTRAIL_LINGER_SEC = 2.4;
