@@ -18,17 +18,17 @@
   <!-- Central vertical datum axis -->
   <line x1="300" y1="26" x2="300" y2="462" stroke="#d0d7de" stroke-width="1" stroke-dasharray="3 4"/>
   <line x1="295" y1="26" x2="305" y2="26" stroke="#8c959f" stroke-width="1"/>
-  <text x="310" y="30" fill="#8c959f" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10">z</text>
+  <text x="310" y="30" fill="#8c959f" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10">y</text>
 
-  <!-- ==================== LAYER 1: Atmospheric Wilson Condensation Dome ==================== -->
+  <!-- ==================== LAYER 1: Wilson Condensation Dome & Optical Shockwave ==================== -->
   <g id="layer-wilson-dome">
-    <!-- Subtle outer optical dispersion front -->
+    <!-- Subtle outer Cauchy dispersion front (B > G > R) -->
     <path d="M 92 146 A 208 102 0 0 1 508 146" stroke="#ea580c" stroke-width="1" stroke-dasharray="4 4" stroke-opacity="0.65"/>
     <!-- Primary shock hemisphere -->
     <path d="M 104 146 A 196 94 0 0 1 496 146" fill="url(#domeWashLight)" stroke="#1f2328" stroke-width="1.5"/>
     <!-- Base footprint ellipse -->
     <ellipse cx="300" cy="146" rx="196" ry="20" stroke="#d0d7de" stroke-width="1" stroke-dasharray="4 4"/>
-    <!-- Prandtl-Glauert vapor condensation strata -->
+    <!-- Vaulted Prandtl-Glauert Wilson condensation dome -->
     <path d="M 142 121 Q 300 135 458 121" stroke="#57606a" stroke-width="1.05" stroke-opacity="0.58"/>
     <path d="M 184 95 Q 300 107 416 95" stroke="#57606a" stroke-width="0.95" stroke-opacity="0.42"/>
     <!-- Radial shock front dimension tick (left flank) -->
@@ -41,12 +41,12 @@
     <circle cx="486" cy="108" r="3" fill="#ffffff" stroke="#ea580c" stroke-width="1.4"/>
 
     <!-- Borderless typographic annotation -->
-    <text x="610" y="96" fill="#1f2328" font-family="-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif" font-size="14.5" font-weight="600">Wilson condensation dome</text>
-    <text x="610" y="116" fill="#57606a" font-family="-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif" font-size="12">Optical RGB shock refraction and Prandtl-Glauert vapor strata</text>
-    <text x="610" y="135" fill="#6e7781" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11">phonk_ordnance_render.hpp</text>
+    <text x="610" y="96" fill="#1f2328" font-family="-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif" font-size="14.5" font-weight="600">Wilson dome and optical shockwave</text>
+    <text x="610" y="116" fill="#57606a" font-family="-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif" font-size="12">Cauchy B &gt; G &gt; R refraction, 3D OBB Mach reflection &amp; Huygens wrap</text>
+    <text x="610" y="135" fill="#6e7781" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11">phonk_ordnance_render.hpp · shockwave_optics_shader.js</text>
   </g>
 
-  <!-- ==================== LAYER 2: Raymarched Fireball & Buoyant Plume ==================== -->
+  <!-- ==================== LAYER 2: Raymarched Fireball, Plume & Base Surge ==================== -->
   <g id="layer-volumetric-plume">
     <!-- Corner 64^3 volumetric lattice registration brackets -->
     <path d="M 176 184 L 176 176 L 184 176 M 424 184 L 424 176 L 416 176 M 176 286 L 176 294 L 184 294 M 424 286 L 424 294 L 416 294" stroke="#d0d7de" stroke-width="1"/>
@@ -54,6 +54,9 @@
     <ellipse cx="300" cy="236" rx="74" ry="44" fill="url(#thermalCoreLight)"/>
     <!-- Outer buoyant mushroom anvil + maritime stem pinch-off contour -->
     <path d="M 278 294 C 284 274 288 260 284 246 C 242 248 202 240 194 222 C 186 202 216 182 300 182 C 384 182 414 202 406 222 C 398 240 358 248 316 246 C 312 260 316 274 322 294" stroke="#1f2328" stroke-width="1.5"/>
+    <!-- Twin lenticular stem condensation collars -->
+    <ellipse cx="300" cy="264" rx="28" ry="4.5" stroke="#57606a" stroke-width="0.9" stroke-opacity="0.58"/>
+    <ellipse cx="300" cy="279" rx="22" ry="3.8" stroke="#57606a" stroke-width="0.85" stroke-opacity="0.45"/>
     <!-- Inner toroidal vortex isolines -->
     <path d="M 218 220 C 214 204 246 192 300 192 C 354 192 386 204 382 220 C 378 232 346 236 314 234 C 306 234 294 234 286 234 C 254 236 222 232 218 220 Z" stroke="#8c959f" stroke-width="0.95" stroke-opacity="0.78"/>
     <path d="M 244 218 C 242 208 264 202 300 202 C 336 202 358 208 356 218 C 354 226 332 227 300 227 C 268 227 246 226 244 218 Z" stroke="#ea580c" stroke-width="1.05" stroke-opacity="0.78"/>
@@ -69,16 +72,16 @@
     <circle cx="404" cy="224" r="3" fill="#ffffff" stroke="#ea580c" stroke-width="1.4"/>
 
     <!-- Borderless typographic annotation -->
-    <text x="610" y="216" fill="#1f2328" font-family="-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif" font-size="14.5" font-weight="600">Raymarched fireball and plume</text>
-    <text x="610" y="236" fill="#57606a" font-family="-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif" font-size="12">64³ noise lattice, buoyant anvil spread, and maritime stem pinch-off</text>
-    <text x="610" y="255" fill="#6e7781" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11">smoke_plume.hpp</text>
+    <text x="610" y="216" fill="#1f2328" font-family="-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif" font-size="14.5" font-weight="600">Volumetric plume and base surge</text>
+    <text x="610" y="236" fill="#57606a" font-family="-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif" font-size="12">Blue-noise 64³ raymarch, stratified anvil, Wilson collars &amp; OBB curl</text>
+    <text x="610" y="255" fill="#6e7781" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11">smoke_plume.hpp · plume_physics_shaders.js</text>
   </g>
 
-  <!-- ==================== LAYER 3: Dispersive Ocean Cavitation & Analytical Slopes ==================== -->
+  <!-- ==================== LAYER 3: Ocean Cavitation, Basalt Cliffs & Land Craters ==================== -->
   <g id="layer-ocean-cavitation">
-    <!-- Still-water datum z = 0 -->
+    <!-- Still-water / terrain datum y = 0 -->
     <line x1="78" y1="384" x2="524" y2="384" stroke="#d0d7de" stroke-width="1" stroke-dasharray="2 3"/>
-    <text x="78" y="376" fill="#6e7781" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10">z = 0</text>
+    <text x="78" y="376" fill="#6e7781" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10">y = 0</text>
 
     <!-- Subtle displaced volume wash -->
     <path d="M 92 384 C 118 384 134 392 152 384 C 170 376 184 392 200 376 C 214 360 226 344 242 350 C 260 358 274 408 300 408 C 326 408 340 358 358 350 C 374 344 386 360 400 376 C 416 392 430 376 448 384 C 466 392 482 384 508 384 Z" fill="url(#waveWashLight)"/>
@@ -116,12 +119,12 @@
     <circle cx="474" cy="364" r="3" fill="#ffffff" stroke="#1f2328" stroke-width="1.4"/>
 
     <!-- Borderless typographic annotation -->
-    <text x="610" y="350" fill="#1f2328" font-family="-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif" font-size="14.5" font-weight="600">Dispersive ocean cavitation and slopes</text>
-    <text x="610" y="370" fill="#57606a" font-family="-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif" font-size="12">Exact h(x, z), analytical pitch/roll slopes, and clamped salvo waves</text>
-    <text x="610" y="389" fill="#6e7781" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11">sea_nuclear_wave.hpp   sea_impact_wave.hpp</text>
+    <text x="610" y="350" fill="#1f2328" font-family="-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif" font-size="14.5" font-weight="600">Ocean waves, cliffs and C1 craters</text>
+    <text x="610" y="370" fill="#57606a" font-family="-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif" font-size="12">360° GPU ocean, cliff reflection, 5-pt buoyancy &amp; C∞/C1 land craters</text>
+    <text x="610" y="389" fill="#6e7781" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11">sea_interaction.hpp · land_interaction.hpp</text>
   </g>
 
-  <!-- ==================== LAYER 4: Shared C++20 Contract Datum ==================== -->
+  <!-- ==================== LAYER 4: Shared C++20 & Metal Contract Datum ==================== -->
   <g id="layer-cpp-contract">
     <!-- Clean horizontal datum bar with end registration ticks -->
     <line x1="112" y1="478" x2="488" y2="478" stroke="#8c959f" stroke-width="1.2"/>
@@ -133,15 +136,15 @@
     <line x1="404" y1="478" x2="404" y2="466" stroke="#d0d7de" stroke-width="1"/>
 
     <text x="300" y="500" text-anchor="middle" fill="#1f2328" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="12.5" font-weight="600">&lt;shockwave/shockwave.hpp&gt;</text>
-    <text x="300" y="518" text-anchor="middle" fill="#6e7781" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="10">evaluateNuclearState()   SeaNuclearWave   SeaImpactWaves</text>
+    <text x="300" y="518" text-anchor="middle" fill="#6e7781" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="9.5">evaluateNuclearState() · evaluateObstacleDiffraction() · SeaNuclearWave</text>
 
     <!-- Leader to annotation -->
     <line x1="488" y1="478" x2="594" y2="478" stroke="#d0d7de" stroke-width="1"/>
     <circle cx="488" cy="478" r="3" fill="#ffffff" stroke="#1f2328" stroke-width="1.4"/>
 
     <!-- Borderless typographic annotation -->
-    <text x="610" y="468" fill="#1f2328" font-family="-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif" font-size="14.5" font-weight="600">Header-only C++20 contract</text>
-    <text x="610" y="488" fill="#57606a" font-family="-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif" font-size="12">Six calibrated warheads driving CPU buoyancy and GPU shaders</text>
-    <text x="610" y="507" fill="#6e7781" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11">explosion_profiles.hpp   atmosphere.hpp</text>
+    <text x="610" y="468" fill="#1f2328" font-family="-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif" font-size="14.5" font-weight="600">Header-only C++20 and Metal contract</text>
+    <text x="610" y="488" fill="#57606a" font-family="-apple-system,BlinkMacSystemFont,Inter,Segoe UI,sans-serif" font-size="12">Six warheads × 3 surfaces (Sea, Land, Midair) with AgX HDR pipeline</text>
+    <text x="610" y="507" fill="#6e7781" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-size="11">explosion_profiles.hpp · atmosphere.hpp · weather_engine.hpp</text>
   </g>
 </svg>
