@@ -113,8 +113,19 @@ export async function loadApogeeBridge({ version = '26', timeoutMs = 2600 } = {}
     pushCandidate('query', normalizeBaseUrl(queryBase, safeVersion));
   }
 
-  // 2. Local sibling checkout (e.g. serving /Users/md/05_Repo/ over local HTTP)
-  pushCandidate('local-sibling', resolveCandidateUrl(`../../Apogee/demo/${BRIDGE_FILENAME}?v=${safeVersion}`));
+  let parsedBase = null;
+  try {
+    parsedBase = new URL(import.meta.url);
+  } catch {
+    parsedBase = null;
+  }
+  const isGithubPages = Boolean(parsedBase && /\.github\.io$/i.test(parsedBase.hostname));
+  const isDemoSubdir = Boolean(parsedBase && /\/demo\//i.test(parsedBase.pathname));
+
+  // 2. Local sibling checkout (e.g. serving /Users/md/05_Repo/ over local HTTP under /demo/)
+  if (!isGithubPages || isDemoSubdir) {
+    pushCandidate('local-sibling', resolveCandidateUrl(`../../Apogee/demo/${BRIDGE_FILENAME}?v=${safeVersion}`));
+  }
 
   // 3. Same-origin GitHub Pages sibling (https://iddictive.github.io/Shockwave/ -> ../Apogee/)
   pushCandidate('pages-same-origin', resolveCandidateUrl(`../Apogee/${BRIDGE_FILENAME}?v=${safeVersion}`));
